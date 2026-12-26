@@ -1,9 +1,15 @@
 [package]
-name = "drift-browser"
+name = "floe"
 version = "0.2.0"
 edition = "2021"
 license = "MIT"
 publish = false
+
+[build-dependencies]
+base64 = "0.23"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -21,8 +27,8 @@ windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse", "Wi
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "NSView", "NSWindow", "block2"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSError", "NSGeometry", "NSString", "NSURLRequest", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "NSView", "NSWindow", "NSApplication", "NSImage", "block2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSError", "NSData", "NSBundle", "NSGeometry", "NSString", "NSURLRequest", "NSURL"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKContentRuleList", "WKContentRuleListStore", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "block2"] }
 
 [profile.release]

@@ -1,8 +1,8 @@
 //! Per-user sidebar mode preferences.
 //!
 //! Stores a single setting, the sidebar mode, as JSON in a per-user
-//! directory: `%LOCALAPPDATA%/Drift` on Windows and
-//! `~/Library/Application Support/Drift` on macOS. Both `load` and `save`
+//! directory: `%LOCALAPPDATA%/floe` on Windows and
+//! `~/Library/Application Support/floe` on macOS. Both `load` and `save`
 //! take an explicit path so tests and callers never have to touch the real
 //! preferences file. A missing, unreadable, or malformed file means
 //! first-run: `load` returns `None` and the host shows its first-run
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// File name of the preferences file inside the per-user Drift directory.
+/// File name of the preferences file inside the per-user floe directory.
 const FILE_NAME: &str = "preferences.json";
 
 /// How the sidebar presents itself next to the web content.
@@ -45,6 +45,19 @@ pub fn load(path: &Path) -> Option<SidebarMode> {
     Some(prefs.sidebar_mode)
 }
 
+/// Prefer the current setting. On upgrade, copy a valid legacy preference
+/// without removing it. A read-only destination still allows this session
+/// to use the old setting.
+pub fn load_current(path: &Path) -> Option<SidebarMode> {
+    if let Some(mode) = load(path) {
+        return Some(mode);
+    }
+    let legacy = path.parent()?.parent()?.join("Drift").join(FILE_NAME);
+    let mode = load(&legacy)?;
+    let _ = save(path, mode);
+    Some(mode)
+}
+
 /// Saves the sidebar mode, replacing any existing preferences file.
 ///
 /// Publish the completed file in one rename, preserving the old file on failure.
@@ -64,35 +77,31 @@ pub fn save(path: &Path, mode: SidebarMode) -> io::Result<()> {
 
 /// Returns the per-user preferences file location.
 ///
-/// Windows: `%LOCALAPPDATA%/Drift/preferences.json`.
-/// macOS: `~/Library/Application Support/Drift/preferences.json`.
+/// Windows: `%LOCALAPPDATA%/floe/preferences.json`.
+/// macOS: `~/Library/Application Support/floe/preferences.json`.
 /// Other platforms have no per-user location yet and return `None`.
 /// Returns `None` if the required environment variable is unset.
 #[cfg(target_os = "windows")]
 pub fn path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|base| join(base, &["Drift", FILE_NAME]))
+    std::env::var_os("LOCALAPPDATA").map(|base| join(base, &["floe", FILE_NAME]))
 }
 
 /// Returns the per-user preferences file location.
 ///
-/// Windows: `%LOCALAPPDATA%/Drift/preferences.json`.
-/// macOS: `~/Library/Application Support/Drift/preferences.json`.
+/// Windows: `%LOCALAPPDATA%/floe/preferences.json`.
+/// macOS: `~/Library/Application Support/floe/preferences.json`.
 /// Other platforms have no per-user location yet and return `None`.
 /// Returns `None` if the required environment variable is unset.
 #[cfg(target_os = "macos")]
 pub fn path() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|base| {
-        join(
-            base,
-            &["Library", "Application Support", "Drift", FILE_NAME],
-        )
-    })
+    std::env::var_os("HOME")
+        .map(|base| join(base, &["Library", "Application Support", "floe", FILE_NAME]))
 }
 
 /// Returns the per-user preferences file location.
 ///
-/// Windows: `%LOCALAPPDATA%/Drift/preferences.json`.
-/// macOS: `~/Library/Application Support/Drift/preferences.json`.
+/// Windows: `%LOCALAPPDATA%/floe/preferences.json`.
+/// macOS: `~/Library/Application Support/floe/preferences.json`.
 /// Other platforms have no per-user location yet and return `None`.
 /// Returns `None` if the required environment variable is unset.
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -124,7 +133,7 @@ mod tests {
         fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
-                "drift-preferences-test-{}-{}",
+                "floe-preferences-test-{}-{}",
                 std::process::id(),
                 n
             ));
@@ -141,6 +150,32 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn upgrade_keeps_old_preferences_and_respects_later_changes() {
+        let dir = TestDir::new();
+        let old = dir.0.join("Drift").join(FILE_NAME);
+        let new = dir.0.join("floe").join(FILE_NAME);
+        assert_eq!(load_current(&new), None);
+        save(&old, SidebarMode::Push).unwrap();
+        assert_eq!(load_current(&new), Some(SidebarMode::Push));
+        assert_eq!(load(&new), Some(SidebarMode::Push));
+        save(&new, SidebarMode::Overlay).unwrap();
+        assert_eq!(load_current(&new), Some(SidebarMode::Overlay));
+        assert_eq!(load(&old), Some(SidebarMode::Push));
+    }
+
+    #[test]
+    fn upgrade_can_read_legacy_mode_if_save_fails() {
+        let dir = TestDir::new();
+        let old = dir.0.join("Drift").join(FILE_NAME);
+        save(&old, SidebarMode::Overlay).unwrap();
+        fs::write(dir.0.join("floe"), b"file").unwrap();
+        assert_eq!(
+            load_current(&dir.0.join("floe").join(FILE_NAME)),
+            Some(SidebarMode::Overlay)
+        );
     }
 
     #[test]
@@ -224,17 +259,17 @@ mod tests {
     fn join_builds_per_user_path() {
         let p = join(
             OsString::from("/base"),
-            &["Library", "Application Support", "Drift", FILE_NAME],
+            &["Library", "Application Support", "floe", FILE_NAME],
         );
         assert_eq!(
             p,
-            PathBuf::from("/base/Library/Application Support/Drift/preferences.json")
+            PathBuf::from("/base/Library/Application Support/floe/preferences.json")
         );
         let p = join(
             OsString::from("C:\\Users\\x\\AppData\\Local"),
-            &["Drift", FILE_NAME],
+            &["floe", FILE_NAME],
         );
-        assert!(p.ends_with(Path::new("Drift").join(FILE_NAME)));
+        assert!(p.ends_with(Path::new("floe").join(FILE_NAME)));
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]

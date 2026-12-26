@@ -10,5 +10,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
-    eprintln!("Drift v0 requires Windows with WebView2 or macOS with WebKit.");
+    eprintln!("floe v0 requires Windows with WebView2 or macOS with WebKit.");
 }

@@ -9,7 +9,7 @@ mod windows;
 #[cfg(windows)]
 use windows as platform;
 
-use drift_browser::{
+use floe::{
     address,
     filter::Filter,
     idle::Idle,
@@ -62,8 +62,8 @@ const BLANK: &str = "about:blank";
 const TICK: Duration = Duration::from_secs(5);
 
 fn trace(message: &str) {
-    if std::env::var_os("DRIFT_DIAGNOSTICS").is_some() {
-        eprintln!("Drift: {message}");
+    if std::env::var_os("FLOE_DIAGNOSTICS").is_some() {
+        eprintln!("floe: {message}");
     }
 }
 
@@ -81,6 +81,7 @@ fn window_bounds(window: &Window) -> Rect {
 #[serde(rename_all = "camelCase")]
 enum Command {
     Init,
+    DarkMode(bool),
     ShowPalette,
     Dismiss,
     New,
@@ -362,7 +363,7 @@ impl Shell {
         // Page views are native siblings. A temporary child can float over
         // all panes without hiding them or changing their scroll positions.
         if self.palette.is_none() {
-            let builder = chrome_builder(self.proxy.clone(), true)
+            let builder = chrome_builder(WebViewBuilder::new(), self.proxy.clone(), true)
                 .with_bounds(self.palette_bounds())
                 .with_transparent(true);
             #[cfg(windows)]
@@ -384,6 +385,7 @@ impl Shell {
                 command,
                 Command::Layout(_)
                     | Command::Init
+                    | Command::DarkMode(_)
                     | Command::Go(_)
                     | Command::SaveMode(_)
                     | Command::CancelSettings
@@ -399,7 +401,7 @@ impl Shell {
         let active = self.model.current().active;
         if !matches!(
             command,
-            Command::Layout(_) | Command::ShowPalette | Command::Palette
+            Command::Layout(_) | Command::ShowPalette | Command::Palette | Command::DarkMode(_)
         ) {
             self.palette.take();
         }
@@ -410,6 +412,9 @@ impl Shell {
                     view.set_bounds(self.palette_bounds())?;
                 }
                 return self.layout();
+            }
+            Command::DarkMode(dark) => {
+                platform::appearance(&self.window, dark);
             }
             Command::Init => {
                 trace("chrome ready");
@@ -626,8 +631,12 @@ impl Shell {
     }
 }
 
-fn chrome_builder(commands: Proxy, palette: bool) -> WebViewBuilder<'static> {
-    let html = include_str!("chrome.html")
+fn chrome_builder(
+    builder: WebViewBuilder<'_>,
+    commands: Proxy,
+    palette: bool,
+) -> WebViewBuilder<'_> {
+    let html = include_str!(concat!(env!("OUT_DIR"), "/chrome.html"))
         .replace(
             "<body>",
             if palette {
@@ -641,7 +650,7 @@ fn chrome_builder(commands: Proxy, palette: bool) -> WebViewBuilder<'static> {
     // WebView2 reports NavigateToString as a data URL during startup.
     // Permit only the initial local document, then seal this command surface.
     let first_document = std::cell::Cell::new(true);
-    WebViewBuilder::new()
+    builder
         .with_html(html)
         .with_hotkeys_zoom(false)
         .with_devtools(false)
@@ -664,7 +673,7 @@ fn new_shell(
 ) -> Result<Shell> {
     let builder = WindowBuilder::new()
         .with_visible(false)
-        .with_title("")
+        .with_title("floe")
         .with_inner_size(tao::dpi::LogicalSize::new(1220, 800))
         .with_min_inner_size(tao::dpi::LogicalSize::new(420, 320));
     #[cfg(windows)]
@@ -680,16 +689,23 @@ fn new_shell(
             .with_traffic_light_inset(tao::dpi::LogicalPosition::new(14., 18.))
     };
     let window = builder.build(target)?;
+
     let proxy = Proxy {
         sender,
         target: Rc::new(Cell::new(window.id())),
     };
-    let chrome = chrome_builder(proxy.clone(), false)
+    #[cfg(windows)]
+    let mut context = wry::WebContext::new(platform::profile_directory());
+    #[cfg(windows)]
+    let builder = WebViewBuilder::new_with_web_context(&mut context);
+    #[cfg(target_os = "macos")]
+    let builder = WebViewBuilder::new();
+    let chrome = chrome_builder(builder, proxy.clone(), false)
         .with_bounds(window_bounds(&window))
         .build_as_child(&window)?;
     #[cfg(windows)]
     platform::shortcuts(&chrome, proxy.clone())?;
-    let mode = preferences::path().and_then(|path| preferences::load(&path));
+    let mode = preferences::path().and_then(|path| preferences::load_current(&path));
     Ok(Shell {
         palette: None,
         pages: HashMap::new(),
@@ -743,6 +759,8 @@ fn detach(source: &mut Shell, id: TabId, target: &EventLoopWindowTarget<Message>
 }
 
 pub fn run() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    platform::migrate_webkit()?;
     let events = EventLoopBuilder::<Message>::with_user_event().build();
     let startup = std::env::args()
         .nth(1)
@@ -814,7 +832,7 @@ pub fn run() -> Result<()> {
                 };
                 #[cfg(target_os = "macos")]
                 if let Event::Command(Command::DropTab(id)) = event {
-                    if !shell.settings && drift_browser::wield::enabled() {
+                    if !shell.settings && floe::wield::enabled() {
                         if at_cap {
                             let _ = shell.chrome.evaluate_script(
                                 "window.notice('Four windows are open. Close one to split again.')",
@@ -828,13 +846,13 @@ pub fn run() -> Result<()> {
                                 shells.insert(child.window.id(), child);
                                 return;
                             }
-                            Err(error) => eprintln!("Drift: {error}. Using in-window split."),
+                            Err(error) => eprintln!("floe: {error}. Using in-window split."),
                         }
                     }
                 }
                 let saved = matches!(event, Event::Command(Command::SaveMode(_)));
                 if let Err(error) = shell.handle(event) {
-                    eprintln!("Drift: {error}");
+                    eprintln!("floe: {error}");
                     let _ = shell
                         .chrome
                         .evaluate_script("window.notice('This action could not be completed.')");

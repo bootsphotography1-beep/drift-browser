@@ -443,5 +443,10 @@ if (floating) {
   send("showPalette");
 } else {
   [...sections, sidebar, panes].forEach(el => observer.observe(el));
+  // The native icon follows the same live appearance as the <picture> sources.
+  const scheme = matchMedia("(prefers-color-scheme: dark)");
+  const syncIcon = () => send({darkMode: scheme.matches});
+  scheme.addEventListener("change", syncIcon);
+  syncIcon();
   send("init");
 }

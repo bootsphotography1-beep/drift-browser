@@ -92,7 +92,9 @@ h2 { margin: 14px 9px 6px; }
 .close svg { width: 14px; }
 main { flex: 1; padding-left: 0; }
 main header { padding-left: 8px; }
-#logo-slot { width: 32px; height: 28px; margin-right: 12px; flex: none; }
+picture, picture img { display:block; pointer-events:none; }
+picture img { width:100%; height:auto; }
+#logo-slot { width: 42px; margin-right: 8px; flex: none; }
 .mac #logo-slot { margin-left: 76px; }
 #drag-area { width: clamp(26px,7vw,116px); height: 100%; flex:none; }
 #controls { display: flex; margin-right: -8px; height: 100%; }
@@ -111,7 +113,7 @@ main header { padding-left: 8px; }
 .maximized .resize { display: none; }
 @media(max-width:620px) {
   #controls button { width: 34px; }
-  #logo-slot { width: 18px; margin-right: 3px; }
+  #logo-slot { width: 32px; margin-right: 3px; }
   main header { gap: 0; padding-left: 3px; }
   main header > button { padding-inline: 5px; }
   main #field { margin-inline: 2px; }
@@ -122,7 +124,7 @@ main header { padding-left: 8px; }
 }
 
 #field { display: flex; min-width: 0; flex: 1; align-items: center; background: var(--paper); border-radius: 8px; margin: 0 10px; box-shadow: inset 0 0 0 1px var(--edge); }
-#address { flex: 1; width: 0; user-select: text; padding-left: 12px; }
+#address { flex: 1; width: 0; user-select: text; padding-left: 12px; text-overflow: ellipsis; }
 input::placeholder { color: var(--muted); }
 #results { max-height: 38vh; overflow-y: auto; max-width: 610px; margin: 0 auto 9px; padding: 6px; background: var(--paper); border-radius: 10px; }
 #message { margin-left: var(--rail); max-height: 0; overflow: hidden; opacity: 0;
@@ -205,6 +207,8 @@ body.can-drop #field { overflow:hidden; }
   transform:translateY(10px); transition:transform 240ms var(--ease);
 }
 .configuring #stage { transform:none; }
+#intro { display:flex; flex-direction:column; align-items:center; gap:clamp(10px, 2.6vh, 24px); }
+#intro picture { width:clamp(86px, 15vh, 130px); flex:none; }
 h1 { margin:0; font-size:clamp(22px,3vw,30px); font-weight:620; letter-spacing:-.04em; line-height:1.18; text-align:center; }
 #stage p { margin:10px 0 24px; color:var(--muted); font-size:14px; line-height:1.5; text-align:center; text-wrap:balance; }
 #preview {
@@ -245,11 +249,13 @@ h1 { margin:0; font-size:clamp(22px,3vw,30px); font-weight:620; letter-spacing:-
 #save { height:38px; padding:0 30px; font-weight:600; background:var(--ink); color:var(--paper); border-radius:9px; }
 #save:hover { background:color-mix(in srgb, var(--ink) 85%, var(--paper)); }
 /* Keep the first choice and the save button together in short Wield tiles. */
-@media (max-height: 540px) {
-  #setup { padding: 10px; }
+@media (max-height: 640px) {
+  #setup { padding: 9px; }
+  #intro { flex-direction:row; gap:14px; margin-bottom:8px; }
+  #intro picture { width:56px; }
   #stage > p:first-of-type, .demo-lines, .demo-rail span:last-child { display:none; }
-  h1 { font-size: 18px; margin-bottom: 9px; }
-  #preview { height: clamp(88px, calc(100vh - 236px), 178px); }
+  h1 { font-size: 18px; text-wrap: balance; }
+  #preview { height: clamp(75px, calc(100vh - 251px), 178px); }
   #preview .demo-page { padding: 5px 9px; }
   .demo-heading { font-size: 15px; margin-bottom: 4px; }
   .demo-rail { padding-block: 3px; }

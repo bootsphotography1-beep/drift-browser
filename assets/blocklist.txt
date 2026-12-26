@@ -1,4 +1,4 @@
-! Drift Browser's original starter list of well-known ad and tracking hosts.
+! floe's original starter list of well-known ad and tracking hosts.
 ! Small by design; not copied from a third-party blocklist.
 ! Syntax: ||host^ blocks a host and its subdomains; @@||host^ exempts them.
 

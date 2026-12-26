@@ -1,5 +1,5 @@
 use super::{Event, Proxy, Result, TabId};
-use drift_browser::filter::Filter;
+use floe::filter::Filter;
 use std::rc::Rc;
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::*,
@@ -10,6 +10,33 @@ use windows::{
     Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
 };
 use wry::{WebView, WebViewExtWindows};
+
+pub fn appearance(window: &tao::window::Window, dark: bool) {
+    use tao::{
+        dpi::PhysicalSize,
+        platform::windows::{IconExtWindows, WindowExtWindows},
+        window::Icon,
+    };
+    let resource = if dark { 2 } else { 1 };
+    let icon = |size: f64| {
+        let pixels = (size * window.scale_factor()).round() as u32;
+        Icon::from_resource(resource, Some(PhysicalSize::new(pixels, pixels))).ok()
+    };
+    window.set_window_icon(icon(16.0));
+    window.set_taskbar_icon(icon(32.0));
+}
+
+/// WebView2 originally stored its profile beside the executable. Reopen
+/// that directory in place so a browser upgrade never copies a live profile.
+pub fn profile_directory() -> Option<std::path::PathBuf> {
+    let legacy = std::env::current_exe()
+        .ok()?
+        .with_file_name("drift-browser.exe.WebView2");
+    if legacy.is_dir() {
+        return Some(legacy);
+    }
+    floe::preferences::path().map(|file| file.with_file_name("WebView2"))
+}
 
 pub fn shortcuts(view: &WebView, proxy: Proxy) -> Result<()> {
     // WebView2 has keyboard focus inside its own child HWND. Post actions
@@ -65,7 +92,7 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
                     let response = environment.CreateWebResourceResponse(
                         None,
                         403,
-                        w!("Blocked by Drift"),
+                        w!("Blocked by floe"),
                         w!("Cache-Control: no-store"),
                     )?;
                     args.SetResponse(&response)?;

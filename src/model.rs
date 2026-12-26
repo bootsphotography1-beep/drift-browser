@@ -1,4 +1,4 @@
-//! Deterministic tab/workspace model for drift-browser v0.
+//! Deterministic tab/workspace model for floe v0.
 //!
 //! Pure data and logic: `std` only, no I/O, no `unsafe`, no randomness or
 //! clocks, so the same call sequence always yields the same state. The

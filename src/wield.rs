@@ -11,7 +11,7 @@
 //!
 //! This module never writes to Wield's app bundle, process list, or config;
 //! detection is strictly read-only. Any missing, unreadable, or ambiguous
-//! piece fails safe and reports `false`, so Drift never assumes tiling is
+//! piece fails safe and reports `false`, so floe never assumes tiling is
 //! active unless Wield explicitly says so. On non-macOS platforms
 //! [`enabled`] always returns `false`.
 
@@ -166,7 +166,7 @@ mod tests {
         fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let dir =
-                std::env::temp_dir().join(format!("drift-wield-test-{}-{}", std::process::id(), n));
+                std::env::temp_dir().join(format!("floe-wield-test-{}-{}", std::process::id(), n));
             fs::create_dir_all(&dir).unwrap();
             TestDir(dir)
         }

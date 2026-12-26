@@ -1,12 +1,128 @@
 use super::{Event, Proxy, Result, TabId};
 use block2::RcBlock;
-use drift_browser::filter::Filter;
+use floe::filter::Filter;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags as Flags};
 use objc2_foundation::{NSError, NSString};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore};
 use std::{ptr::NonNull, rc::Rc};
 use wry::{WebView, WebViewExtMacOS};
+
+pub fn appearance(_: &tao::window::Window, dark: bool) {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let bytes: &[u8] = if dark {
+        include_bytes!("../../assets/icons/floe-dark-512.png")
+    } else {
+        include_bytes!("../../assets/icons/floe-512.png")
+    };
+    if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)) {
+        // Only the main thread sets the application-owned Dock image.
+        unsafe { NSApplication::sharedApplication(main).setApplicationIconImage(Some(&icon)) };
+    }
+}
+
+/// WebKit namespaces its default store by bundle ID (by executable name
+/// for cargo run). Keep those profiles separate and never merge two stores.
+pub fn migrate_webkit() -> std::io::Result<()> {
+    use objc2_foundation::NSBundle;
+    let bundle = NSBundle::mainBundle()
+        .bundleIdentifier()
+        .map(|id| id.to_string());
+    let (name, prior): (&str, &[&str]) = match bundle.as_deref() {
+        Some("org.floe.browser") => (
+            "org.floe.browser",
+            &["org.drift-browser.v02.dev", "org.drift-browser.v0.dev"],
+        ),
+        None | Some("floe") => ("floe", &["drift-browser"]),
+        _ => return Ok(()),
+    };
+    if let Some(home) = std::env::var_os("HOME") {
+        import_profile(&std::path::PathBuf::from(home).join("Library"), name, prior)?;
+    }
+    Ok(())
+}
+
+fn import_profile(library: &std::path::Path, name: &str, prior: &[&str]) -> std::io::Result<()> {
+    use std::{fs, io, process::Command};
+    let webkit = library.join("WebKit");
+    let destination = webkit.join(name).join("WebsiteData");
+    if destination.try_exists()? {
+        return Ok(());
+    }
+    let Some(old) = prior
+        .iter()
+        .find(|id| webkit.join(id).join("WebsiteData").is_dir())
+    else {
+        return Ok(());
+    };
+    // Publish only a complete copy, before the first WKWebView opens.
+    // ditto preserves metadata and permissions on macOS.
+    let copy = |from: &std::path::Path, to: &std::path::Path| -> io::Result<()> {
+        if !from.try_exists()? || to.try_exists()? {
+            return Ok(());
+        }
+        let mut tmp_name = to.as_os_str().to_owned();
+        tmp_name.push(format!(".{}.tmp", std::process::id()));
+        let tmp = std::path::PathBuf::from(tmp_name);
+        if tmp.try_exists()? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "profile import already in progress",
+            ));
+        }
+        let status = Command::new("/usr/bin/ditto")
+            .arg(from)
+            .arg(&tmp)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other(
+                "could not import the existing WebKit profile",
+            ));
+        }
+        fs::rename(tmp, to)
+    };
+    let storage = library.join("HTTPStorages");
+    for suffix in ["", ".binarycookies"] {
+        copy(
+            &storage.join(format!("{old}{suffix}")),
+            &storage.join(format!("{name}{suffix}")),
+        )?;
+    }
+    fs::create_dir_all(webkit.join(name))?;
+    copy(&webkit.join(old).join("WebsiteData"), &destination)
+}
+
+#[test]
+fn imports_one_profile_without_replacing_user_data() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("floe-profile-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let from = root.join("WebKit/prior/WebsiteData");
+    let to = root.join("WebKit/current/WebsiteData");
+    fs::create_dir_all(&from).unwrap();
+    fs::create_dir(root.join("HTTPStorages")).unwrap();
+    fs::write(root.join("HTTPStorages/prior.binarycookies"), "fixture").unwrap();
+    fs::write(from.join("fixture"), "original").unwrap();
+    import_profile(&root, "current", &["absent", "prior"]).unwrap();
+    assert_eq!(fs::read_to_string(to.join("fixture")).unwrap(), "original");
+    assert_eq!(
+        fs::read_to_string(root.join("HTTPStorages/current.binarycookies")).unwrap(),
+        "fixture"
+    );
+    fs::write(to.join("fixture"), "new").unwrap();
+    import_profile(&root, "current", &["prior"]).unwrap();
+    assert_eq!(fs::read_to_string(to.join("fixture")).unwrap(), "new");
+    assert_eq!(
+        fs::read_to_string(from.join("fixture")).unwrap(),
+        "original"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
 
 pub fn shortcuts(_: &WebView, proxy: Proxy) -> Result<()> {
     // The app-local monitor follows the focused Tao window.
@@ -50,7 +166,7 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
             let _ = proxy.send_event(Event::Ready(id, success));
         });
         store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-            Some(&NSString::from_str("org.drift-browser.starter-v0")),
+            Some(&NSString::from_str("org.floe.browser.starter-v0")),
             Some(&NSString::from_str(&filter.webkit_rules())),
             Some(&finished),
         );
