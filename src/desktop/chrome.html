@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Drift</title>
+<style>/*STYLE*/</style>
+<body>
+<aside aria-label="Sidebar">
+  <header>
+    <button data-icon="sidebar" id="sidebar" aria-label="Change sidebar mode"></button>
+    <button data-icon="search" id="commands" aria-label="Commands"></button>
+  </header>
+  <button id="space" aria-expanded="false" data-icon="layers"><span></span></button>
+  <div id="choices" inert><div><div id="spaces"></div>
+    <form id="create"><input maxlength="40" aria-label="New workspace name" placeholder="New workspace" required><button data-icon="plus" aria-label="Create workspace"></button></form>
+  </div></div>
+  <div id="scroll"><div id="tabs"></div></div>
+  <button data-icon="plus" id="new"><span>New tab</span><kbd></kbd></button>
+</aside>
+<main>
+  <header>
+    <button data-icon="back" id="back" aria-label="Back"></button>
+    <button data-icon="forward" id="forward" aria-label="Forward"></button>
+    <button data-icon="reload" id="reload" aria-label="Reload"></button>
+    <div id="field">
+      <input id="address" aria-label="Address or search" autocomplete="off" spellcheck="false" placeholder="Search or enter address" aria-controls="results" role="combobox" aria-expanded="false">
+      <button data-icon="search" id="find" aria-label="Search commands and tabs"></button>
+    </div>
+    <button data-icon="pin" id="pin" aria-label="Pin tab"></button>
+    <button data-icon="split" id="split" aria-label="Toggle Split View"></button>
+  </header>
+  <div id="menu" inert><div><div id="results" role="listbox" aria-label="Commands and tabs"></div></div></div>
+  <div role="status" id="message"></div>
+  <div id="panes">
+    <section><button class="start" data-icon="search">Search or enter address</button></section>
+    <div id="divider" role="separator" aria-label="Resize panes" aria-orientation="vertical" tabindex="0" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50"></div>
+    <section><button class="start" data-icon="search">Search or enter address</button></section>
+  </div>
+</main>
+<script>/*SCRIPT*/</script>
+</body></html>
