@@ -20,6 +20,7 @@ const floeMotion = (() => {
     wash:      { kind: "glide",  k: 60, z: 0.75 },
     write:     { kind: "glide",  k: 26, z: 0.75 },
     dive:      { kind: "glide",  k: 4.4, z: 0.75 },
+    gust:      { kind: "glide",  k: 5, z: 0.75 },
     arrive:    { kind: "glide",  k: 90, z: 0.75 },
     brush:     { kind: "glide",  k: 70, z: 0.75 },
     press:     { kind: "settle", k: 2400, z: 1 },

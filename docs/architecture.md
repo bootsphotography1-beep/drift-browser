@@ -77,11 +77,12 @@ On Windows the shared WebView2 environment turns off the SkiaGraphite renderer. 
 
 ### The opening film
 
-First run, **Replay setup** in Settings and **Replay intro** on the welcome page all play the same film: "welcome to floe" is written on paper, floe washes into 流氷, and the camera flies through a stroke of 氷 to a sunset. It ships no images, video or sound.
+First run, **Replay setup** in Settings and **Replay intro** on the welcome page all play the same film: "welcome to floe" is written on paper, a gust of cherry blossom covers it and leaves 流氷 behind, and the camera flies through a stroke of 氷 to a sunset. It ships no images, video or sound.
 
 - The landscape is seven canvases, painted once in small steps while the paper hides them. After that they only move, each by its own depth. A new ink, appearance or window size paints a fresh set and fades it in.
 - One canvas on top draws the paper, the ink and the petals. The kanji is cut out of nine sheets placed one behind the other, and a single `dive` spring carries the camera through all of them.
+- The gust is one `gust` spring moving about a thousand small pictures across a canvas of its own: handfuls of petals packed until nothing shows between them, loose ones at the edges and single ones ahead and behind. The words change at the halfway point, when the middle of the gust hides them completely. No other petal passes in front of the paper.
 - The setup pages sit over the same evening. It narrows to the page area with the `present` spring and is freed when setup ends.
 - Skip, Escape, Enter or Space ends the film from any moment. Before the light comes through, the paper dissolves. After that, the camera finishes its flight faster.
-- Graphics drivers compile a program the first time each kind of drawing is used. The film draws three unseen frames of the flight and one wash of the wordmark while the page is still blank, so those pauses happen before it starts.
+- Graphics drivers compile a program the first time each kind of drawing is used. The film draws three unseen frames of the flight and one wash of the wordmark, and shows the gust almost transparent, while the page is still blank, so those pauses happen before it starts.
 - Under reduced motion there is no film and nothing loops. The evening is simply there, and the replay link is hidden.
