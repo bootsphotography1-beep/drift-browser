@@ -9,13 +9,18 @@
 @font-face{font-family:"Work Sans";font-weight:700;src:url("assets/fonts/work-sans-bold.woff2") format("woff2")}
 @font-face{font-family:"Young Serif";font-weight:400;src:url("assets/fonts/young-serif-regular.woff2") format("woff2")}
 @font-face{font-family:"Zen Antique";font-weight:400;src:url("assets/fonts/floe-kanji.woff2") format("woff2")}
+#letter .preview .page::before {background:url("assets/sky-day.webp") center 60%/cover}
 /*STYLE*/</style>
 <body>
 <div id="surface"></div>
+<div id="scenery"></div>
+<div id="samples" aria-hidden="true"></div>
+<button id="edge" aria-label="Show tabs"></button>
 <div class="mat" id="mat-side"><i></i></div>
 <div class="mat" id="mat-top"></div>
 <div id="logo-slot" aria-hidden="true"><svg id="vec" viewBox="0 0 536 160"></svg></div>
 <header id="bar">
+    <button data-icon="sidebar" id="toggle" aria-label="Hide sidebar"></button>
     <button data-icon="back" id="back" aria-label="Back"></button>
     <button data-icon="forward" id="forward" aria-label="Forward"></button>
     <button data-icon="reload" id="reload" aria-label="Reload"></button>
@@ -38,6 +43,7 @@
   <button id="space" role="combobox" aria-haspopup="listbox" aria-expanded="false"></button>
   <div id="scroll"><div id="tabs"></div></div>
   <button data-icon="plus" id="new" aria-label="New tab"><span>New tab</span><kbd></kbd></button>
+  <footer id="foot"><div id="marks"></div></footer>
   <div id="top-drag"></div>
 </aside>
 <div id="panes">
@@ -49,12 +55,7 @@
 <div id="menu" inert><div id="results" role="listbox" aria-label="Commands and tabs"></div></div>
 <div role="status" id="message"></div>
 <div id="ghost" aria-hidden="true"></div>
-<div class="veil" id="veil-side"></div>
-<div class="veil" id="veil-bar"></div>
-<div id="mark" aria-hidden="true"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/floe-mark-textured-dark.png">
-    <img draggable="false" alt="" src="assets/floe-mark-textured-light.png">
-</picture></div>
+
 <script>"use strict";
 /*SCRIPT*/</script>
 </body></html>

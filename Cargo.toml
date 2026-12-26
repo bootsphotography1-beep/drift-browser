@@ -12,6 +12,7 @@ base64 = "0.23"
 embed-resource = "3"
 
 [dependencies]
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
@@ -28,7 +29,10 @@ windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse", "Wi
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "NSView", "NSWindow", "NSApplication", "NSImage", "NSVisualEffectView", "NSWorkspace", "block2"] }
+objc2-core-foundation = "0.3"
+objc2-core-graphics = {version="0.3", default-features=false, features=["CGColor","CGPath","CGAffineTransform","objc2"]}
+objc2-quartz-core = {version="0.3",default-features=false,features=["CALayer","CAShapeLayer","CATransform3D","CATransaction","objc2-core-foundation","objc2-core-graphics"]}
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSGlassEffectView","objc2-quartz-core","NSAppearance","NSEvent", "NSView", "NSWindow", "NSApplication", "NSImage", "NSVisualEffectView", "NSWorkspace", "block2"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSError", "NSData", "NSBundle", "NSGeometry", "NSString", "NSURLRequest", "NSURL"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKContentRuleList", "WKContentRuleListStore", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "block2"] }
 

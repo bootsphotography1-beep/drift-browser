@@ -1,6 +1,6 @@
 //! Per-user saved preferences for floe v2.
 //!
-//! Stores seven settings as JSON in a per-user directory:
+//! Stores eight settings as JSON in a per-user directory:
 //! `%LOCALAPPDATA%/floe` on Windows and
 //! `~/Library/Application Support/floe` on macOS. Both `load_current` and
 //! `save` take an explicit path so tests and callers never have to touch
@@ -78,6 +78,15 @@ pub enum HeardFrom {
     Other,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 /// Saved preferences, format version 1.
 ///
 /// Every field has its own default so a single missing or invalid value
@@ -88,6 +97,8 @@ pub struct Preferences {
     pub onboarded: bool,
     pub heard_from: Option<HeardFrom>,
     pub theme: Theme,
+    #[serde(default)]
+    pub appearance: Appearance,
     pub tab_position: TabPosition,
     pub glass: bool,
     pub sidebar_mode: SidebarMode,
@@ -100,9 +111,10 @@ impl Default for Preferences {
             onboarded: false,
             heard_from: None,
             theme: Theme::Gunjo,
+            appearance: Appearance::System,
             tab_position: TabPosition::Side,
             glass: true,
-            sidebar_mode: SidebarMode::Overlay,
+            sidebar_mode: SidebarMode::Push,
         }
     }
 }
@@ -125,6 +137,7 @@ fn preferences_from_value(value: &serde_json::Value) -> Preferences {
         onboarded: field(value, "onboarded", defaults.onboarded),
         heard_from: field(value, "heard_from", defaults.heard_from),
         theme: field(value, "theme", defaults.theme),
+        appearance: field(value, "appearance", defaults.appearance),
         tab_position: field(value, "tab_position", defaults.tab_position),
         glass: field(value, "glass", defaults.glass),
         sidebar_mode: field(value, "sidebar_mode", defaults.sidebar_mode),
@@ -275,6 +288,7 @@ mod tests {
             onboarded: true,
             heard_from: Some(HeardFrom::Reddit),
             theme: Theme::Asagi,
+            appearance: Appearance::Dark,
             tab_position: TabPosition::Top,
             glass: false,
             sidebar_mode: SidebarMode::Push,

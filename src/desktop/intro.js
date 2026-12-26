@@ -51,7 +51,6 @@ const film = (() => {
     done,
     colors,
     size = [0, 0, 1],
-    clip = "",
     sway = [],
     painting = 0,
     tone = "", // the ink it was painted from
@@ -63,8 +62,8 @@ const film = (() => {
   const nextFrame = () => new Promise((done) => requestAnimationFrame(done));
   async function paint() {
     const id = ++painting;
-    tone = prefs.theme;
-    colors ||= inked(scene.palette(THEMES[prefs.theme], night.matches));
+    tone = prefs.theme + isNight();
+    colors ||= inked(scene.palette(THEMES[prefs.theme], isNight()));
     draft?.remove();
     const next = (draft = el('<div class="land draft"></div>'));
     air.before(next);
@@ -73,7 +72,7 @@ const film = (() => {
       innerWidth,
       innerHeight,
       THEMES[prefs.theme],
-      night.matches,
+      isNight(),
       () => (id === painting ? nextFrame() : new Promise(() => {})), // a newer painting has taken over
     );
     // Let the one before finish soaking through.
@@ -108,10 +107,10 @@ const film = (() => {
       old?.remove();
       old = null;
     });
-    quiet();
+    breathe();
   }
   function tint() {
-    if (!n.hidden && tone !== prefs.theme) paint();
+    if (!n.hidden && tone !== prefs.theme + isNight()) paint();
   }
   function breeze({ n, sway: [deg, ms] }) {
     return n.animate([{ rotate: -deg + "deg" }, { rotate: deg + "deg" }], {
@@ -485,23 +484,6 @@ const film = (() => {
 
   /* ---------- where it is seen ---------- */
   // Full bleed on the first page. Then it settles into the page area.
-  function place(side) {
-    if (n.hidden) return;
-    const a = present.value,
-      d = inPlay.has(6) ? Math.abs(beatAt(6)) : 1,
-      l = Math.max(main.x, side),
-      edges = [main.y, innerWidth - main.x - main.w, innerHeight - main.y - main.h, l],
-      next = a
-        ? `inset(${edges.map((v) => (v * a).toFixed(2) + "px").join(" ")} round ${
-            l > main.x + 0.6 ? [0, 11, 11, 0].map((r) => r * a + "px").join(" ") : 11 * a + "px"
-          })`
-        : "";
-    if (clip !== next) n.style.clipPath = clip = next;
-    put(n, { opacity: clamp(d) });
-    // The first page is narrower than the others, and so is its mist.
-    const move = at2((l + main.x + main.w - innerWidth) * 0.5 * a, main.y * 0.5 * a);
-    put(haze, { transform: `${move} scale(${mix(0.7, 1, a).toFixed(4)},${mix(0.9, 1, a).toFixed(4)})` });
-  }
   function measure() {
     const W = innerWidth,
       H = innerHeight,
@@ -682,6 +664,7 @@ const film = (() => {
   function close() {
     take++;
     painting++;
+    clearTimeout(resized);
     playing = false;
     for (const a of sway) a.cancel();
     sway = [];
@@ -709,7 +692,6 @@ const film = (() => {
     still,
     cut,
     close,
-    place,
     tint,
     breathe,
     get playing() {

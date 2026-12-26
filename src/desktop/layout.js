@@ -6,17 +6,16 @@
    Web pages are native views. A page keeps the larger of its old and new sizes
    while anything moves, is clipped to what may be seen, and takes its final size
    once, when everything has landed. */
-const RAIL = 54,
+const RAIL = 8,
   HEAD = 50,
   STRIP = 44,
   EDGE = 8,
   UNIT = 1000; // one pane slot, so a spring rests within a fraction of a pixel
-const wideRail = () => Math.min(238, innerWidth * 0.47);
+const wideRail = () => Math.min(256, innerWidth - 32);
 const drawLater = batch(drawNow);
-const drawer = S(0, drawLater, "ratio"),
-  room = S(0, drawLater, "ratio"),
+const drawer = floeCurve.make(0, drawLater),
+  room = floeCurve.make(0, drawLater),
   tabsUp = S(0, drawLater, "ratio"),
-  present = S(1, drawLater, "ratio"),
   away = S(0, drawLater, "ratio"),
   splitX = S(500, drawLater),
   splitY = S(500, drawLater);
@@ -48,43 +47,61 @@ window.placed = () => {
 };
 
 /* ---------- when the sidebar opens ---------- */
-const docked = () => beat >= 2 && beat <= 4 && innerWidth >= 640;
 function expanded() {
-  return (
-    docked() ||
-    demonstrating ||
-    containers.on ||
-    ((beat === 5 || beat === 6) &&
-      (railMode === "wide" ||
-        (railMode === "hover" && hovering) ||
-        sidebar.matches(":focus-within:has(:focus-visible)")))
-  );
+  return !state.setup && (railMode === "wide" || hovering || containers.on || mode === "url");
 }
 function updateWidth() {
   if (!state || floating) return;
-  document.body.classList.toggle("wide", !TOP() && expanded());
+  const side = !TOP() && !state.setup;
+  document.body.classList.toggle("wide", side && expanded());
+  $("toggle").setAttribute("aria-label", railMode === "wide" ? "Hide sidebar" : "Keep sidebar open");
+  $("edge").hidden = !side || railMode !== "hover";
+  if (side) {
+    if (topBar.parentNode !== sidebar) {
+      sidebar.prepend(topBar);
+      $("foot").prepend($("settings"));
+      $("foot").append($("split"));
+      tabList.append(space,newTab);
+      sidebar.prepend($("controls"));
+    }
+  } else if (topBar.parentNode === sidebar) {
+    document.body.prepend(topBar,$("controls"));
+    $("drag-area").before($("split"),$("settings"));
+    sidebar.prepend(space);
+    $("top-drag").before(newTab);
+  }
   layout();
 }
 window.cycleSidebar = () => {
   if (TOP()) return;
-  railMode = { hover: "wide", wide: "rail", rail: "hover" }[railMode];
-  updateWidth();
-};
-sidebar.onpointerenter = () => {
   clearTimeout(hoverTimer);
-  hoverTimer = setTimeout(() => {
+  railMode = railMode === "wide" ? "hover" : "wide";
+  hovering = false;
+  mode = "";
+  address.blur();
+  containers.close();
+  updateWidth();
+  send({preferences:change("side",railMode === "wide" ? "push" : "overlay")});
+};
+function peekSidebar() {
+  clearTimeout(hoverTimer);
+  if (railMode === "hover" && !hovering) {
     hovering = true;
     updateWidth();
-  }, 80);
-};
-sidebar.onpointerleave = () => {
+  }
+}
+function leaveSidebar() {
   clearTimeout(hoverTimer);
   hoverTimer = setTimeout(() => {
     hovering = false;
     if (!drag) updateWidth();
-  }, 220);
-};
-sidebar.onfocusin = updateWidth;
+  }, 160);
+}
+$("edge").onpointerenter = $("edge").onclick = peekSidebar;
+$("edge").onpointerleave = leaveSidebar;
+sidebar.onpointerenter = () => clearTimeout(hoverTimer);
+sidebar.onpointerleave = leaveSidebar;
+sidebar.onfocusin = e => { if(e.target.matches(":focus-visible")) peekSidebar(); };
 sidebar.onfocusout = () => requestAnimationFrame(updateWidth);
 window.addEventListener("blur", () => {
   if (!floating) {
@@ -93,7 +110,69 @@ window.addEventListener("blur", () => {
     updateWidth();
   }
 });
+function focusStart(){
+  const field = views.find(v=>v.id===state.active)?.page?.querySelector("input");
+  if (field) field.focus({preventScroll:true});
+  else openBar("url");
+}
+let sampleEpoch = 0, lastPeek = 0, sampleKey = "";
+window.samplePage = (id,epoch,data) => {
+  if (epoch !== lastPeek) return;
+  const b = JSON.parse(lastLayout).find(box=>box.id===id);
+  if (!b) return;
+  const img = new Image();
+  img.onload = () => {
+    if (epoch !== lastPeek) return;
+    const width = Math.min(b.width,wideRail()-b.x);
+    if (width<=40 || b.height<40) return;
+    const layer = floeLens.paint(img,b,width);
+    layer.dataset.source = id;
+    put(layer,{left:b.x+"px",top:b.y+"px",width:width+"px",height:b.height+"px"});
+    const previous = $("samples").querySelector('[data-source="'+id+'"]');
+    if (previous) previous.replaceWith(layer);
+    else $("samples").append(layer);
+  };
+  img.src = "data:image/jpeg;base64,"+data;
+};
+function materialAt(peeking,side) {
+  const web = views.filter(v=>v.kind==="web" && !v.leaving);
+  const active = peeking && glass && web.length;
+  let value = 0;
+  if (state.mac) {
+    value = active ? Math.round(side) : 0;
+    document.body.classList.toggle("native-glass",!!value);
+  } else {
+    const key = active ? JSON.stringify(web.map(v=>[v.id,state.tabs.find(t=>t.id===v.id)?.url])) : "";
+    if (key !== sampleKey) {
+      sampleKey = key;
+      $("samples").replaceChildren();
+      if (key) ++sampleEpoch;
+    }
+    value = key ? sampleEpoch : 0;
+    put($("samples"),{width:wideRail()+"px",visibility:active?"visible":"hidden"});
+  }
+  if (value!==lastPeek) send({peek:lastPeek=value});
+}
+let sceneryTimer, scenic = false, skyTone;
+window.receiveSky = (dark,data) => {
+  if (scenic && dark === isNight()) $("scenery").style.backgroundImage = "url(data:image/webp;base64,"+data+")";
+};
+function showScenery(on) {
+  if (on && skyTone !== isNight()) {
+    skyTone = isNight();
+    send({sky:skyTone});
+  }
+  if (on === scenic) return;
+  scenic = on;
+  const sky = $("scenery");
+  clearTimeout(sceneryTimer);
 
+  sky.classList.toggle("on",on);
+  if (!on) sceneryTimer = setTimeout(()=>{
+    sky.style.backgroundImage = "";
+    skyTone = undefined;
+  },reduced()?0:490);
+}
 /* ---------- panes ---------- */
 // Edges are left, top, right, bottom in slot units. 0 to 2 is the page area.
 let views = [];
@@ -132,6 +211,8 @@ function fillView(v, quietly) {
   if (v.kind === kind) return;
   const old = v.page;
   v.kind = kind;
+  v.n.classList.toggle("empty",kind === "start");
+  v.n.classList.toggle("remote",kind === "web");
   v.page = null;
   if (old) {
     old.stop?.();
@@ -141,12 +222,11 @@ function fillView(v, quietly) {
   if (kind === "settings") {
     stay(settings);
     v.page = settings;
-    settings.stop = sign2.stop;
-    sign2.play(2, 900);
+
   }
   if (!v.page) return;
   v.n.append(v.page);
-  if (!quietly) enter(v.page.querySelector(".beat,.in"), 8, "pane");
+  if (!quietly) enter(v.page.querySelector("form,.in"), 8, "pane");
 }
 // Match the panes to the state. Every tab keeps its own pane, so a split,
 // a close or a reorder moves the pages that stay.
@@ -249,15 +329,15 @@ function layout() {
   if (!state || floating) return;
   const wide = document.body.classList.contains("wide"),
     top = TOP(),
-    token = wide ? "sidebarIn" : "sidebarOut";
+    token = railMode === "wide" || room.target ? 320 : wide ? 250 : 200;
   if (!top && tabsUp.value === 1) {
     drawer.set(wide ? 1 : 0);
-    room.set(wide && (docked() || prefs.sidebar_mode === "push") ? 1 : 0);
+    room.set(wide && railMode === "wide" ? 1 : 0);
   }
   aim(tabsUp, top ? 1 : 0, "shift");
   if (!top) {
     aim(drawer, wide ? 1 : 0, token);
-    aim(room, wide && (docked() || prefs.sidebar_mode === "push") ? 1 : 0, token);
+    aim(room, wide && railMode === "wide" ? 1 : 0, token);
   } else if (!started || tabsUp.value === 1) {
     drawer.set(0);
     room.set(0);
@@ -303,24 +383,18 @@ function rectOf([l, t, r, b], area, fx, fy) {
   };
 }
 function area(open, up, wide) {
-  const x = mix(RAIL, EDGE, up) + (wide - RAIL) * open * (1 - up),
-    y = HEAD + STRIP * up;
+  const x = EDGE + (wide - EDGE) * open * (1 - up),
+    y = mix(EDGE, HEAD + STRIP, up);
   return { x, y, w: innerWidth - x - EDGE, h: innerHeight - y - EDGE };
 }
-const veils = [$("veil-side"), $("veil-bar")],
-  sideMat = $("mat-side"),
-  sideSeam = sideMat.firstElementChild,
+const sideMat = $("mat-side"),
   topMat = $("mat-top");
-const mark = $("mark"),
-  vec = $("vec");
-let artBox;
 function drawNow() {
   if (!state || floating || !started) return;
   const p = drawer.value,
     t = tabsUp.value,
-    a = present.value,
     wide = wideRail(),
-    side = mix(RAIL, wide, p) * (1 - t);
+    side = wide * p * (1 - t);
   main = area(room.value, t, wide);
 
   // Side tabs leave in the first third, top tabs arrive in the last half.
@@ -328,7 +402,7 @@ function drawNow() {
   if (up !== document.body.classList.contains("top")) {
     document.body.classList.toggle("top", up);
     for (const c of cells.values()) for (const k of ["x", "y", "w"]) c[k].set(0);
-    for (const s of [lit.x, lit.y, lit.w, rule.x, rule.y, newShift]) s.set(0);
+    for (const s of [lit.x, lit.y, lit.bottom, lit.w, rule.x, rule.y, newShift]) s.set(0);
     put(sidebar, { width: up ? "" : wide + "px" }); // measured next, so it comes first
     measureTabs();
   }
@@ -336,60 +410,26 @@ function drawNow() {
     drawer.set(0);
     room.set(0);
   }
-  drawTabs(p, wide, side);
+  drawTabs(1, wide, wide);
   const shown = up ? clamp((t - 0.55) / 0.45) : 1 - clamp(t / 0.35);
+  const shift = at2(side - wide,0);
   put(sidebar, {
     width: up ? "" : wide + "px",
     opacity: shown,
-    transform: up
-      ? shown < 1 ? at2(0, -16 * (1 - shown)) : ""
-      : t ? at2(-20 * (1 - shown), STRIP * t) : "",
-    clipPath: up || side === wide ? "" : `inset(0 ${(wide - side).toFixed(2)}px 0 0)`,
+    transform: up ? at2(0,-16*(1-shown)) : shift,
+    visibility: !up && !p && !drawer.target ? "hidden" : "visible",
   });
-
-  // The material shows wherever the canvas is cut away.
-  const cutSide = `inset(0 ${(wide - side).toFixed(2)}px 0 0)`;
-  put(sideMat, { width: wide + "px", top: main.y + "px", clipPath: cutSide });
-  put(sideSeam, { transform: at2(side - 1, 0) });
+  const peeking = !up && !room.value && !room.target && (p || drawer.target);
+  document.body.classList.toggle("peek",!!peeking);
+  materialAt(peeking,side);
+  put(sideMat, { width: wide+"px", top:"0px", transform:shift, visibility: up || (!p && !drawer.target) ? "hidden":"visible" });
   put(topMat, { transform: at2(0, -STRIP * (1 - t)), visibility: t ? "visible" : "hidden" });
-  put($("surface"), { clipPath: `inset(${(STRIP * t).toFixed(2)}px 0 0 ${side.toFixed(2)}px)` });
-  put(topBar, {
-    transform: t ? at2(0, STRIP * t) : "",
-    paddingLeft: t ? `calc(var(--inset) * ${(1 - t).toFixed(4)} + ${(10 * t).toFixed(2)}px)` : "",
-    paddingRight: t ? `calc(var(--controls) * ${(1 - t).toFixed(4)} + ${(10 * t).toFixed(2)}px)` : "",
-  });
-  for (const v of veils) put(v, { opacity: 1 - a, visibility: a < 1 ? "visible" : "hidden" });
-  put(veils[0], { top: main.y + "px", width: side + "px" });
-  put(veils[1], { height: main.y + "px" });
-  drawMark(a, t);
+  put(topBar,{transform:up?at2(0,STRIP*t):""});
+  showScenery(!state.setup && state.panes.some(id=>state.tabs.find(tab=>tab.id===id)?.url==="about:blank"));
   drawPages(side, wide);
-  film.place(side);
-}
-// The welcome artwork and the small logo are one mark in two places.
-function drawMark(a, t) {
-  put($("logo-slot"), { transform: t ? at2(0, -3 * t) : "" });
-  put(vec, { opacity: clamp((a - 0.6) / 0.4) });
-  put(mark, { visibility: a < 1 ? "visible" : "hidden" });
-  if (a === 1) return;
-  if (!beats[0].hidden) {
-    const r = art.getBoundingClientRect();
-    if (r.width) artBox = { x: r.x - (reduced() ? 0 : beatAt(0) * 88), y: r.y, w: r.width };
-  }
-  if (!artBox) return;
-  const slot = vec.getBoundingClientRect(),
-    b = brush.value;
-  put(mark, {
-    transform: `${at2(mix(artBox.x, slot.x, a), mix(artBox.y, slot.y, a))} scale(${mix(artBox.w / 536, slot.width / 536, a).toFixed(4)})`,
-    opacity: 1 - clamp((a - 0.7) / 0.3),
-    maskImage: b < 1 ? "linear-gradient(90deg,#000 45%,transparent 55%)" : "",
-    maskSize: b < 1 ? "220% 100%" : "",
-    maskPosition: b < 1 ? `${((1 - b) * 100).toFixed(2)}% 0` : "",
-  });
 }
 const gripping = () => panes.classList.contains("resizing");
 function drawPages(side, wide) {
-  const slide = state.setup || inPlay.size > 1 ? beatAt(6) : 0,
-    passing = inPlay.has(6) && slide !== 0;
   for (const v of views)
     if (v.leaving && still(...v.e)) {
       dropView(v);
@@ -405,8 +445,7 @@ function drawPages(side, wide) {
   const moving = views.flatMap((v) => v.e),
     held =
       zoned.target === 1 ||
-      !still(drawer, room, tabsUp, away, splitX, splitY, ...moving) ||
-      passing;
+      !still(drawer, room, tabsUp, away, splitX, splitY, ...moving);
   const goal = area(TOP() ? 0 : room.target, tabsUp.target, wide),
     dpr = devicePixelRatio || 1,
     snap = held ? (x) => Math.round(x * dpr) / dpr : Math.round,
@@ -419,7 +458,7 @@ function drawPages(side, wide) {
     v.H = live ? r.h : held ? Math.max(v.H, size.h) : size.h;
     const x = main.x + r.x,
       y = main.y + r.y,
-      l = Math.max(x, main.x, side),
+      l = Math.max(x, main.x, state.mac && lastPeek ? 0 : side),
       u = Math.max(y, main.y),
       e = Math.min(x + r.w, right),
       d = Math.min(y + r.h, bottom);
@@ -438,7 +477,7 @@ function drawPages(side, wide) {
       transform: at2(x, y),
       visibility: b.e - b.l > 0.5 && b.d - b.u > 0.5 ? "visible" : "hidden",
       clipPath: trimmed
-        ? `inset(${cut.map((c) => c.toFixed(2) + "px").join(" ")} round ${b.l > b.x + 0.6 ? "0 11px 11px 0" : "11px"})`
+        ? `inset(${cut.map((c) => c.toFixed(2) + "px").join(" ")} round ${b.l > b.x + 0.6 ? "0 14px 14px 0" : "14px"})`
         : "",
     });
     // A centered page stays centered in what can be seen of it.
@@ -454,27 +493,22 @@ function drawPages(side, wide) {
       b = box(v, r, size),
       mid = dress(v.n, v, r, b);
     if (v.page) {
-      const d = passing ? slide : 0,
-        shift = v.kind === "start" ? mid : { x: Math.max(28, r.w / 2 - 350) - Math.max(28, v.W / 2 - 350), y: 0 },
+      const shift = v.kind === "start" ? mid : { x: Math.max(28, r.w / 2 - 350) - Math.max(28, v.W / 2 - 350), y: 0 },
         body = v.page.querySelector(".col,.in");
       put(body, {
-        transform: d || Math.abs(shift.x) > 0.3 || Math.abs(shift.y) > 0.3 ? at2(shift.x + d * 88, shift.y) : "",
-        opacity: d ? seen(d) : "",
+        transform: Math.abs(shift.x) > 0.3 || Math.abs(shift.y) > 0.3 ? at2(shift.x, shift.y) : "",
       });
-      const sign = v.page.querySelector(".sign");
-      if (sign) put(sign, { transform: mid.x || mid.y ? at2(mid.x, 2 * mid.y) : "", opacity: d ? seen(d) : "" });
     }
     if (web) {
       // A native page cannot fade. It slides past the setup and dialogs.
-      const dx = passing ? clamp(slide) * main.w : 0,
-        dy = away.value * main.h,
-        x = Math.round(b.x + dx),
+      const dy = away.value * main.h,
+        x = Math.round(b.x),
         y = Math.round(b.y + dy),
         W = Math.round(v.W),
         H = Math.round(v.H),
         l = clamp(Math.round(b.l) - x, 0, W),
         u = clamp(Math.round(b.u) - y, 0, H),
-        e = clamp(Math.round(Math.min(b.e + dx, right)) - x, l, W),
+        e = clamp(Math.round(Math.min(b.e, right)) - x, l, W),
         d = clamp(Math.round(Math.min(b.d + dy, bottom)) - y, u, H);
       boxes.push({ id: v.id, x, y, width: W, height: H, clip: [l, u, W - e, H - d] });
     }
@@ -483,17 +517,6 @@ function drawPages(side, wide) {
   if (lastLayout !== serialized) {
     lastLayout = serialized;
     place(boxes);
-  }
-  if (!stage.hidden) {
-    const r = { x: 0, y: 0, w: main.w, h: main.h },
-      mid = dress(stage, stageBox, r, box(stageBox, r, goal));
-    put(part(".col"), { transform: mid.x || mid.y ? at2(mid.x, mid.y) : "" });
-    put(part(".anch"), { transform: mid.x || mid.y ? at2(mid.x, 2 * mid.y) : "" });
-    // The first page is centered in the window, not in the page area.
-    if (inPlay.has(0))
-      put(beats[0], {
-        translate: at3(innerWidth / 2 - main.x - main.w / 2, innerHeight / 2 - main.y - main.h / 2),
-      });
   }
   drawZone();
   put(vertical, {
@@ -506,8 +529,6 @@ function drawPages(side, wide) {
     width: main.w - from + "px",
   });
 }
-const stageBox = { W: 0, H: 0 };
-const at3 = (x, y) => `${x.toFixed(2)}px ${y.toFixed(2)}px`;
 // The zone rides the edge that uncovers it and stays until the page covers it.
 function drawZone() {
   const o = zoned.value;
@@ -526,7 +547,7 @@ function drawZone() {
     width: full.w + "px",
     height: full.h + "px",
     transform: at2(main.x + full.x + (sideways ? gap : 0), main.y + full.y + (sideways ? 0 : gap)),
-    clipPath: gap > 0.5 ? `inset(0 ${sideways ? gap : 0}px ${sideways ? 0 : gap}px 0 round 11px)` : "",
+    clipPath: gap > 0.5 ? `inset(0 ${sideways ? gap : 0}px ${sideways ? 0 : gap}px 0 round 14px)` : "",
   });
 }
 
@@ -729,11 +750,12 @@ if (floating) {
       updateWidth();
     }
   });
-  part(".col").addEventListener("scroll", drawLater, { passive: true });
   // The native icon follows the same live appearance as the <picture> sources.
   const scheme = matchMedia("(prefers-color-scheme: dark)");
   const syncIcon = () => send({ darkMode: scheme.matches });
   scheme.addEventListener("change", syncIcon);
   syncIcon();
+  send({motion: reduced()});
   send("init");
+  matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change",()=>send({motion:reduced()}));
 }

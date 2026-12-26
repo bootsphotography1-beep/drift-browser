@@ -1,0 +1,101 @@
+/* Prototype C. A fixed-size rail moves as one layer. The pages have their own
+   native clipping rectangles, so a peek never changes their viewport size. */
+.native-glass #surface,.native-glass #panes { visibility:hidden }
+.native-glass.glass.peek #mat-side { backdrop-filter:none; background:color-mix(in srgb,var(--canvas) 35%,transparent) }
+body { --s: cubic-bezier(.65,0,.35,1); }
+.setting-up #bar, .setting-up aside, .setting-up .mat, #logo-slot, .set header span { display:none }
+#controls { z-index:72 }
+#scenery, #samples { position:absolute; inset:0; pointer-events:none; overflow:hidden }
+#scenery { opacity:0; transition:opacity 480ms var(--s); background:center 60%/cover }
+#scenery.on { opacity:1 }
+#samples { z-index:1 }
+#samples canvas { position:absolute }
+#surface { background:var(--canvas) }
+.glass #surface { background:linear-gradient(155deg, var(--glass-tint),var(--glass-tint-overlay)) }
+.pane { border-radius:14px }
+.pane.empty { background:transparent; border-color:var(--glass-edge) }
+.pane.remote { background:transparent }
+.pane .start, .pane .start .col { position:absolute; inset:0; padding:0; margin:0; width:100%; max-width:none; display:grid; place-items:center; overflow:visible }
+.start form {
+  display:flex; align-items:center; gap:12px; width:min(620px,90%); height:56px; padding:0 18px;
+  border:1px solid var(--glass-edge); border-radius:14px; background:var(--raised);
+  box-shadow:0 10px 28px var(--shadow); font:500 17px/24px var(--fu),sans-serif
+}
+.glass .start form { background:color-mix(in srgb,var(--canvas) 74%,transparent); backdrop-filter:blur(26px) saturate(1.45) }
+.start form input { flex:1; outline:0; user-select:text; height:100% }
+.start form input::placeholder { color:var(--glass-muted) }
+.start form:focus-within { border-color:var(--raised) }
+.start form svg, svg[data-i] { width:16px; height:16px; stroke:currentColor; stroke-width:2; fill:none; stroke-linecap:round; stroke-linejoin:round }
+button svg[data-i], #field>svg[data-i] { stroke-width:2 }
+.set h1, .set .disp, .set .btn, dialog h2 { font:600 17px/24px var(--fu),sans-serif; letter-spacing:normal }
+.set .sr b, .set .sr small, .set .sr .s { font-family:var(--fu),sans-serif }
+#edge { position:absolute; left:0; top:0; bottom:0; width:8px; z-index:3 }
+#edge:after { content:""; display:block; margin:auto; width:3px; height:48px; border-radius:2px; background:var(--control) }
+#mat-side, body:not(.top,.palette) aside { will-change:transform; contain:layout style }
+#mat-side i, #toggle, #foot { display:none }
+.glass #mat-side {
+  background:linear-gradient(140deg,light-dark(#ffffff70,#ffffff0d),transparent 40%),var(--glass-tint);
+  backdrop-filter:blur(38px) saturate(1.65);
+  box-shadow:inset 0 1px var(--glass-edge),inset -1px 0 var(--glass-seam)
+}
+.peek #mat-side { border-radius:0 14px 14px 0; box-shadow:inset 0 0 0 1px var(--glass-edge), 4px 6px 26px var(--shadow) }
+.glass.peek #mat-side { background:var(--glass-tint-overlay); backdrop-filter:blur(38px) saturate(1.65) }
+.glass.peek #samples { will-change:transform; contain:strict }
+/* The page HWND covers exterior shadows. Keep the inset rim on the
+   existing layer so the first hover needs no new shadow shader. */
+body:has(.remote) #mat-side {
+  border-radius:0 14px 14px 0; box-shadow:none; border-right:1px solid var(--glass-seam)
+}
+body.glass:has(.remote):not(:has(.empty)) #mat-side,
+body.glass.peek:has(.remote) #mat-side { backdrop-filter:none; box-shadow:none }
+#samples canvas { animation:sample-in .12s var(--s) }
+@keyframes sample-in { from {opacity:0} }
+.peek #edge { opacity:0 }
+body:not(.top,.palette) aside {
+  inset:0 auto 0 0; z-index:4; padding:12px; gap:8px;
+  font:500 14px/20px var(--fu),system-ui,sans-serif;
+}
+aside #controls { position:absolute; top:9px; right:8px; height:32px; align-items:center }
+aside #controls button { width:26px; height:30px; border-radius:8px }
+aside #controls svg { width:13px }
+aside #bar {
+  display:flex; flex-wrap:wrap; padding:0; gap:2px; row-gap:8px;
+  position:relative; background:none; height:auto; flex:none;
+}
+aside #bar > button, #foot button { width:32px; height:32px; display:grid; place-items:center; border-radius:8px }
+aside #bar #toggle { display:grid; order:1 }
+aside #bar #drag-area { min-width:10px; align-self:stretch; order:2; margin-right:76px }
+aside #bar #split { display:none }
+aside #foot #split { width:32px; height:32px; display:grid; place-items:center; border-radius:8px }
+
+.mac aside #bar { padding-top:24px }
+.mac aside #bar #drag-area { order:0; margin:0 }
+aside #bar #field { order:4; flex:0 0 100%; margin:0; height:40px; border-radius:8px; gap:6px; padding:0 6px; background:color-mix(in srgb,var(--raised) 72%,transparent); border:1px solid var(--line) }
+aside #field #find { order:-1; width:22px; height:32px }
+aside #field #identity { display:none }
+aside #field #address { font-size:14px; text-overflow:ellipsis }
+body:not(.top) #tabs :is(#space,#new) { position:absolute; top:0; left:0; width:100%; border-radius:8px; padding:0 10px; line-height:20px }
+body:not(.top) #tabs #space { font:500 12px/16px var(--fu),sans-serif; height:38px; padding:16px 10px 6px; gap:6px; color:var(--secondary) }
+#space .dab { width:10px; height:10px }
+#new kbd { opacity:0!important }
+#new:hover kbd { opacity:1!important }
+body:not(.top) #foot { display:grid; align-items:center; grid-template-columns:32px 1fr 32px; height:36px; flex:none }
+#marks { display:flex; justify-content:center; overflow:auto; scrollbar-width:none }
+#marks button { flex:none; width:28px }
+#marks button:after { content:""; width:8px; height:8px; border-radius:6px; background:var(--dot); opacity:.55; transition:width .24s var(--s),opacity .24s var(--s) }
+#marks [aria-pressed=true]:after { width:22px; opacity:1 }
+.tab, .tab.active, .tab .select { font:500 14px/20px var(--fu),sans-serif; border-radius:8px }
+.select .mark { flex:0 0 16px; width:16px; height:16px; border-radius:4px; color:var(--on-accent); font:600 11px/16px var(--fu),sans-serif }
+body:not(.top) .pinned .tab { height:44px; background:var(--hover) }
+.lit { border-radius:8px }
+#tabs .regular .tab:not(:hover,:focus-within) .act, #tabs .select > svg { display:none }
+#tabs .regular .tab:not(:hover,:focus-within) .select { padding-right:10px }
+aside .drop { top:auto; bottom:56px; left:12px; right:12px }
+.palette #bar,.palette #menu { background:color-mix(in srgb,var(--canvas) 93%,transparent); backdrop-filter:blur(24px) saturate(1.4) }
+.palette #field { background:none }
+.palette #results kbd.k { font:500 13px/18px var(--fu),sans-serif }
+.palette #results button { height:38px }
+.palette #edge, .palette #foot, .palette #scenery { display:none }
+@media (prefers-reduced-motion:reduce) {
+  #scenery,#marks button:after { transition:none }
+}

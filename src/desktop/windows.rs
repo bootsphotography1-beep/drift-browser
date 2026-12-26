@@ -11,6 +11,43 @@ use windows::{
 };
 use wry::{WebView, WebViewExtWindows};
 
+// HWND siblings cannot participate in CSS backdrop-filter. Ask only the
+// visible page for a preview when a peek starts. It stays in memory, is
+// never sent to a page, and is discarded when the sidebar leaves.
+pub fn sample(view: &WebView, proxy: Proxy, id: TabId, epoch: u32) -> Result<()> {
+    use base64::prelude::*;
+    use windows::Win32::System::Com::{
+        StructuredStorage::CreateStreamOnHGlobal, STREAM_SEEK_END, STREAM_SEEK_SET,
+    };
+    unsafe {
+        let stream = CreateStreamOnHGlobal(Default::default(), true)?;
+        let data = stream.clone();
+        let done = webview2_com::CapturePreviewCompletedHandler::create(Box::new(move |result| {
+            result?;
+            let mut len = 0;
+            data.Seek(0, STREAM_SEEK_END, Some(&mut len))?;
+            if len == 0 || len > 4 * 1024 * 1024 {
+                return Ok(());
+            }
+            data.Seek(0, STREAM_SEEK_SET, None)?;
+            let mut bytes = vec![0; len as usize];
+            let mut read = 0;
+            data.Read(bytes.as_mut_ptr().cast(), len as u32, Some(&mut read))
+                .ok()?;
+            if u64::from(read) == len {
+                let _ = proxy.send_event(Event::Sample(id, epoch, BASE64_STANDARD.encode(bytes)));
+            }
+            Ok(())
+        }));
+        view.webview().CapturePreview(
+            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+            &stream,
+            &done,
+        )?;
+    }
+    Ok(())
+}
+
 /// Put a view above its siblings.
 pub fn raise(view: &WebView) -> Result<()> {
     use windows::Win32::{
@@ -130,13 +167,21 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
     Ok(())
 }
 
+type Viewport = (i32, i32, u32, u32, f64);
+
 /// Expose the rail below the webview's HWND without changing the page's
 /// viewport size. Windows owns the region after SetWindowRgn succeeds.
-pub struct Frame(std::cell::Cell<[i32; 4]>);
+pub struct Frame {
+    clip: std::cell::Cell<[i32; 4]>,
+    viewport: std::cell::Cell<Option<Viewport>>,
+}
 
 impl Frame {
     pub fn new(_: &WebView) -> Result<Self> {
-        Ok(Self(std::cell::Cell::new([0; 4])))
+        Ok(Self {
+            clip: std::cell::Cell::new([0; 4]),
+            viewport: std::cell::Cell::new(None),
+        })
     }
 
     pub fn show(&self, view: &WebView, visible: bool) -> Result<()> {
@@ -147,14 +192,16 @@ impl Frame {
     pub fn place(&self, view: &WebView, rect: super::Bounds, scale: f64) -> Result<()> {
         use windows::Win32::{
             Foundation::HWND,
-            Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
+            Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
         };
-        view.set_bounds(rect.rect())?;
+        let viewport = (rect.x, rect.y, rect.width, rect.height, scale);
+        if self.viewport.get() != Some(viewport) {
+            view.set_bounds(rect.rect())?;
+            self.viewport.set(Some(viewport));
+        }
         let px = |x| (f64::from(x) * scale).round() as i32;
         let [left, top, right, bottom] = rect.clip;
-        let cut = if rect.clip == [0; 4] {
-            [0; 4]
-        } else {
+        let cut = {
             [
                 px(left),
                 px(top),
@@ -162,13 +209,20 @@ impl Frame {
                 px(rect.height.saturating_sub(bottom)),
             ]
         };
-        if self.0.get() == cut {
+        if self.clip.get() == cut {
             return Ok(());
         }
         unsafe {
             let mut hwnd = HWND::default();
             view.controller().ParentWindow(&mut hwnd)?;
-            let region = (cut != [0; 4]).then(|| CreateRectRgn(cut[0], cut[1], cut[2], cut[3]));
+            let region = Some(CreateRoundRectRgn(
+                cut[0],
+                cut[1],
+                cut[2] + 1,
+                cut[3] + 1,
+                px(28),
+                px(28),
+            ));
             if SetWindowRgn(hwnd, region, true) == 0 {
                 if let Some(owned) = region {
                     let _ = DeleteObject(owned.into());
@@ -176,7 +230,7 @@ impl Frame {
                 return Err("Unable to clip page".into());
             }
         }
-        self.0.set(cut);
+        self.clip.set(cut);
         Ok(())
     }
 }

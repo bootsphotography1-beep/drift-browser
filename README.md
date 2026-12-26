@@ -36,13 +36,13 @@ Use ⌘ on macOS or Ctrl on Windows.
 | ⌘/Ctrl + L | Edit the address or submit a DuckDuckGo search |
 | ⌘/Ctrl + T / W | Open / close a tab |
 | ⌘/Ctrl + R | Reload |
-| ⌘/Ctrl + S | Cycle expanded, compact and hover-expand modes with side tabs |
+| ⌘/Ctrl + S | Hide or dock the sidebar. Point at the left edge to float it over the page |
 | ⌘/Ctrl + , | Open Settings |
 | ↑ / ↓, Enter, Esc | Select, run or dismiss a command |
 
-The first launch opens with a short film drawn in code: a gust of cherry blossom turns floe into 流氷 and the camera flies through it to a sunset. Skip it at any time, or watch it again from the welcome page or **Replay setup** in Settings.
+Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a short film leads into the setup letter. In the film, a gust of cherry blossom turns floe into 流氷 and the camera flies through it to a sunset. Skip it at any time, or watch it again from **Replay setup** in Settings.
 
-Setup lets you pick one of six Japanese inks, Side or Top tabs, and frosted glass or solid paper. Each ink follows system appearance. With side tabs, **Float over the page** keeps the viewport still and **Make room** resizes it. Change any choice from Settings or the command palette. The optional setup answer stays on this device.
+Setup lets you pick one of six Japanese inks, Side or Top tabs, and frosted glass or solid paper. Choose light, dark or system appearance. With side tabs, **Float over the page** keeps the viewport still and **Make room** resizes it. Use Settings to change appearance, ink, material or tab layout. The optional setup answer stays on this device.
 
 Start opens alongside Google, Wikipedia and YouTube. Those three tabs stay asleep until selected. Use the dot above the tab list or beside the top tabs to create and switch containers. Each container has its own tabs, pins, splits and sign-ins. Personal keeps the existing profile. Additional profiles require macOS 14+ or a compatible WebView2 runtime. Settings lets you rename and recolor containers or delete an added container and its site data.
 
@@ -52,14 +52,16 @@ Drag a tab from either tab bar onto the page to split the view. Two tabs sit sid
 
 On macOS with Wield running and window management enabled, a drag detaches the tab into a new native window. Wield chooses its position. The palette still opens an in-window split. floe can open up to four native windows this way.
 
-floe unloads eligible hidden tabs after two minutes or when more than two are hidden. A moon marks a sleeping tab. The built-in [starter list](assets/blocklist.txt) blocks a small set of advertising and tracking hosts.
+floe unloads eligible hidden tabs after two minutes or when more than two are hidden. The command palette labels sleeping tabs. The built-in [starter list](assets/blocklist.txt) blocks a small set of advertising and tracking hosts.
 
 ## Artwork
 
-The [official source](assets/floe-logo-source.png) supplies the brush mark, wave and lettering. The chrome, onboarding and running app icons follow the system appearance. The repository includes the generated files. To regenerate the original PNGs and native icons after an artwork change, install Pillow and NumPy in a Python environment and run `python3 tools/brand.py`.
+The [official source](assets/floe-logo-source.png) supplies the brush mark, wave and lettering. The app icons follow the system appearance. The repository includes the generated files. To regenerate the original PNGs and native icons after an artwork change, install Pillow and NumPy in a Python environment and run `python3 tools/brand.py`.
 
 The offline interface includes Young Serif, Work Sans and a Zen Antique subset. The [font folder](assets/fonts/) contains their SIL Open Font Licenses.
 
 ## License
 
 [MIT](LICENSE)
+
+The sidebar uses the proportions and 15 Lucide outlines from Laris Lite by Thestudios (Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), adapted for browser controls. The split and maximize outlines come from the same [Lucide set](https://lucide.dev/). See [the icon license](assets/LUCIDE-LICENSE.txt) and [Prototype C verification](proof.md).

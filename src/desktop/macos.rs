@@ -271,7 +271,11 @@ use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectState, NSVisualEffectView,
 };
-pub struct Material(Retained<NSVisualEffectView>);
+pub struct Material {
+    base: Retained<NSVisualEffectView>,
+    front: Retained<NSView>,
+    rail: Retained<NSView>,
+}
 impl Material {
     pub fn new(_: &tao::window::Window, chrome: &WebView) -> Option<Self> {
         let main = MainThreadMarker::new()?;
@@ -291,10 +295,64 @@ impl Material {
             objc2_app_kit::NSWindowOrderingMode::Below,
             Some(&web),
         );
-        Some(Self(layer))
+        // Keep the page as a sibling, behind a clipped strip of trusted
+        // chrome while floating. Hit testing outside the strip stays in WebKit.
+        let rail = NSView::initWithFrame(NSView::alloc(main), parent.bounds());
+        if objc2::available!(macos = 14.0) {
+            rail.setClipsToBounds(true);
+        }
+        let front: Retained<NSView> = if objc2::available!(macos = 26.0) {
+            use objc2_app_kit::NSGlassEffectView;
+            let glass =
+                NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(main), parent.bounds());
+            glass.setCornerRadius(14.);
+            Retained::into_super(glass)
+        } else {
+            let blur =
+                NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(main), parent.bounds());
+            blur.setMaterial(NSVisualEffectMaterial::Sidebar);
+            blur.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
+            blur.setState(NSVisualEffectState::Active);
+            Retained::into_super(blur)
+        };
+        Some(Self {
+            base: layer,
+            front,
+            rail,
+        })
+    }
+    pub fn peek(&self, chrome: &WebView, width: u32, glass: bool) -> Result<()> {
+        use objc2_app_kit::NSWindowOrderingMode;
+        let parent = unsafe { self.base.superview() }.ok_or("No window for glass")?;
+        let web = chrome.webview();
+        let raised = unsafe { self.rail.superview() }.is_some();
+        if width == 0 || !glass {
+            if raised {
+                parent.addSubview_positioned_relativeTo(
+                    &web,
+                    NSWindowOrderingMode::Above,
+                    Some(&self.base),
+                );
+                self.front.removeFromSuperview();
+                self.rail.removeFromSuperview();
+                web.setFrame(parent.bounds());
+            }
+        } else {
+            let mut rect = parent.bounds();
+            rect.size.width = f64::from(width);
+            self.front.setFrame(rect);
+            self.rail.setFrame(rect);
+            if !raised {
+                parent.addSubview(&self.front);
+                parent.addSubview(&self.rail);
+                self.rail.addSubview(&web);
+            }
+            web.setFrame(parent.bounds());
+        }
+        Ok(())
     }
     pub fn set(&self, on: bool) -> bool {
-        self.0.setHidden(!on);
+        self.base.setHidden(!on);
         true
     }
     pub fn dark(&self, _: bool) {}

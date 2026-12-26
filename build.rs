@@ -20,12 +20,51 @@ fn main() {
     ] {
         embed(&format!("assets/fonts/{face}.woff2"), "font/woff2");
     }
-    for mode in ["light", "dark"] {
-        embed(
-            &format!("assets/floe-mark-textured-{mode}.png"),
-            "image/png",
-        );
-    }
+    embed("assets/sky-day.webp", "image/webp");
+    // Assemble the trusted document once, not at every window creation.
+    let styles = concat!(
+        include_str!("src/desktop/tokens.css"),
+        include_str!("src/desktop/motion.css"),
+        include_str!("src/desktop/screens.css"),
+        include_str!("src/desktop/chrome.css"),
+        include_str!("src/desktop/quiet.css"),
+        include_str!("src/desktop/letter.css")
+    );
+    let scripts = concat!(
+        "const THEMES=",
+        include_str!("src/desktop/tokens.json"),
+        ";const P=",
+        include_str!("assets/logo-paths.json"),
+        ";const COLORS=",
+        include_str!("src/desktop/containers.json"),
+        ";\n",
+        include_str!("src/desktop/floe-motion.js"),
+        "\n",
+        include_str!("src/desktop/motion.js"),
+        "\n",
+        include_str!("src/desktop/scene.js"),
+        "\n",
+        include_str!("src/desktop/icons.js"),
+        "\n",
+        include_str!("src/desktop/screens.js"),
+        "\n",
+        include_str!("src/desktop/intro.js"),
+        "\n",
+        include_str!("src/desktop/curve.js"),
+        "\n",
+        include_str!("src/desktop/lens.js"),
+        "\n",
+        include_str!("src/desktop/chrome.js"),
+        "\n",
+        include_str!("src/desktop/letter.js"),
+        "\n",
+        include_str!("src/desktop/tabs.js"),
+        "\n",
+        include_str!("src/desktop/layout.js")
+    );
+    html = html
+        .replace("/*STYLE*/", styles)
+        .replace("/*SCRIPT*/", scripts);
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("chrome.html"), html).unwrap();
 

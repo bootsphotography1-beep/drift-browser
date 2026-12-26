@@ -1,32 +1,26 @@
-const paths = {
-  minimize: "M4 12H20",
-  maximize: "M5 5H19V19H5Z",
-  restore: "M5 9H15V19H5ZM9 9V5H19V15H15",
-  settings:
-    "M3 7H7M12 7H21M3 17H13M18 17H21M7 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M13 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0",
-
-  sidebar: "M4 4H20Q22 4 22 6V18Q22 20 20 20H4Q2 20 2 18V6Q2 4 4 4ZM9 4V20",
-  split: "M3 4H9V20H3ZM15 4H21V20H15Z",
-  pin: "M7 3H17L16 5V11L20 15H4L8 11V5ZM12 15V22",
-  back: "M20 12H4M11 5L4 12L11 19",
-  forward: "M4 12H20M13 5L20 12L13 19",
-  reload: "M20 9A8.5 8.5 0 1 0 20 15M20 3V9H14",
-  plus: "M5 12H19M12 5V19",
-  close: "M6 6L18 18M6 18L18 6",
-  search: "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L21 21",
-  layers: "M2 8L12 3L22 8L12 13ZM2 13L12 18L22 13M2 17L12 22L22 17",
-  sleep: "M19 16A9 9 0 0 1 8 4A9 9 0 1 0 19 16Z",
+const glyphNames = {
+  back:"arrow-left", forward:"arrow-right", reload:"refresh-cw", close:"x",
+  maximize:"square", restore:"square", minimize:"minus", settings:"settings-2",
+  split:"columns-2", sidebar:"panel-left", sleep:"history", pin:"ellipsis", layers:"globe",
 };
 function glyph(name) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", paths[name]);
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  svg.append(path);
+  const key = glyphNames[name] || name || "search";
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox","0 0 24 24");
+  svg.dataset.i = key;
+  svg.setAttribute("aria-hidden","true");
+  svg.innerHTML = LUCIDE[key];
   return svg;
 }
+const mediaNight = matchMedia("(prefers-color-scheme: dark)");
+const isNight = () => prefs.appearance === "dark" || (prefs.appearance !== "light" && mediaNight.matches);
+function appearance() {
+  root.style.colorScheme = isNight() ? "dark" : "light";
+  root.toggleAttribute("data-night",isNight());
+  film.tint();
+  if (state && !floating && started) drawLater();
+}
+mediaNight.addEventListener("change",appearance);
 function text(tag, value) {
   const node = document.createElement(tag);
   node.textContent = value;
@@ -119,6 +113,7 @@ function dismiss() {
   address.placeholder = "Search or enter address";
   address.value = locationText();
   address.blur();
+  if (!floating && started && railMode === "hover" && !hovering) updateWidth();
 }
 const pointer = S(0, (y) => put(pointer.n, { transform: `translateY(${y.toFixed(2)}px)` }));
 pointer.n = el('<i class="hl" aria-hidden="true"></i>');
@@ -146,6 +141,7 @@ function suggestions() {
       .toLowerCase();
   const actions = [
     ["New tab", "new", primary + "T"],
+    ...(state.canRestore ? [["Reopen closed tab", "restore"]] : []),
     [state.panes.length > 1 ? "Exit Split View" : "Open Split View", "split"],
     [active().pinned ? "Unpin this tab" : "Pin this tab", { pin: state.active }],
     ["Settings", "settings", primary + ","],
@@ -195,8 +191,8 @@ function suggestions() {
       b.setAttribute("role", "option");
       const icon =
         typeof action === "string"
-          ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings" }[action]
-          : action.workspace
+          ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings",restore:"undo-2" }[action]
+          : action.go ? "external-link" : action.select ? "history" : action.workspace
             ? "layers"
             : action.pin
               ? "pin"
@@ -216,6 +212,10 @@ function suggestions() {
   highlight(0, true);
 }
 window.openBar = (kind) => {
+  if (!floating && !TOP() && railMode !== "wide") {
+    hovering = true;
+    updateWidth();
+  }
   mode = kind;
   const commands = mode === "commands";
   address.value = commands ? "" : locationText();
@@ -236,6 +236,7 @@ address.onkeydown = (e) => {
   if (e.isComposing) return;
   if (e.key === "Enter") {
     e.preventDefault();
+    if (!address.value.trim() && !mode) return;
     const action = mode === "commands" ? rows[index]?.[1] : { go: address.value };
     finish(action);
   } else if (mode === "commands" && ["ArrowUp", "ArrowDown"].includes(e.key)) {
@@ -252,10 +253,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if ($("container-dialog")?.open) return;
     if (drag) return cancelDrag();
-    if (beat !== 6 && !floating) {
-      if (beat > 0) step(-1);
-      return;
-    }
+    if (state?.setup && !floating) return;
     finish();
   }
 });
@@ -306,6 +304,7 @@ for (const key of [
 ]) {
   $(key).onclick = () => send(key);
 }
+$("toggle").onclick = () => cycleSidebar();
 $("find").onclick = () => send("palette");
 $("new").querySelector("kbd").textContent = primary + "T";
 
@@ -439,7 +438,13 @@ function showContainers() {
   if (currentSpaces === key) return;
   const named = currentSpaces && space.textContent !== item[1];
   currentSpaces = key;
-  space.innerHTML = tag(item) + I.chev;
+  space.innerHTML = text("span",item[1]).outerHTML + dab("var(--container)");
+  $("marks").replaceChildren(...state.spaces.map(([id,name,color])=>{
+    const b = button(name,()=>send({workspace:id}));
+    b.style.setProperty("--dot","var(--box-"+color+")");
+    b.setAttribute("aria-pressed",id===state.current);
+    return b;
+  }));
   space.title = "Container · " + item[1];
   space.setAttribute("aria-label", space.title);
   space.disabled = state.detached;
@@ -475,9 +480,8 @@ const solid = matchMedia(
 let glass;
 function applyPreferences() {
   root.dataset.theme = prefs.theme;
-  film.tint();
-  stage.classList.toggle("intop", TOP());
-  const next = state.material && prefs.glass && !solid.matches;
+  appearance();
+  const next = prefs.glass && !solid.matches;
   if (next !== glass) {
     glass = next;
     clearTimeout(glassTimer);
@@ -498,7 +502,7 @@ window.render = (next) => {
   prefs = { ...state.prefs };
   if (state.setup) prefs.onboarded = false;
   root.dataset.theme = prefs.theme;
-  film.tint();
+  appearance();
   if (floating) {
     // This view is kept between uses, so start clean every time.
     exiting = false;
@@ -518,7 +522,7 @@ window.render = (next) => {
   }
   document.body.classList.toggle("mac", state.mac);
   maximized(state.maximized);
-  if (beat < 0 || prev?.setup !== state.setup) goBeat(state.setup ? 0 : 6);
+  if (prev?.setup !== state.setup) setup(state.setup);
   if (!mode || prev?.active !== state.active || prev?.current !== state.current) dismiss();
   if (prev?.current !== state.current || prev?.panes.length !== state.panes.length) {
     for (const grip of [vertical, horizontal]) {
@@ -526,13 +530,16 @@ window.render = (next) => {
       else ratio(grip, 50);
     }
   }
+  if (!prev || prev.prefs.sidebar_mode !== prefs.sidebar_mode || prev.setup !== state.setup)
+    railMode = prefs.sidebar_mode === "push" ? "wide" : "hover";
   showContainers();
   renderTabs();
   syncViews(prev);
   applyPreferences();
   $("split").setAttribute("aria-pressed", state.panes.length > 1);
-  if (prev?.setup && !state.setup && active().url === "about:blank") openBar("url");
-  if (!state.setup) preparePalette();
+  if (!state.setup && active().url === "about:blank" && (prev?.active !== state.active || prev?.setup))
+    focusStart();
+  if (!state.setup && !prepared && active().url !== "about:blank") preparePalette();
 };
 // Build the command view once, while nothing is moving, so it opens at once.
 let prepared = false;
@@ -540,4 +547,5 @@ function preparePalette() {
   if (prepared) return;
   prepared = true;
   setTimeout(() => send("preparePalette"), 1500);
+  setTimeout(() => send("releasePalette"), 30000);
 }

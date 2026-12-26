@@ -1,3 +1,12 @@
+// Row folds, container glides and the two edges of the selection all use
+// the same interruptible easing as the drawer. No per-tab work on a peek.
+let tabDirty = true;
+function tabMotion(start) {
+  const motion = floeCurve.make(start, () => { tabDirty = true; drawLater(); });
+  const to = motion.to.bind(motion);
+  motion.to = (v,token) => to(v, floeCurve.MS[token] || (token === "pane" ? 300 : 240));
+  return motion;
+}
 /* One element per tab, kept for as long as the tab lives. Every tab is placed
    by numbers, so the rail, the open list, the pinned grid and the top bar are
    the same elements in different places. Changes to the list glide from where
@@ -11,12 +20,13 @@ const tabList = $("tabs"),
 const lit = { n: el('<i class="lit" aria-hidden="true"></i>') },
   rule = { n: el('<i class="rule" aria-hidden="true"></i>') };
 tabList.append(lit.n, rule.n, pinnedGroup, regularGroup);
-for (const k of ["x", "y", "w"]) lit[k] = S(0, () => drawLater());
-lit.o = S(0, () => drawLater(), "ratio");
-rule.x = S(0, () => drawLater());
-rule.y = S(0, () => drawLater());
-rule.o = S(0, () => drawLater(), "ratio");
-const newShift = S(0, () => drawLater());
+for (const k of ["x", "y", "w"]) lit[k] = tabMotion(0);
+lit.o = tabMotion(0);
+lit.bottom = tabMotion(0);
+rule.x = tabMotion(0);
+rule.y = tabMotion(0);
+rule.o = tabMotion(0);
+const newShift = tabMotion(0);
 const across = () => document.body.classList.contains("top");
 let room4tabs = 400, // width the top bar can give to tabs
   strip = { p: 0, wide: 238, side: 54 };
@@ -54,19 +64,20 @@ function tabGeometry() {
     g.height = 44;
     return g;
   }
-  const full = wide - 16,
-    tile = (full - 18) / 4,
-    stack = mix(n * 42, Math.ceil(n / 4) * 42, p),
-    y0 = n ? stack + 15 : 0;
+  const full = wide - 24,
+    tile = (full - 12) / 3,
+    stack = Math.ceil(n / 3) * 50,
+    y0 = stack + 76;
+  g.stack = stack;
   pins.forEach((id, i) =>
     g.set(id, {
-      x: (i % 4) * (tile + 6) * p,
-      y: mix(i * 42, Math.floor(i / 4) * 42, p),
+      x: (i % 3) * (tile + 6),
+      y: Math.floor(i / 3) * 50,
       w: mix(38, tile, p),
     }),
   );
   rest.forEach((id, i) => g.set(id, { x: 0, y: y0 + i * 38, w: mix(38, full, p) }));
-  g.rule = n ? { x: 0, y: stack + 4 } : null;
+  g.rule = null;
   g.width = full;
   g.height = y0 + rest.length * 38;
   return g;
@@ -75,8 +86,8 @@ function tabGeometry() {
 function makeCell(id) {
   const n = el('<div class="tab"></div>'),
     c = { id, n };
-  for (const k of ["x", "y", "w"]) c[k] = S(0, () => drawLater());
-  c.o = S(1, () => drawLater(), "ratio");
+  for (const k of ["x", "y", "w"]) c[k] = tabMotion(0);
+  c.o = tabMotion(1);
   c.select = button("", () => send({ select: id }));
   c.select.className = "select";
   c.select.dataset.tab = id;
@@ -103,7 +114,7 @@ function makeCell(id) {
   return c;
 }
 function fillCell(c, tab) {
-  const title = tab.url === "about:blank" ? "Start" : tab.title,
+  const title = tab.url === "about:blank" ? "New tab" : tab.title,
     on = tab.id === state.active,
     say = (node, words) => {
       if (node.title === words) return;
@@ -111,6 +122,7 @@ function fillCell(c, tab) {
       node.setAttribute("aria-label", words);
     };
   c.pinned = tab.pinned;
+  c.mark.style.background = "var(--box-"+Object.keys(COLORS)[tab.id%Object.keys(COLORS).length]+")";
   c.n.classList.toggle("active", on);
   c.select.setAttribute("aria-current", on);
   say(c.select, title + (tab.asleep ? " · Sleeping" : ""));
@@ -134,9 +146,13 @@ function glideFrom(c, was, now, token) {
     if (!c[k] || was[k] === undefined) continue;
     const gap = was[k] - now[k];
     if (Math.abs(gap) < 0.5 && !c[k].value) continue;
-    const speed = c[k].velocity;
+
     c[k].set(gap);
-    c[k].to(0, token, speed);
+    c[k].to(0,c === lit && k === "y" ? (gap > 0 ? "lead" : "trail") : token);
+    if (c === lit && k === "y") {
+      lit.bottom.set(gap);
+      lit.bottom.to(0,gap > 0 ? "trail" : "lead");
+    }
   }
 }
 
@@ -148,6 +164,7 @@ function renderTabs() {
   const key = JSON.stringify([state.current, state.tabs, state.active]);
   if (key === listKey) return;
   listKey = key;
+  tabDirty = true;
   const first = listSpace === undefined,
     order = state.spaces.map((s) => s[0]),
     way =
@@ -221,6 +238,7 @@ function renderTabs() {
   if (chosen && litWas && !way) glideFrom(lit, litWas, drawn(chosen, geometry.get(chosen.id)), "menu");
   else {
     for (const k of ["x", "y", "w"]) lit[k].set(0);
+    lit.bottom.set(0);
     lit.o.set(0);
   }
   lit.o.to(chosen ? 1 : 0, "menu");
@@ -242,11 +260,13 @@ function renderTabs() {
 }
 
 function drawTabs(p, wide, side) {
-  strip = { p, wide, side };
+  if (!tabDirty && strip.wide === wide && !across() && !strip.top) return;
+  tabDirty = false;
+  strip = { p, wide, side, top:across() };
   if (!state || !geometry) return;
   const top = across(),
-    full = wide - 16,
-    tile = (full - 18) / 4,
+    full = wide - 24,
+    tile = (full - 12) / 3,
     say = top ? 1 : clamp((p - 0.25) / 0.6),
     moving = !top && p > 0 && p < 1;
   geometry = tabGeometry();
@@ -259,7 +279,7 @@ function drawTabs(p, wide, side) {
       base = moving || offset ? Math.max(top ? r.w : full, r.w) : r.w,
       cut = base - r.w;
     put(c.n, {
-      transform: at2(r.x, r.y),
+      transform: at2(r.x, r.y) + (c.o.value === 1 ? "" : " scaleY("+clamp(c.o.value)+")"),
       width: base + "px",
       opacity: c.o.value,
       clipPath: cut > 0.3 ? `inset(0 ${cut.toFixed(2)}px 0 0 round 9px)` : "",
@@ -279,6 +299,7 @@ function drawTabs(p, wide, side) {
       put(lit.n, {
         transform: at2(lit.at.x, lit.at.y),
         width: Math.max(0, lit.at.w) + "px",
+        height: Math.max(0,(!top && c.pinned ? 44 : 36)+lit.bottom.value-lit.y.value)+"px",
         opacity: lit.o.value,
       });
     }
@@ -294,11 +315,6 @@ function drawTabs(p, wide, side) {
     });
   }
   put(rule.n, { opacity: rule.o.value });
-  // The container button and New tab are cut to the same edge as the rows.
-  const cut = top ? 0 : full - (side - 16),
-    clip = cut > 0.3 ? `inset(0 ${cut.toFixed(2)}px 0 0 round 9px)` : "";
-  put(space, { clipPath: clip });
-  put(newTab, { clipPath: clip, transform: top && newShift.value ? `translateX(${newShift.value}px)` : "" });
-  for (const n of space.children) if (!n.classList.contains("dab")) put(n, { opacity: say });
-  for (const n of newTab.querySelectorAll("span,kbd")) put(n, { opacity: say });
+  put(space, { transform:top ? "" : at2(0,geometry.stack) });
+  put(newTab, { transform:top ? at2(newShift.value,0) : at2(0,geometry.stack+38) });
 }

@@ -9,7 +9,68 @@ mod windows;
 #[cfg(windows)]
 use windows as platform;
 
+#[cfg_attr(windows, path = "windows_gust.rs")]
+#[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
+mod petals;
 mod session;
+
+const CLOSE: Duration = Duration::from_millis(380);
+const OPEN: Duration = Duration::from_millis(1100);
+const FRAME: Duration = Duration::from_micros(8333);
+
+struct Transition {
+    gust: petals::Gust,
+    start: Instant,
+    next: Instant,
+    closing: bool,
+    duration: Duration,
+    frames: usize,
+}
+
+impl Transition {
+    fn start(window: &Window, closing: bool, reduced: bool) -> Self {
+        let start = Instant::now();
+        let gust = petals::Gust::new(window, closing, reduced);
+        let duration = if reduced {
+            Duration::from_millis(130)
+        } else if closing {
+            CLOSE
+        } else {
+            OPEN
+        };
+        Self {
+            gust,
+            start,
+            next: start,
+            closing,
+            duration,
+            frames: 0,
+        }
+    }
+
+    fn advance(&mut self, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed >= self.duration {
+            if std::env::var_os("FLOE_DIAGNOSTICS").is_some() {
+                eprintln!(
+                    "floe: gust closing={} frames={} elapsed_us={}",
+                    self.closing,
+                    self.frames,
+                    elapsed.as_micros()
+                );
+            }
+            return true;
+        }
+        if now >= self.next {
+            let full = if self.closing { CLOSE } else { OPEN };
+            self.gust
+                .tick(elapsed.mul_f64(full.as_secs_f64() / self.duration.as_secs_f64()));
+            self.frames += 1;
+            self.next = (now + FRAME).min(self.start + self.duration);
+        }
+        false
+    }
+}
 use floe::{
     address,
     filter::Filter,
@@ -85,6 +146,7 @@ enum Command {
     Init,
     DarkMode(bool),
     PreparePalette,
+    ReleasePalette,
     ShowPalette,
     Dismiss,
     New,
@@ -119,6 +181,11 @@ enum Command {
     Minimize,
     Maximize,
     CloseWindow,
+    Quit,
+    Motion(bool),
+    Sky(bool),
+    Restore,
+    Peek(u32),
 }
 
 fn shortcut(c: char) -> Option<Command> {
@@ -130,6 +197,7 @@ fn shortcut(c: char) -> Option<Command> {
         'W' => Command::CloseActive,
         'R' => Command::Reload,
         'S' => Command::Sidebar,
+        'Q' => Command::Quit,
         _ => return None,
     })
 }
@@ -151,6 +219,8 @@ enum Event {
     Page(TabId, Observation),
     Title(TabId, String),
     Loaded(TabId, bool),
+    #[cfg(windows)]
+    Sample(TabId, u32, String),
     #[cfg(target_os = "macos")]
     DeleteFailed,
 }
@@ -188,6 +258,8 @@ struct Snapshot {
 
 struct Page {
     frame: platform::Frame,
+    #[cfg(windows)]
+    last_sample: Option<Instant>,
     #[cfg(target_os = "macos")]
     route: Proxy,
     view: WebView,
@@ -219,6 +291,10 @@ struct Palette {
 }
 
 struct Shell {
+    transition: Option<Transition>,
+    peek: u32,
+    motion: Option<bool>,
+    closed: Option<(u64, floe::model::Tab)>,
     palette: Option<Palette>,
     pages: HashMap<TabId, Page>,
     snapshots: HashMap<TabId, Snapshot>,
@@ -298,6 +374,8 @@ impl Shell {
         platform::install(&view, self.filter.clone(), route.clone(), id)?;
         Ok(Page {
             frame: platform::Frame::new(&view)?,
+            #[cfg(windows)]
+            last_sample: None,
             #[cfg(target_os = "macos")]
             route,
             view,
@@ -411,6 +489,7 @@ impl Shell {
         let ws = self.model.current();
         let supported = platform::containers(&self.chrome);
         json!({
+            "canRestore": self.closed.as_ref().is_some_and(|(id,_)| *id==ws.id),
             "current": ws.id, "active": ws.active, "panes": self.visible(),
             "slots": layout::slots(self.visible().len()),
             "setup": self.setup, "prefs":self.prefs,
@@ -449,11 +528,11 @@ impl Shell {
             .rect();
         }
         Bounds {
-            x: (size.width - 520).max(0) / 2,
-            y: (size.height - 292) / 2,
-            width: size.width.clamp(1, 520) as u32,
+            x: (size.width - 664).max(0) / 2,
+            y: (size.height - 276) / 2,
+            width: size.width.clamp(1, 664) as u32,
             clip: [0; 4],
-            height: 292,
+            height: 276,
         }
         .rect()
     }
@@ -517,7 +596,62 @@ impl Shell {
         Ok(())
     }
 
+    fn request_close(&mut self) -> bool {
+        if self.transition.as_ref().is_some_and(|t| t.closing) {
+            return true;
+        }
+        // Model changes are persisted synchronously. Never await a web process
+        // here. A stalled renderer must not keep the window alive.
+        self.transition = None;
+        self.transition = Some(Transition::start(
+            &self.window,
+            true,
+            self.motion.unwrap_or(false),
+        ));
+        false
+    }
+
     fn command(&mut self, command: Command) -> Result<()> {
+        if let Command::Sky(dark) = command {
+            use base64::prelude::*;
+            let image: &[u8] = if dark {
+                include_bytes!("../../assets/sky-d.webp")
+            } else {
+                include_bytes!("../../assets/sky-l.webp")
+            };
+            let encoded = BASE64_STANDARD.encode(image);
+            self.chrome
+                .evaluate_script(&format!("window.receiveSky({dark},'{encoded}')"))?;
+            return Ok(());
+        }
+        if let Command::Peek(width) = command {
+            #[cfg(target_os = "macos")]
+            if let Some(material) = &self.material {
+                material.peek(&self.chrome, width, self.prefs.glass)?;
+            }
+            #[cfg(windows)]
+            if width != 0 && self.peek != width && self.prefs.glass {
+                for p in self.placed.iter().filter(|p| p.bounds.x < 256) {
+                    if let Some(page) = self.pages.get(&p.id).filter(|p| p.revealed) {
+                        let _ = platform::sample(&page.view, self.proxy.clone(), p.id, width);
+                    }
+                }
+            }
+            self.peek = width;
+            return Ok(());
+        }
+        if let Command::Motion(reduced) = command {
+            if self.motion.replace(reduced).is_none() && self.transition.is_none() {
+                let mut opening = Transition::start(&self.window, false, reduced);
+                // Establish alpha before the first visible frame. No overlay
+                // process or animation completion gates the initial page.
+                opening.advance(Instant::now());
+                self.transition = Some(opening);
+                self.window.set_visible(true);
+                self.chrome.focus()?;
+            }
+            return Ok(());
+        }
         if self.setup
             && !matches!(
                 command,
@@ -540,6 +674,7 @@ impl Shell {
         if !matches!(
             command,
             Command::Layout(_)
+                | Command::ReleasePalette
                 | Command::PreparePalette
                 | Command::ShowPalette
                 | Command::Palette
@@ -565,12 +700,13 @@ impl Shell {
             }
             Command::Init => {
                 trace("chrome ready");
-                self.sync()?;
                 if let Some(url) = self.startup_url.take() {
                     if self.model.tab(active).is_some_and(|tab| tab.url != BLANK) {
                         self.model.new_tab(BLANK.into());
                     }
                     self.command(Command::Go(url))?;
+                } else {
+                    self.sync()?;
                 }
             }
             Command::Glass(enabled) => {
@@ -640,6 +776,9 @@ impl Shell {
                 }
             }
             Command::DeleteContainer(id) => {
+                if self.closed.as_ref().is_some_and(|(ws, _)| *ws == id) {
+                    self.closed = None;
+                }
                 if !self.detached && platform::containers(&self.chrome) {
                     if let Some(ws) = self
                         .model
@@ -682,7 +821,11 @@ impl Shell {
                 };
                 let _ = self.window.drag_resize_window(dir);
             }
-            Command::CloseWindow => {}
+            Command::CloseWindow
+            | Command::Quit
+            | Command::Motion(_)
+            | Command::Peek(_)
+            | Command::Sky(_) => {}
             Command::DragStart =>
             {
                 #[cfg(target_os = "macos")]
@@ -703,6 +846,11 @@ impl Shell {
                 }
             }
             Command::PreparePalette => self.prepare_palette()?,
+            Command::ReleasePalette => {
+                if !self.palette.as_ref().is_some_and(|p| p.shown) {
+                    self.palette = None;
+                }
+            }
             Command::Palette => self.open_palette()?,
             Command::ShowPalette => {
                 if let Some(palette) = &mut self.palette {
@@ -751,10 +899,31 @@ impl Shell {
             Command::New => {
                 self.model.new_tab(BLANK.into());
                 self.sync()?;
-                self.command(Command::Address)?;
+                self.chrome.focus()?;
+                self.chrome.evaluate_script("focusStart()")?;
             }
             Command::CloseActive => return self.command(Command::Close(active)),
+            Command::Restore => {
+                if let Some((ws, tab)) = self.closed.take() {
+                    if self.model.current().id == ws {
+                        let id = self.model.new_tab(tab.url);
+                        if let Some(t) = self.model.tab_mut(id) {
+                            t.title = tab.title;
+                            t.pinned = tab.pinned;
+                        }
+                        self.sync()?;
+                    }
+                }
+            }
             Command::Close(id) => {
+                self.closed = self
+                    .model
+                    .current()
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .cloned()
+                    .map(|t| (self.model.current().id, t));
                 self.model.close(id);
                 self.sync()?;
             }
@@ -793,6 +962,14 @@ impl Shell {
     fn handle(&mut self, event: Event) -> Result<()> {
         let id = match event {
             Event::Command(action) => return self.command(action),
+            #[cfg(windows)]
+            Event::Sample(id, epoch, jpeg) => {
+                if epoch == self.peek && self.visible().contains(&id) && self.prefs.glass {
+                    self.chrome
+                        .evaluate_script(&format!("window.samplePage({id},{epoch},'{jpeg}')"))?;
+                }
+                return Ok(());
+            }
             #[cfg(target_os = "macos")]
             Event::DeleteFailed => {
                 return Ok(self
@@ -836,7 +1013,21 @@ impl Shell {
             }
             Event::Page(_, Observation::Dirty) => page.dirty = true,
             Event::Page(_, Observation::Playing(playing)) => page.playing = playing,
-            Event::Page(_, Observation::Scroll(y)) => page.scroll = y,
+            Event::Page(_, Observation::Scroll(y)) => {
+                page.scroll = y;
+                #[cfg(windows)]
+                if self.peek != 0
+                    && visible
+                    && self.prefs.glass
+                    && page
+                        .last_sample
+                        .is_none_or(|at| at.elapsed() >= Duration::from_millis(125))
+                    && self.placed.iter().any(|p| p.id == id && p.bounds.x < 256)
+                {
+                    page.last_sample = Some(Instant::now());
+                    let _ = platform::sample(&page.view, self.proxy.clone(), id, self.peek);
+                }
+            }
             Event::Title(_, title) if page.ready && !title.is_empty() => {
                 tab.title = title;
                 self.persist()?;
@@ -880,51 +1071,12 @@ fn chrome_builder(
     commands: Proxy,
     palette: bool,
 ) -> WebViewBuilder<'_> {
-    let html = include_str!(concat!(env!("OUT_DIR"), "/chrome.html"))
-        .replace(
-            "<body>",
-            if palette {
-                "<body class=palette>"
-            } else {
-                "<body>"
-            },
-        )
-        .replace(
-            "/*STYLE*/",
-            concat!(
-                include_str!("tokens.css"),
-                include_str!("motion.css"),
-                include_str!("screens.css"),
-                include_str!("chrome.css")
-            ),
-        )
-        .replace(
-            "/*SCRIPT*/",
-            concat!(
-                "const THEMES=",
-                include_str!("tokens.json"),
-                ";const P=",
-                include_str!("../../assets/logo-paths.json"),
-                ";const COLORS=",
-                include_str!("containers.json"),
-                ";\n",
-                include_str!("floe-motion.js"),
-                "\n",
-                include_str!("motion.js"),
-                "\n",
-                include_str!("scene.js"),
-                "\n",
-                include_str!("screens.js"),
-                "\n",
-                include_str!("intro.js"),
-                "\n",
-                include_str!("chrome.js"),
-                "\n",
-                include_str!("tabs.js"),
-                "\n",
-                include_str!("layout.js")
-            ),
-        );
+    let source = include_str!(concat!(env!("OUT_DIR"), "/chrome.html"));
+    let html = if palette {
+        source.replacen("<body>", "<body class=palette>", 1)
+    } else {
+        source.to_owned()
+    };
     // WebView2 reports NavigateToString as a data URL during startup.
     // Permit only the initial local document, then seal this command surface.
     let first_document = std::cell::Cell::new(true);
@@ -1008,6 +1160,10 @@ fn new_shell(
     }
     let material = platform::Material::new(&window, &chrome);
     Ok(Shell {
+        transition: None,
+        peek: 0,
+        motion: None,
+        closed: None,
         palette: None,
         pages: HashMap::new(),
         snapshots: HashMap::new(),
@@ -1086,14 +1242,16 @@ pub fn run() -> Result<()> {
     let shortcuts = first.proxy.for_window(first.window.id());
     #[cfg(target_os = "macos")]
     platform::shortcuts(&first.chrome, shortcuts.clone())?;
-    first.window.set_visible(true);
-    first.chrome.focus()?;
     let mut shells = HashMap::from([(first.window.id(), first)]);
     let mut next = Instant::now() + TICK;
     events.run(move |event, _target, flow| {
         if Instant::now() >= next {
             next = Instant::now() + TICK;
             for shell in shells.values_mut() {
+                // Keep the window reachable even if local chrome fails to initialize.
+                if shell.motion.is_none() && shell.transition.is_none() {
+                    shell.window.set_visible(true);
+                }
                 // A long-running document or failed navigation may never signal
                 // DOMContentLoaded. Show the runtime's surface on the next tick.
                 for Placement { id, .. } in &shell.placed {
@@ -1106,7 +1264,26 @@ pub fn run() -> Result<()> {
                 }
             }
         }
-        *flow = ControlFlow::WaitUntil(next);
+        let now = Instant::now();
+        let mut wake = next;
+        shells.retain(|_, shell| {
+            if let Some(t) = &mut shell.transition {
+                if t.advance(now) {
+                    if t.closing {
+                        return false;
+                    }
+                    shell.transition = None;
+                } else {
+                    wake = wake.min(t.next);
+                }
+            }
+            true
+        });
+        if shells.is_empty() {
+            *flow = ControlFlow::Exit;
+            return;
+        }
+        *flow = ControlFlow::WaitUntil(wake);
         match event {
             TaoEvent::WindowEvent {
                 window_id,
@@ -1114,10 +1291,22 @@ pub fn run() -> Result<()> {
                 ..
             }
             | TaoEvent::UserEvent((window_id, Event::Command(Command::CloseWindow))) => {
-                shells.remove(&window_id);
-                if shells.is_empty() {
-                    *flow = ControlFlow::Exit;
+                if shells.get_mut(&window_id).is_some_and(Shell::request_close) {
+                    shells.remove(&window_id);
                 }
+                *flow = if shells.is_empty() {
+                    ControlFlow::Exit
+                } else {
+                    ControlFlow::Poll
+                };
+            }
+            TaoEvent::UserEvent((_, Event::Command(Command::Quit))) => {
+                shells.retain(|_, s| !s.request_close());
+                *flow = if shells.is_empty() {
+                    ControlFlow::Exit
+                } else {
+                    ControlFlow::Poll
+                };
             }
             #[cfg(target_os = "macos")]
             TaoEvent::WindowEvent {
@@ -1172,14 +1361,15 @@ pub fn run() -> Result<()> {
                         }
                         match detach(shell, id, _target) {
                             Ok(child) => {
-                                child.window.set_visible(true);
-                                let _ = child.chrome.focus();
                                 shells.insert(child.window.id(), child);
                                 return;
                             }
                             Err(error) => eprintln!("floe: {error}. Using in-window split."),
                         }
                     }
+                }
+                if matches!(event, Event::Command(Command::Motion(_))) {
+                    *flow = ControlFlow::Poll;
                 }
                 let saved = matches!(event, Event::Command(Command::Preferences(_)));
                 if let Err(error) = shell.handle(event) {
@@ -1237,6 +1427,7 @@ mod tests {
     fn primary_shortcuts_ignore_case() {
         assert!(matches!(shortcut('k'), Some(Command::Palette)));
         assert!(matches!(shortcut('L'), Some(Command::Address)));
+        assert!(matches!(shortcut('q'), Some(Command::Quit)));
         assert!(shortcut('V').is_none());
     }
 }
