@@ -530,6 +530,11 @@ def setup(exe, url):
             )
             print("page turn ms", summary(turns))
 
+            width = "document.querySelector('.blank').offsetWidth"
+            empty = j(width)
+            app.rpc("Input.insertText", text="how cold is the drift ice")
+            assert empty < 480 and j(width) > empty + 100, (empty, j(width))
+            j("document.querySelector('.blank input').select()")
             app.rpc("Input.insertText", text="ftp://nowhere")
             key(app, "Enter", 13, "\r")
             app.check("!!document.querySelector('#go-hint.bad') && state.setup")
