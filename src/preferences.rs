@@ -1,6 +1,6 @@
 //! Per-user saved preferences for floe v2.
 //!
-//! Stores eight settings as JSON in a per-user directory:
+//! Stores ten settings as JSON in a per-user directory:
 //! `%LOCALAPPDATA%/floe` on Windows and
 //! `~/Library/Application Support/floe` on macOS. Both `load_current` and
 //! `save` take an explicit path so tests and callers never have to touch
@@ -87,6 +87,42 @@ pub enum Appearance {
     Dark,
 }
 
+/// The typeface of tabs, menus and the address bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Font {
+    /// Work Sans. Always part of the interface document.
+    #[default]
+    Plain,
+    /// Literata.
+    Book,
+    /// Klee One.
+    Pencil,
+}
+
+/// Where words typed into the address bar are looked up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Search {
+    #[default]
+    Google,
+    Bing,
+    Duckduckgo,
+    Brave,
+}
+
+impl Search {
+    /// The results page of this engine, ready for a `q` parameter.
+    pub fn page(self) -> &'static str {
+        match self {
+            Self::Google => "https://www.google.com/search",
+            Self::Bing => "https://www.bing.com/search",
+            Self::Duckduckgo => "https://duckduckgo.com/",
+            Self::Brave => "https://search.brave.com/search",
+        }
+    }
+}
+
 /// Saved preferences, format version 1.
 ///
 /// Every field has its own default so a single missing or invalid value
@@ -102,6 +138,10 @@ pub struct Preferences {
     pub tab_position: TabPosition,
     pub glass: bool,
     pub sidebar_mode: SidebarMode,
+    #[serde(default)]
+    pub font: Font,
+    #[serde(default)]
+    pub search: Search,
 }
 
 impl Default for Preferences {
@@ -115,6 +155,8 @@ impl Default for Preferences {
             tab_position: TabPosition::Side,
             glass: true,
             sidebar_mode: SidebarMode::Push,
+            font: Font::Plain,
+            search: Search::Google,
         }
     }
 }
@@ -141,6 +183,8 @@ fn preferences_from_value(value: &serde_json::Value) -> Preferences {
         tab_position: field(value, "tab_position", defaults.tab_position),
         glass: field(value, "glass", defaults.glass),
         sidebar_mode: field(value, "sidebar_mode", defaults.sidebar_mode),
+        font: field(value, "font", defaults.font),
+        search: field(value, "search", defaults.search),
     }
 }
 
@@ -292,6 +336,8 @@ mod tests {
             tab_position: TabPosition::Top,
             glass: false,
             sidebar_mode: SidebarMode::Push,
+            font: Font::Pencil,
+            search: Search::Duckduckgo,
         };
         save(&file, prefs).unwrap();
         assert_eq!(load_current(&file), prefs);
@@ -337,6 +383,9 @@ mod tests {
             "tab_position preserved"
         );
         assert!(!prefs.glass, "glass preserved");
+        // Written before these two choices existed.
+        assert_eq!(prefs.search, Search::Google);
+        assert_eq!(prefs.font, Font::Plain);
         assert_eq!(
             prefs.sidebar_mode,
             SidebarMode::Push,

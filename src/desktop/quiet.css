@@ -13,8 +13,9 @@ body { --s: cubic-bezier(.65,0,.35,1); }
 #surface { background:var(--canvas) }
 .glass #surface { background:linear-gradient(155deg, var(--glass-tint),var(--glass-tint-overlay)) }
 .pane { border-radius:14px }
-.pane.empty { background:transparent; border-color:var(--glass-edge) }
-.pane.remote { background:transparent }
+/* A blank or web pane is the scenery or the page itself. A line around it would
+   outline the whole window while the search has the keyboard. */
+.pane:is(.empty,.remote) { background:transparent; border:0 }
 .pane .start, .pane .start .col { position:absolute; inset:0; padding:0; margin:0; width:100%; max-width:none; display:grid; place-items:center; overflow:visible }
 .start form {
   display:flex; align-items:center; gap:12px; width:min(620px,90%); height:56px; padding:0 18px;
@@ -85,7 +86,15 @@ body:not(.top) #foot { display:grid; align-items:center; grid-template-columns:3
 #marks button:after { content:""; width:8px; height:8px; border-radius:6px; background:var(--dot); opacity:.55; transition:width .24s var(--s),opacity .24s var(--s) }
 #marks [aria-pressed=true]:after { width:22px; opacity:1 }
 .tab, .tab.active, .tab .select { font:500 14px/20px var(--fu),sans-serif; border-radius:8px }
-.select .mark { flex:0 0 16px; width:16px; height:16px; border-radius:4px; color:var(--on-accent); font:600 11px/16px var(--fu),sans-serif }
+.select .mark { flex:0 0 16px; width:16px; height:16px }
+.mark { position:relative; display:grid; place-items:center; color:var(--secondary) }
+.select .mark, #ghost .mark { overflow:visible }
+.mark :is(img,svg) { grid-area:1/1; width:16px!important; height:16px; margin:0; object-fit:contain; flex:none }
+.mark svg { stroke-width:1.75 }
+.mark .blossom { fill:light-dark(#dd7d99,#f2a9bd); stroke:none }
+[data-night] .mark.dim::before { content:""; position:absolute; inset:0; border-radius:4px; background:#f3efe8 }
+:root:not([data-night]) .mark.pale::before { content:""; position:absolute; inset:0; border-radius:4px; background:#2b3440 }
+.mark:is(.dim,.pale) img { position:relative }
 body:not(.top) .pinned .tab { height:44px; background:var(--hover) }
 .lit { border-radius:8px }
 #tabs .regular .tab:not(:hover,:focus-within) .act, #tabs .select > svg { display:none }
@@ -99,3 +108,20 @@ aside .drop { top:auto; bottom:56px; left:12px; right:12px }
 @media (prefers-reduced-motion:reduce) {
   #scenery,#marks button:after { transition:none }
 }
+/* ---------- typefaces ---------- */
+/* Literata and Klee One come from the host the first time they are needed. */
+[data-font=book], [data-face=book] { --fu:"Literata" }
+[data-font=pencil], [data-face=pencil] { --fu:"Klee One" }
+[data-face=plain] { --fu:"Work Sans" }
+[data-face] { font-family:var(--fu),system-ui,sans-serif }
+:is(.disp,.k,h1,[data-face]) { -webkit-text-stroke:0 }
+/* The pencil's heaviest weight is still light at 14 px. */
+[data-font=pencil] body, [data-face=pencil] { -webkit-text-stroke:.22px }
+
+/* ---------- segmented choices with any number of parts ---------- */
+.seg { grid-template-columns:repeat(var(--n,2),1fr) }
+.seg::before, .seg:has([aria-checked="true"]:last-child)::before {
+  width:calc((100% - 8px)/var(--n,2)); transform:translateX(calc(100%*max(0,var(--i,0))));
+  transition:transform .24s var(--s)
+}
+@container (max-width:560px) { .set .seg button { font-size:13px } }

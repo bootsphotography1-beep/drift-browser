@@ -14,10 +14,14 @@ function glyph(name) {
 }
 const mediaNight = matchMedia("(prefers-color-scheme: dark)");
 const isNight = () => prefs.appearance === "dark" || (prefs.appearance !== "light" && mediaNight.matches);
+let edge;
 function appearance() {
   root.style.colorScheme = isNight() ? "dark" : "light";
   root.toggleAttribute("data-night",isNight());
   film.tint();
+  if (floating) return;
+  const paper = THEMES[prefs.theme][isNight() ? "dark" : "light"].canvas;
+  if (paper !== edge) send({ edge: parseInt((edge = paper).slice(1), 16) });
   if (state && !floating && started) drawLater();
 }
 mediaNight.addEventListener("change",appearance);
@@ -70,6 +74,7 @@ window.notice = (message) => {
   }, 3200);
 };
 window.invalidAddress = () => {
+  if (letterUI.refuse()) return;
   notice("Enter a web address without credentials, or a search term.");
   address.focus();
   address.select();
@@ -468,6 +473,24 @@ function showContainers() {
   } else bx.closest(".sr").hidden = true;
 }
 
+// Two of the three typefaces arrive from the host the first time they are shown.
+const fontsHeld = new Set(["plain"]);
+function needFont(k) {
+  if (fontsHeld.has(k)) return;
+  fontsHeld.add(k);
+  send({ font: k });
+}
+window.receiveFont = (k, data) => {
+  const { face } = FONTS[k];
+  fontsHeld.add(k);
+  if ([...document.fonts].some((f) => f.family.replaceAll('"', "") === face)) return;
+  document.fonts.add(
+    new FontFace(face, "url(data:font/woff2;base64," + data + ")", {
+      weight: k === "book" ? "500 700" : "400 700",
+      display: "block",
+    }),
+  );
+};
 let inkTimer, glassTimer;
 function ink() {
   clearTimeout(inkTimer);
@@ -480,6 +503,7 @@ const solid = matchMedia(
 let glass;
 function applyPreferences() {
   root.dataset.theme = prefs.theme;
+  root.dataset.font = prefs.font;
   appearance();
   const next = prefs.glass && !solid.matches;
   if (next !== glass) {
@@ -502,6 +526,7 @@ window.render = (next) => {
   prefs = { ...state.prefs };
   if (state.setup) prefs.onboarded = false;
   root.dataset.theme = prefs.theme;
+  root.dataset.font = prefs.font;
   appearance();
   if (floating) {
     // This view is kept between uses, so start clean every time.
@@ -537,6 +562,7 @@ window.render = (next) => {
   syncViews(prev);
   applyPreferences();
   $("split").setAttribute("aria-pressed", state.panes.length > 1);
+  if (state.setup) letterUI.arrived();
   if (!state.setup && active().url === "about:blank" && (prev?.active !== state.active || prev?.setup))
     focusStart();
   if (!state.setup && !prepared && active().url !== "about:blank") preparePalette();

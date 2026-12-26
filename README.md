@@ -33,18 +33,18 @@ Use ⌘ on macOS or Ctrl on Windows.
 | Shortcut | Action |
 | --- | --- |
 | ⌘/Ctrl + K | Search commands and tabs in the centered palette |
-| ⌘/Ctrl + L | Edit the address or submit a DuckDuckGo search |
+| ⌘/Ctrl + L | Edit the address or search. Google is the default |
 | ⌘/Ctrl + T / W | Open / close a tab |
 | ⌘/Ctrl + R | Reload |
 | ⌘/Ctrl + S | Hide or dock the sidebar. Point at the left edge to float it over the page |
 | ⌘/Ctrl + , | Open Settings |
 | ↑ / ↓, Enter, Esc | Select, run or dismiss a command |
 
-Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a short film leads into the setup letter. In the film, a gust of cherry blossom turns floe into 流氷 and the camera flies through it to a sunset. Skip it at any time, or watch it again from **Replay setup** in Settings.
+Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a short film leads into setup. In the film, a gust of cherry blossom turns floe into 流氷 and the camera flies through it to a sunset. Skip it at any time, or watch it again from **Replay setup** in Settings.
 
-Setup lets you pick one of six Japanese inks, Side or Top tabs, and frosted glass or solid paper. Choose light, dark or system appearance. With side tabs, **Float over the page** keeps the viewport still and **Make room** resizes it. Use Settings to change appearance, ink, material or tab layout. The optional setup answer stays on this device.
+Setup opens with a short poem, one line at a time, and then asks one thing per page while petals and leaves blow the pages over. Pick one of six Japanese inks, light, dark or system appearance, one of three fonts (Work Sans, Literata or Klee One), frosted glass or solid paper, and Side or Top tabs. The last page reads “take me to” and opens whatever you type. With side tabs, **Float over the page** keeps the viewport still and **Make room** resizes it. Use Settings to change any of these and the search engine: Google, Bing, DuckDuckGo or Brave. The optional setup answer stays on this device.
 
-Start opens alongside Google, Wikipedia and YouTube. Those three tabs stay asleep until selected. Use the dot above the tab list or beside the top tabs to create and switch containers. Each container has its own tabs, pins, splits and sign-ins. Personal keeps the existing profile. Additional profiles require macOS 14+ or a compatible WebView2 runtime. Settings lets you rename and recolor containers or delete an added container and its site data.
+Every tab shows the icon of its site, or a globe when the site has none. Start opens alongside Google, Wikipedia and YouTube. Those three tabs stay asleep until selected. Use the dot above the tab list or beside the top tabs to create and switch containers. Each container has its own tabs, pins, splits and sign-ins. Personal keeps the existing profile. Additional profiles require macOS 14+ or a compatible WebView2 runtime. Settings lets you rename and recolor containers or delete an added container and its site data.
 
 Hover a tab to pin it, right-click to toggle its pin or use the palette. To transfer a tab, choose **Move to … and reload**. The next visit uses the destination’s sign-ins. Drag an empty part of the navigation row to move the window.
 
@@ -58,7 +58,7 @@ floe unloads eligible hidden tabs after two minutes or when more than two are hi
 
 The [official source](assets/floe-logo-source.png) supplies the brush mark, wave and lettering. The app icons follow the system appearance. The repository includes the generated files. To regenerate the original PNGs and native icons after an artwork change, install Pillow and NumPy in a Python environment and run `python3 tools/brand.py`.
 
-The offline interface includes Young Serif, Work Sans and a Zen Antique subset. The [font folder](assets/fonts/) contains their SIL Open Font Licenses.
+The offline interface includes Young Serif, Work Sans, a Zen Antique subset, and Latin subsets of Literata and Klee One with adjusted line metrics. The icons of the three starter sites in `assets/sites/` belong to their owners. The [font folder](assets/fonts/) contains their SIL Open Font Licenses.
 
 ## License
 

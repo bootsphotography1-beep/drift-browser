@@ -1,4 +1,5 @@
 //! Navigation is validated here, including links followed by the native view.
+use crate::preferences::Search;
 use url::Url;
 
 pub fn permitted(url: &Url) -> bool {
@@ -9,7 +10,7 @@ pub fn permitted(url: &Url) -> bool {
 }
 
 /// Only explicit submission sends search terms off the device.
-pub fn resolve(input: &str) -> Option<Url> {
+pub fn resolve(input: &str, engine: Search) -> Option<Url> {
     let text = input.trim();
     if text.is_empty() || text.chars().any(char::is_control) || text.len() > 8192 {
         return None;
@@ -27,7 +28,7 @@ pub fn resolve(input: &str) -> Option<Url> {
         if Url::parse(text).is_ok() || first.contains('@') {
             return None;
         }
-        let mut search = Url::parse("https://duckduckgo.com/").ok()?;
+        let mut search = Url::parse(engine.page()).ok()?;
         search.query_pairs_mut().append_pair("q", text);
         search
     };
@@ -37,6 +38,10 @@ pub fn resolve(input: &str) -> Option<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve(input: &str) -> Option<Url> {
+        super::resolve(input, Search::default())
+    }
 
     #[test]
     fn bare_hosts_and_local_dev() {
@@ -59,7 +64,26 @@ mod tests {
         let url = resolve("rust & webkit #1").unwrap();
         assert_eq!(
             url.as_str(),
-            "https://duckduckgo.com/?q=rust+%26+webkit+%231"
+            "https://www.google.com/search?q=rust+%26+webkit+%231"
+        );
+    }
+
+    #[test]
+    fn every_engine_receives_the_same_terms() {
+        for (engine, page) in [
+            (Search::Google, "https://www.google.com/search?q=two+words"),
+            (Search::Bing, "https://www.bing.com/search?q=two+words"),
+            (Search::Duckduckgo, "https://duckduckgo.com/?q=two+words"),
+            (Search::Brave, "https://search.brave.com/search?q=two+words"),
+        ] {
+            assert_eq!(super::resolve("two words", engine).unwrap().as_str(), page);
+        }
+        // An address never becomes a search, whichever engine is chosen.
+        assert_eq!(
+            super::resolve("example.org", Search::Brave)
+                .unwrap()
+                .as_str(),
+            "https://example.org/"
         );
     }
 

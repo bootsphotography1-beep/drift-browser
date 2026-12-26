@@ -9,6 +9,7 @@ mod windows;
 #[cfg(windows)]
 use windows as platform;
 
+mod icons;
 #[cfg_attr(windows, path = "windows_gust.rs")]
 #[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
 mod petals;
@@ -77,13 +78,13 @@ use floe::{
     idle::Idle,
     layout,
     model::{Browser, TabId, MAX_PANES},
-    preferences::{self, Preferences},
+    preferences::{self, Font, Preferences},
 };
 use serde::Deserialize;
 use serde_json::json;
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -171,6 +172,8 @@ enum Command {
     Preferences(Preferences),
     Replay,
     Glass(bool),
+    /// The color of the paper, for the outermost pixel of the window.
+    Edge(u32),
     ContainerMenu(i32),
     CreateContainer,
     MoveTab(TabId, u64),
@@ -186,6 +189,7 @@ enum Command {
     Sky(bool),
     Restore,
     Peek(u32),
+    Font(Font),
 }
 
 fn shortcut(c: char) -> Option<Command> {
@@ -219,6 +223,8 @@ enum Event {
     Page(TabId, Observation),
     Title(TabId, String),
     Loaded(TabId, bool),
+    /// The page's address when it was asked, and its icon if it has one.
+    Icon(TabId, String, Option<Vec<u8>>),
     #[cfg(windows)]
     Sample(TabId, u32, String),
     #[cfg(target_os = "macos")]
@@ -303,6 +309,7 @@ struct Shell {
     proxy: Proxy,
     model: Browser,
     idle: Idle,
+    icons: icons::Icons,
     filter: Rc<Filter>,
     placed: Vec<Placement>,
     setup: bool,
@@ -464,6 +471,12 @@ impl Shell {
         self.pages
             .retain(|id, _| self.model.tab(*id).is_some() || placed.iter().any(|p| p.id == *id));
         self.snapshots.retain(|id, _| self.model.tab(*id).is_some());
+        let open: HashSet<TabId> = (self.model.workspaces.iter())
+            .flat_map(|w| w.tabs.iter().map(|t| t.id))
+            .collect();
+        if self.icons.keep(|id| open.contains(&id)) {
+            self.save_icons();
+        }
         self.sleep_hidden();
         for id in self.visible().to_vec() {
             if self.setup {
@@ -500,6 +513,7 @@ impl Shell {
             "spaces": self.model.workspaces.iter().filter(|s|supported || s.profile.is_none()).map(|s| json!([s.id, s.name, s.color])).collect::<Vec<_>>(),
             "tabs": ws.tabs.iter().map(|t| json!({
                 "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned,
+                "icon": self.icons.key(t.id, &t.url),
                 "asleep": !self.pages.contains_key(&t.id) && t.url!=BLANK && t.url!=SETTINGS
             })).collect::<Vec<_>>(),
         })
@@ -507,8 +521,48 @@ impl Shell {
 
     fn render(&self) -> Result<()> {
         let state = self.state();
+        let tabs = self.model.current().tabs.iter();
+        let icons = self.icons.deliver(tabs.map(|t| (t.id, t.url.as_str())));
         self.chrome
-            .evaluate_script(&format!("window.render({state})"))?;
+            .evaluate_script(&format!("{icons}window.render({state})"))?;
+        Ok(())
+    }
+
+    fn save_icons(&self) {
+        // A detached window's tabs are not part of the saved session.
+        if !self.detached {
+            if let Err(err) = self.icons.save() {
+                eprintln!("floe: icons were not saved: {err}");
+            }
+        }
+    }
+
+    /// Two of the three typefaces stay out of the interface document. A window
+    /// receives one when it is chosen, or when its sample is about to be shown.
+    fn send_font(view: &WebView, font: Font) -> Result<()> {
+        use base64::prelude::*;
+        let (name, face): (_, &[u8]) = match font {
+            Font::Plain => return Ok(()),
+            Font::Book => ("book", include_bytes!("../../assets/fonts/literata.woff2")),
+            Font::Pencil => (
+                "pencil",
+                include_bytes!("../../assets/fonts/klee-one.woff2"),
+            ),
+        };
+        let data = BASE64_STANDARD.encode(face);
+        view.evaluate_script(&format!("window.receiveFont('{name}','{data}')"))?;
+        Ok(())
+    }
+
+    fn adopt(&mut self, prefs: Preferences) -> Result<()> {
+        let font = prefs.font != self.prefs.font;
+        self.prefs = prefs;
+        if font {
+            Self::send_font(&self.chrome, prefs.font)?;
+            if let Some(palette) = self.palette.as_ref().filter(|p| p.ready) {
+                Self::send_font(&palette.view, prefs.font)?;
+            }
+        }
         Ok(())
     }
 
@@ -661,6 +715,8 @@ impl Shell {
                     | Command::Go(_)
                     | Command::Preferences(_)
                     | Command::Glass(_)
+                    | Command::Edge(_)
+                    | Command::Font(_)
                     | Command::Move
                     | Command::Resize(_)
                     | Command::Minimize
@@ -680,6 +736,8 @@ impl Shell {
                 | Command::Palette
                 | Command::DarkMode(_)
                 | Command::Glass(_)
+                | Command::Edge(_)
+                | Command::Font(_)
         ) {
             self.hide_palette()?;
         }
@@ -700,6 +758,7 @@ impl Shell {
             }
             Command::Init => {
                 trace("chrome ready");
+                Self::send_font(&self.chrome, self.prefs.font)?;
                 if let Some(url) = self.startup_url.take() {
                     if self.model.tab(active).is_some_and(|tab| tab.url != BLANK) {
                         self.model.new_tab(BLANK.into());
@@ -714,6 +773,12 @@ impl Shell {
                     material.set(enabled);
                 }
             }
+            Command::Edge(rgb) => {
+                if let Some(material) = &self.material {
+                    material.edge(rgb);
+                }
+            }
+            Command::Font(font) => Self::send_font(&self.chrome, font)?,
             Command::Settings => {
                 let existing = self
                     .model
@@ -738,7 +803,7 @@ impl Shell {
             Command::Preferences(prefs) => {
                 let path = preferences::path().ok_or("No preferences directory")?;
                 preferences::save(&path, prefs)?;
-                self.prefs = prefs;
+                self.adopt(prefs)?;
                 if self.setup && prefs.onboarded {
                     self.setup = false;
                     if self.model.tab(active).is_some_and(|t| t.url == SETTINGS) {
@@ -855,6 +920,7 @@ impl Shell {
             Command::ShowPalette => {
                 if let Some(palette) = &mut self.palette {
                     palette.ready = true;
+                    Self::send_font(&palette.view, self.prefs.font)?;
                     if std::mem::take(&mut palette.shown) {
                         self.open_palette()?;
                     }
@@ -880,9 +946,16 @@ impl Shell {
                 }
             }
             Command::Go(text) => {
-                let Some(url) = address::resolve(&text) else {
+                let Some(url) = address::resolve(&text, self.prefs.search) else {
                     self.chrome.evaluate_script("window.invalidAddress()")?;
                     return Ok(());
+                };
+                // Replaying the setup must not take over the page that was open.
+                let active = if self.setup && self.model.tab(active).is_some_and(|t| t.url != BLANK)
+                {
+                    self.model.new_tab(BLANK.into())
+                } else {
+                    active
                 };
                 if let Some(tab) = self.model.tab_mut(active) {
                     tab.title = url.host_str().unwrap_or_default().into();
@@ -976,6 +1049,15 @@ impl Shell {
                     .chrome
                     .evaluate_script("window.notice('WebKit could not erase all site data.')")?)
             }
+            Event::Icon(id, url, bytes) => {
+                if self.model.tab(id).is_some() && self.icons.set(id, &url, bytes.as_deref()) {
+                    self.save_icons();
+                    if self.model.current().tabs.iter().any(|t| t.id == id) {
+                        self.render()?;
+                    }
+                }
+                return Ok(());
+            }
             Event::Ready(id, _)
             | Event::Page(id, _)
             | Event::Title(id, _)
@@ -1043,6 +1125,7 @@ impl Shell {
                 tab.url = url;
                 if finished {
                     trace("page load finished");
+                    platform::icon(&page.view, &self.proxy, id)?;
                     page.reveal(on_screen)?;
                     if let Some(snapshot) = page.restore.take() {
                         page.view
@@ -1172,6 +1255,7 @@ fn new_shell(
         proxy,
         model,
         filter: Rc::new(Filter::default()),
+        icons: icons::Icons::load(),
         idle: Idle::new(Duration::from_secs(120), 2),
         placed: Vec::new(),
         prefs,
@@ -1381,7 +1465,7 @@ pub fn run() -> Result<()> {
                     let prefs = shell.prefs;
                     for (id, other) in shells.iter_mut() {
                         if *id != window_id {
-                            other.prefs = prefs;
+                            let _ = other.adopt(prefs);
                             let _ = other.render();
                         }
                     }

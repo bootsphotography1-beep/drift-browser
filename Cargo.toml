@@ -33,7 +33,7 @@ objc2-core-foundation = "0.3"
 objc2-core-graphics = {version="0.3", default-features=false, features=["CGColor","CGPath","CGAffineTransform","objc2"]}
 objc2-quartz-core = {version="0.3",default-features=false,features=["CALayer","CAShapeLayer","CATransform3D","CATransaction","objc2-core-foundation","objc2-core-graphics"]}
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSGlassEffectView","objc2-quartz-core","NSAppearance","NSEvent", "NSView", "NSWindow", "NSApplication", "NSImage", "NSVisualEffectView", "NSWorkspace", "block2"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSError", "NSData", "NSBundle", "NSGeometry", "NSString", "NSURLRequest", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSError", "NSData", "NSBundle", "NSGeometry", "NSString", "NSURLRequest", "NSURL", "NSURLSession", "NSURLResponse", "NSOperation", "block2"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKContentRuleList", "WKContentRuleListStore", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "block2"] }
 
 [profile.release]

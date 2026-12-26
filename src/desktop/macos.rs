@@ -182,6 +182,83 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
     Ok(())
 }
 
+/// WebKit has no icon API. Read what the page declares, best first, and
+/// download it outside the page, where its content policy does not apply.
+pub fn icon(view: &WebView, proxy: &Proxy, id: TabId) -> Result<()> {
+    const FIND: &str = r#"(() => {
+        const size = l => /svg/.test(l.type + l.href) ? 64 : Math.max(0, ...(l.sizes?.value || "").split(/\s/).map(s => parseInt(s) || 0)) || 16;
+        const near = l => { const s = size(l); return s < 32 ? 1000 - s : s; };
+        const all = [...document.querySelectorAll("link[rel][href]")];
+        const plain = all.filter(l => l.relList.contains("icon")).sort((a, b) => near(a) - near(b));
+        const touch = all.filter(l => /^apple-touch-icon/i.test(l.rel));
+        const found = [...plain.slice(0, 3), ...touch.slice(0, 1)].map(l => l.href);
+        return [location.href, ...found, new URL("/favicon.ico", location.href).href];
+    })()"#;
+    let sender = proxy.sender.clone();
+    let target = proxy.target.get();
+    view.evaluate_script_with_callback(FIND, move |found| {
+        let Ok(mut urls) = serde_json::from_str::<Vec<String>>(&found) else {
+            return;
+        };
+        if urls.is_empty() {
+            return;
+        }
+        let page = urls.remove(0);
+        urls.reverse();
+        let sender = sender.clone();
+        download(
+            urls,
+            std::sync::Arc::new(move |bytes| {
+                let _ = sender.send_event((target, Event::Icon(id, page.clone(), bytes)));
+            }),
+        );
+    })?;
+    Ok(())
+}
+
+type Found = std::sync::Arc<dyn Fn(Option<Vec<u8>>) + Send + Sync>;
+
+/// Try each address from the back until one of them is a picture.
+fn download(mut urls: Vec<String>, done: Found) {
+    use base64::prelude::*;
+    use objc2_foundation::{NSData, NSURLResponse, NSURLSession, NSURLSessionConfiguration, NSURL};
+    let Some(next) = urls.pop() else {
+        return done(None);
+    };
+    if let Some((_, data)) = next
+        .strip_prefix("data:image/")
+        .and_then(|rest| rest.split_once(";base64,"))
+    {
+        return match BASE64_STANDARD.decode(data) {
+            Ok(bytes) if super::icons::usable(&bytes) => done(Some(bytes)),
+            _ => download(urls, done),
+        };
+    }
+    let allowed = super::Url::parse(&next).is_ok_and(|url| floe::address::permitted(&url));
+    let url = allowed
+        .then(|| NSURL::URLWithString(&NSString::from_str(&next)))
+        .flatten();
+    let Some(url) = url else {
+        return download(urls, done);
+    };
+    // No cookies are read or stored, so containers stay apart.
+    let session = NSURLSession::sessionWithConfiguration(
+        &NSURLSessionConfiguration::ephemeralSessionConfiguration(),
+    );
+    let finished = RcBlock::new(
+        move |data: *mut NSData, _: *mut NSURLResponse, _: *mut NSError| {
+            // The session owns the data for the duration of the callback.
+            let bytes = unsafe { data.as_ref() }.map(NSData::to_vec);
+            match bytes.filter(|bytes| super::icons::usable(bytes)) {
+                Some(bytes) => done(Some(bytes)),
+                None => download(urls.clone(), done.clone()),
+            }
+        },
+    );
+    unsafe { session.dataTaskWithURL_completionHandler(&url, &finished) }.resume();
+    session.finishTasksAndInvalidate();
+}
+
 use objc2::{rc::Retained, MainThreadOnly};
 use objc2_app_kit::NSView;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
@@ -356,4 +433,5 @@ impl Material {
         true
     }
     pub fn dark(&self, _: bool) {}
+    pub fn edge(&self, _: u32) {}
 }

@@ -8,14 +8,14 @@ Each window has a local chrome view, zero to four visible page views, and one co
 
 - The local document allows one initial navigation. WebView2 reports its in-memory HTML as a data URL. The local content security policy forbids network assets, frames, forms and base URL changes. Tab titles and labels go into text nodes. Only local documents can submit browser commands.
 - Native callbacks post events to Tao. A page can report only document readiness, focus, scroll, media activity and possible edits. Treat these as untrusted hints. A report is scoped to its source tab. A hidden view cannot take focus. Remote documents never receive the local command handler.
-- Navigation accepts HTTP and HTTPS without embedded credentials. Explicit searches use DuckDuckGo. floe sends no suggestions while typing. Page-initiated pop-ups and downloads are disabled in this scaffold. The engine owns certificates, site storage, process isolation and web compatibility. Each container has a dedicated persistent profile.
+- Navigation accepts HTTP and HTTPS without embedded credentials. Explicit searches use Google unless Settings names Bing, DuckDuckGo or Brave. floe sends no suggestions while typing. Page-initiated pop-ups and downloads are disabled in this scaffold. The engine owns certificates, site storage, process isolation and web compatibility. Each container has a dedicated persistent profile.
 - The library contains state and policy modules. A workspace always has a tab. Each workspace owns one to four distinct visible tab IDs including the active tab. Selecting another visible pane preserves their order. Selecting a hidden tab replaces the focused pane. Closing the last tab creates a fresh blank tab. Pins affect presentation within a workspace.
 
 ## Chrome and window layout
 
 The six inks in `tokens.css` follow the saved light, dark or system appearance. The transparent chrome exposes an AppKit sidebar material or the Windows 11 transient backdrop under the tab strip alone. Solid paper takes over when requested, on unsupported systems, or when reduced transparency, additional contrast or forced colors are active. The OS still owns traffic lights on macOS. Windows uses Tao window controls. The build assembles the local document and embeds fonts, Lucide outlines and a small letter preview. Only a blank pane requests the light or dark landscape from Rust. A 480 ms fade clears the background and releases its image when the last blank pane leaves.
 
-Setup writes each choice to `%LOCALAPPDATA%/floe/preferences.json` or `~/Library/Application Support/floe/preferences.json`. The optional referral answer stays local. The onboarding letter and Settings update the same preferences. The palette and top container menu share one native view that sits above pages. The first nonblank page schedules preparation after 1.5 seconds. An earlier request creates it on demand. Each opening raises it above newer pages and dismissing it returns the keyboard to the page. Side tabs use the same dropdown inside the rail.
+Setup writes each choice to `%LOCALAPPDATA%/floe/preferences.json` or `~/Library/Application Support/floe/preferences.json`. The optional referral answer stays local. The setup pages and Settings update the same preferences. The palette and top container menu share one native view that sits above pages. The first nonblank page schedules preparation after 1.5 seconds. An earlier request creates it on demand. Each opening raises it above newer pages and dismissing it returns the keyboard to the page. Side tabs use the same dropdown inside the rail.
 
 Rust supplies the occupied cells on a 2 × 2 grid. The first split bisects the window vertically. The third pane goes below the second and the fourth below the first. A fifth drop leaves the set unchanged. Pointer capture keeps the drag with the sidebar when it crosses native page bounds. The local view reports every page on screen by tab id, with its rectangle and four clip distances. Rust applies position, size, clip and visibility from that one message, so a page never shows at an old place. During transitions the backing viewport covers both dimensions until landing. A window region on Windows or a containing NSView on macOS clips the excess. Overlay keeps the viewport fixed. Push commits the new size at rest. Rust places the corresponding native children, leaving an eight-pixel gap for each accessible separator.
 
@@ -23,7 +23,7 @@ On a Mac drag, floe checks the Wield app bundle, the current user's running exec
 
 ## Sessions and containers
 
-The primary window writes `session.json` beside preferences by renaming a completed temporary file. The file contains URLs (including query strings), page titles, pins, pane membership, container names, colors and profile identifiers in plain text. It carries no cookie jar or renderer state. Invalid models are set aside for recovery. First launch creates one Start page and three dormant tabs. Replaying setup never seeds them again. Detached windows are temporary. Pinned source entries survive a Wield transfer.
+The primary window writes `session.json` beside preferences by renaming a completed temporary file. The file contains URLs (including query strings), page titles, pins, pane membership, container names, colors and profile identifiers in plain text. It carries no cookie jar or renderer state. Invalid models are set aside for recovery. First launch creates one Start page and three dormant tabs. Replaying setup never seeds them again. `icons.json` keeps the last icon of each open tab with its host name, so a restored tab has its icon before it loads. Detached windows are temporary. Pinned source entries survive a Wield transfer.
 
 Personal uses the existing default profile. Added containers use random UUIDs, independent of the visible names. WebView2 selects a named profile within the shared environment. WebKit selects a persistent identifier on macOS 14 and newer. Unsupported hosts cannot create secondary profiles. Waking a tab uses the owning container’s store. Moving a tab discards its old view and creates a new identity so callbacks from its previous profile cannot reach it. The destination loads the URL on demand. Deletion requires explicit confirmation, drops the affected views and requests native profile removal. Close detached windows from that container first.
 
@@ -59,12 +59,18 @@ Use release builds on each machine with the same display size, idle period and f
 3. Replay identical fixtures with the starter list and a locally built empty-list control. Compare page-process memory and actual requests at the same load milestone. Repeat cold and warm runs, report medians and variability, and count broken pages.
 4. Check high DPI, narrow windows, increased contrast, reduced motion, keyboard navigation, macOS VoiceOver and Windows Narrator. Verify the address display across redirects and same-document navigation before relying on the browser for sensitive work.
 
+## Site icons
+
+WebView2 reports a page's icon through `FaviconChanged` and hands over the decoded PNG. On macOS a script lists the page's icon links after each load and an ephemeral `NSURLSession`, without cookies, downloads the first that works, ending with `/favicon.ico`. `icons.rs` accepts up to 256 KB of a recognized picture format and sends each picture to the chrome once. A tab uses its own icon while it stays on that host, then one from another tab on the same host, then a bundled starter icon. The chrome draws a globe otherwise. Dark icons at night and white icons by day get a plate behind them.
+
+The outermost pixel of an undecorated Windows window belongs to DWM. `Material::edge` paints it in the canvas color of the current ink, because removing the border lets the gray backdrop through.
+
 ## Motion
 
 `src/desktop/floe-motion.js` and `motion.css` provide the shared spring tokens. `curve.js` drives drawer and page offset with an interruptible cubic-bezier(.65, 0, .35, 1). Pane geometry and dividers use springs. A change of mind therefore continues from the current place and speed.
 
 - `motion.js` owns the frame batching, style cache, entry and exit fades and the floe / 流氷 wash.
-- `screens.js` owns the shared dropdown, Settings and Start. `letter.js` handles the editable onboarding sentence.
+- `screens.js` owns the shared dropdown, Settings and Start. `letter.js` holds the setup: the poem, one page per choice and the last blank. `leaves.js` is the wind that turns those pages.
 - `scene.js` paints the evening landscape from the chosen ink. `intro.js` directs the opening film over it.
 - `tabs.js` keeps one element per tab and glides it between rail, list, pinned grid and top bar.
 - `layout.js` turns the springs into geometry, clips the pages and handles dragging.
@@ -86,7 +92,7 @@ First run and **Replay setup** in Settings play the same film. "Welcome to floe"
 - The landscape is seven canvases, painted once in small steps while the paper hides them. After that they only move, each by its own depth. A new ink, appearance or window size paints a fresh set and fades it in.
 - One canvas on top draws the paper, the ink and the petals. The kanji is cut out of nine sheets placed one behind the other, and a single `dive` spring carries the camera through all of them.
 - The gust is one `gust` spring moving about a thousand small pictures across a canvas of its own: handfuls of petals packed until nothing shows between them, loose ones at the edges and single ones ahead and behind. The words change at the halfway point, when the middle of the gust hides them completely. No other petal passes in front of the paper.
-- The editable letter sits over the same evening. Leaving setup releases the film canvases.
+- Setup sits over the same evening. About ninety petals and leaves on one canvas cross the window in 900 ms on the sidebar's curve, and a soft mask changes the page along their thickest part. The canvas is hidden between turns and released afterwards. While a line of the poem rests, the pages are drawn once at 0.5% opacity, which keeps shader compilation out of the turns. Leaving setup releases the film canvases.
 - Skip, Escape, Enter or Space ends the film from any moment. Before the light comes through, the paper dissolves. After that, the camera finishes its flight faster.
 - Graphics drivers compile a program the first time each kind of drawing is used. The film draws three unseen frames of the flight and one wash of the wordmark, and shows the gust almost transparent, while the page is still blank, so those pauses happen before it starts.
-- Under reduced motion there is no film and nothing loops. The letter appears over a still evening.
+- Under reduced motion there is no film and nothing loops. Setup appears over a still evening and its pages fade.

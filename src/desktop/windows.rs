@@ -2,39 +2,92 @@ use super::{Event, Proxy, Result, TabId};
 use floe::filter::Filter;
 use std::rc::Rc;
 use webview2_com::{
-    take_pwstr, AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    take_pwstr, AcceleratorKeyPressedEventHandler, FaviconChangedEventHandler,
+    GetFaviconCompletedHandler, Microsoft::Web::WebView2::Win32::*,
     WebResourceRequestedEventHandler,
 };
 use windows::{
     core::{w, Interface, PWSTR},
+    Win32::System::Com::{IStream, STREAM_SEEK_END, STREAM_SEEK_SET},
     Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
 };
 use wry::{WebView, WebViewExtWindows};
+
+/// Everything in a stream, unless it is empty or longer than `limit`.
+fn contents(stream: &IStream, limit: u64) -> windows::core::Result<Option<Vec<u8>>> {
+    // The buffer outlives the call and is exactly as long as Read is told.
+    unsafe {
+        let mut len = 0;
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut len))?;
+        if len == 0 || len > limit {
+            return Ok(None);
+        }
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut bytes = vec![0; len as usize];
+        let mut read = 0;
+        stream
+            .Read(bytes.as_mut_ptr().cast(), len as u32, Some(&mut read))
+            .ok()?;
+        Ok((u64::from(read) == len).then_some(bytes))
+    }
+}
+
+/// Ask for the icon of the page that is open now. WebView2 has already found
+/// and decoded it the way Edge would, `/favicon.ico` included.
+fn favicon(
+    core: &ICoreWebView2,
+    proxy: Proxy,
+    id: TabId,
+    finished: bool,
+) -> windows::core::Result<()> {
+    // Runtimes before 1.0.1293 have no icon interface. Their tabs keep the globe.
+    let Ok(core) = core.cast::<ICoreWebView2_15>() else {
+        return Ok(());
+    };
+    unsafe {
+        let (mut uri, mut page) = (PWSTR::null(), PWSTR::null());
+        core.FaviconUri(&mut uri)?;
+        core.Source(&mut page)?;
+        let page = take_pwstr(page);
+        if take_pwstr(uri).is_empty() {
+            // It is also empty for a moment at the start of every navigation.
+            if finished {
+                let _ = proxy.send_event(Event::Icon(id, page, None));
+            }
+            return Ok(());
+        }
+        core.GetFavicon(
+            COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+            &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+                result?;
+                if let Some(stream) = stream {
+                    let bytes = contents(&stream, super::icons::LIMIT as u64)?;
+                    if bytes.is_some() || finished {
+                        let _ = proxy.send_event(Event::Icon(id, page, bytes));
+                    }
+                }
+                Ok(())
+            })),
+        )
+    }
+}
+
+pub fn icon(view: &WebView, proxy: &Proxy, id: TabId) -> Result<()> {
+    Ok(favicon(&view.webview(), proxy.clone(), id, true)?)
+}
 
 // HWND siblings cannot participate in CSS backdrop-filter. Ask only the
 // visible page for a preview when a peek starts. It stays in memory, is
 // never sent to a page, and is discarded when the sidebar leaves.
 pub fn sample(view: &WebView, proxy: Proxy, id: TabId, epoch: u32) -> Result<()> {
     use base64::prelude::*;
-    use windows::Win32::System::Com::{
-        StructuredStorage::CreateStreamOnHGlobal, STREAM_SEEK_END, STREAM_SEEK_SET,
-    };
+    use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
     unsafe {
         let stream = CreateStreamOnHGlobal(Default::default(), true)?;
         let data = stream.clone();
         let done = webview2_com::CapturePreviewCompletedHandler::create(Box::new(move |result| {
             result?;
-            let mut len = 0;
-            data.Seek(0, STREAM_SEEK_END, Some(&mut len))?;
-            if len == 0 || len > 4 * 1024 * 1024 {
-                return Ok(());
-            }
-            data.Seek(0, STREAM_SEEK_SET, None)?;
-            let mut bytes = vec![0; len as usize];
-            let mut read = 0;
-            data.Read(bytes.as_mut_ptr().cast(), len as u32, Some(&mut read))
-                .ok()?;
-            if u64::from(read) == len {
+            if let Some(bytes) = contents(&data, 4 * 1024 * 1024)? {
                 let _ = proxy.send_event(Event::Sample(id, epoch, BASE64_STANDARD.encode(bytes)));
             }
             Ok(())
@@ -162,6 +215,16 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
             })),
             &mut 0,
         )?;
+        if let Ok(core) = core.cast::<ICoreWebView2_15>() {
+            let proxy = proxy.clone();
+            core.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |view, _| match view {
+                    Some(view) => favicon(&view, proxy.clone(), id, false),
+                    None => Ok(()),
+                })),
+                &mut 0,
+            )?;
+        }
     }
     proxy.send_event(Event::Ready(id, true)).ok();
     Ok(())
@@ -299,6 +362,13 @@ impl Material {
     }
     pub fn set(&self, on: bool) -> bool {
         self.attribute(38, if on { 3 } else { 1 })
+    }
+    /// DWMWA_BORDER_COLOR. Windows outlines the window, which is loudest while the
+    /// search has the keyboard. The outer pixel stays outside of the web view, and
+    /// without a border the backdrop shines through it, so it wears floe's paper.
+    pub fn edge(&self, rgb: u32) {
+        let [_, r, g, b] = rgb.to_be_bytes();
+        self.attribute(34, i32::from_be_bytes([0, b, g, r]));
     }
     pub fn dark(&self, on: bool) {
         self.attribute(20, i32::from(on));

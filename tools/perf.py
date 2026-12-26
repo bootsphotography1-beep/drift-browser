@@ -18,15 +18,27 @@ from pathlib import Path
 import psutil
 import websocket
 
+ICON = Path(__file__).parent.parent / "assets/sites/youtube.png"
+
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/icon.png":
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.end_headers()
+            self.wfile.write(ICON.read_bytes())
+            return
+        if self.path == "/favicon.ico":
+            self.send_error(404)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
         self.wfile.write(
             (
-                "<title>Local fixture</title><style>body{background:repeating-linear-gradient("
+                ("<link rel=icon href=/icon.png>" if "icon" in self.path else "")
+                + "<title>Local fixture</title><style>body{background:repeating-linear-gradient("
                 "35deg,#cbe9ff,#2171aa 70px,#fff 140px);height:200vh}</style>"
                 "<h1>floe</h1>" + self.path
             ).encode()
@@ -386,39 +398,209 @@ def stress(app, url, rounds, soak):
     print("PASS stress")
 
 
+def reach_setup(app):
+    """Skip the film and wait for the opening poem."""
+    app.attach()
+    app.check("film.playing || !!letterUI.node")
+    app.check("film.on")
+    app.js("film.cut()")
+    app.check("!!letterUI.node && !letterUI.node.inert")
+    app.check('!!document.querySelector("#film .land:not(.draft)")')
+
+
+def key(app, name, code, text=""):
+    app.rpc(
+        "Input.dispatchKeyEvent",
+        type="keyDown",
+        key=name,
+        windowsVirtualKeyCode=code,
+        text=text,
+    )
+    app.rpc(
+        "Input.dispatchKeyEvent", type="keyUp", key=name, windowsVirtualKeyCode=code
+    )
+
+
+def click(app, selector):
+    x, y = app.js(
+        f"(()=>{{const r=document.querySelector({json.dumps(selector)}).getBoundingClientRect();"
+        "return [r.x+r.width/2,r.y+r.height/2]})()"
+    )
+    for kind in ("mousePressed", "mouseReleased"):
+        app.rpc(
+            "Input.dispatchMouseEvent",
+            type=kind,
+            x=x,
+            y=y,
+            button="left",
+            clickCount=1,
+        )
+
+
+def setup(exe, url):
+    """The poem, the wind between the pages, every choice, and the last page."""
+    turns = []
+
+    def turn(app, act, to):
+        """Act like a person, then time every frame until the page has settled."""
+        app.js(
+            "window.turning=new Promise(done=>{const a=[];let last=performance.now(),n=0,blew=false;"
+            "(function f(){requestAnimationFrame(t=>{const now=performance.now();a.push(now-last);last=now;"
+            "blew||=leaves.blowing;if((blew&&!leaves.blowing)||++n>400)done([blew,a]);else f()})})()});0"
+        )
+        act()
+        blew, frames = app.js("turning")
+        assert blew, f"no wind on the way to page {to}"
+        app.check(f"letterUI.at==={to}")
+        assert app.js(
+            "[...document.querySelectorAll('#letter .pg')].filter(p=>getComputedStyle(p).visibility==='visible').length===1"
+        )
+        print(
+            "  to page",
+            to,
+            "slowest frames ms",
+            [round(x) for x in sorted(frames[1:])[-3:]],
+        )
+        turns.extend(frames[1:])
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None, setup=True)
+        try:
+            reach_setup(app)
+            j = app.js
+            shown = "[...document.querySelectorAll('#letter .lines p:not([aria-hidden])')].map(p=>p.textContent)"
+            seen = [j(shown)]
+            most = 1
+            for _ in range(4):
+                before = seen[-1][0]
+                app.check(f"{shown}[0]!=={json.dumps(before)}")
+                most = max(
+                    most, j("document.querySelectorAll('#letter .lines p').length")
+                )
+                seen.append(j(shown))
+            assert all(len(x) == 1 for x in seen) and len({x[0] for x in seen}) == 5
+            assert most == 2, most
+            assert j("!document.querySelector('#letter .begin').inert")
+            print(
+                "PASS poem, one line at a time with a cross-fade:", [x[0] for x in seen]
+            )
+
+            turn(app, lambda: click(app, "#letter .begin .btn"), 1)
+            for choice, value, test in [
+                ("theme", "asagi", "prefs.theme==='asagi'"),
+                ("appearance", "light", "prefs.appearance==='light' && !isNight()"),
+            ]:
+                click(app, f"#letter [data-k={choice}][data-v={value}]")
+                app.check(test)
+            turn(app, lambda: key(app, "Enter", 13, "\r"), 2)
+            app.check("document.fonts.size>=7")
+            faces = j(
+                "[...document.querySelectorAll('#letter .hand')].map(n=>getComputedStyle(n).fontFamily.split(',')[0])"
+            )
+            assert len(set(faces)) == 3, faces
+            for value, face in [("pencil", "Klee One"), ("book", "Literata")]:
+                click(app, f"#letter [data-k=font][data-v={value}]")
+                app.check(
+                    f"prefs.font==={json.dumps(value)} && getComputedStyle($('address')).fontFamily.includes({json.dumps(face)})"
+                    f" && [...document.fonts].some(f=>f.family.includes({json.dumps(face)}) && f.status==='loaded')"
+                )
+            turn(app, lambda: click(app, "#letter .next"), 3)
+            click(app, "#letter [data-k=glass][data-v='0']")
+            app.check("!prefs.glass && !glass")
+            turn(app, lambda: click(app, "#letter .next"), 4)
+            for value, test in [
+                ("top", "TOP()"),
+                ("overlay", "!TOP() && prefs.sidebar_mode!=='push'"),
+                ("push", "!TOP() && prefs.sidebar_mode==='push'"),
+            ]:
+                click(app, f"#letter [data-k=layout][data-v={value}]")
+                app.check(test)
+            turn(app, lambda: click(app, "#letter .back"), 3)
+            turn(app, lambda: click(app, "#letter .next"), 4)
+            turn(app, lambda: click(app, "#letter .next"), 5)
+            click(app, "#letter [data-k=heard][data-v=x]")
+            app.check("prefs.heard_from==='x'")
+            turn(app, lambda: click(app, "#letter .next"), 6)
+            assert j("document.activeElement.matches('#letter .blank input')")
+            assert j(
+                "document.querySelector('#letter .go label').innerText.startsWith('take me to')"
+            )
+            print(
+                "PASS three fonts, ink, light, glass, tabs, Back; wind on all 8 turns"
+            )
+            print("page turn ms", summary(turns))
+
+            app.rpc("Input.insertText", text="ftp://nowhere")
+            key(app, "Enter", 13, "\r")
+            app.check("!!document.querySelector('#go-hint.bad') && state.setup")
+            j("document.querySelector('.blank input').select()")
+            app.rpc("Input.insertText", text=url)
+            key(app, "Enter", 13, "\r")
+            app.check(
+                "!state.setup && active().title==='Local fixture' && !letterUI.node"
+            )
+            assert j("state.prefs.font==='book' && state.prefs.search==='google'")
+            print("PASS take me to: wrong address stays, right address opens")
+            assert not app.errors, app.errors[:1]
+        finally:
+            app.cleanup()
+
+
+def icons(exe, url):
+    """Real tabs: a site with an icon, one without, and both after a restart."""
+    bare = url.replace("127.0.0.1", "localhost")
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        for run in ("first", "restored"):
+            app = App(exe, Path(folder), None)
+            try:
+                app.attach()
+                j = app.js
+                if run == "first":
+                    j("send({select:1})")
+                    j("send({go:" + json.dumps(url + "-icon") + "})")
+                    app.check("active().title==='Local fixture'")
+                    j("send('new')")
+                    app.check("active().url==='about:blank'")
+                    j("send({go:" + json.dumps(bare) + "})")
+                    app.check("active().title==='Local fixture'")
+                app.check(
+                    "state.tabs.some(t=>t.url.endsWith('-icon') && siteIcons.has(t.icon))"
+                )
+                time.sleep(0.6)
+                kinds = j(
+                    "Object.fromEntries([...document.querySelectorAll('.regular .tab')].map(t=>"
+                    "[t.querySelector('.label').textContent+'|'+(t.querySelector('.mark').dataset.icon||''),"
+                    "t.querySelector('.mark img')?.naturalWidth||t.querySelector('.mark').firstElementChild.tagName]))"
+                )
+                print(run, kinds)
+                assert j(
+                    "state.tabs.filter(t=>t.url.includes('localhost')).every(t=>!t.icon) && "
+                    "[...document.querySelectorAll('.mark[data-icon=none] svg')].length>=1"
+                )
+                assert (
+                    sum(isinstance(v, int) and v >= 16 for v in kinds.values()) >= 4
+                ), kinds
+                assert not app.errors, app.errors[:1]
+                app.close()
+            finally:
+                app.cleanup()
+    print("PASS own icon, globe without one, and both after a restart")
+
+
 def ui(exe, url):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app = App(exe, Path(folder), None, setup=True)
         try:
-            app.attach()
+            reach_setup(app)
             j = app.js
-            app.check('film.playing || !!$("letter")')
-            j("film.cut()")
-            app.check('!!$("letter") && !$("letter").inert')
-            time.sleep(1.3)
-            app.check('!!document.querySelector("#film .land:not(.draft)")')
-            time.sleep(0.55)
             app.snap("target/letter")
-            assert j(
-                'document.activeElement.matches("#letter input") && $("letter").querySelectorAll(".tok").length===6'
+            j(
+                "choose('appearance','light');choose('glass','0');choose('sidebar_mode','push')"
             )
-            for key, idx, test in [
-                ("appearance", 0, "prefs.appearance==='light'"),
-                ("glass", 1, "!prefs.glass && !glass"),
-                ("tabs", 1, "TOP()"),
-                ("tabs", 0, "!TOP()"),
-                ("side", 1, "prefs.sidebar_mode==='push'"),
-                ("heard", 1, "prefs.heard_from==='x'"),
-            ]:
-                j(f'document.querySelector("#letter [data-k={key}]").click()')
-                app.check(
-                    f'document.querySelector("#letter [data-k={key}]").ariaExpanded==="true"'
-                )
-                j(
-                    f'document.querySelector("#letter [data-k={key}]").parentNode.querySelectorAll(".o")[{idx}].click()'
-                )
-                app.check(test)
-            j('document.querySelector("#letter .go").click()')
+            app.check("prefs.appearance==='light' && !prefs.glass && !glass")
+            j("letterUI.turn(6)")
+            app.check("letterUI.at===6 && !leaves.blowing")
+            j('document.querySelector("#letter .next").click()')
             app.check(
                 '!state.setup && scenic && document.activeElement.matches(".start input") && drawer.value===1'
             )
@@ -427,9 +609,16 @@ def ui(exe, url):
                 'getComputedStyle($("scenery")).opacity==="1" && !!$("scenery").style.backgroundImage'
             )
             assert verify_blank
+            assert j(
+                "[...document.querySelectorAll('.pane,#edge,body,html')].every(n=>{const s=getComputedStyle(n);"
+                "return s.borderTopWidth==='0px' && s.outlineStyle==='none'})"
+            )
+            assert j(
+                "state.prefs.search==='google' && document.querySelector('.start input').placeholder.includes('Google')"
+            )
             assert j('getComputedStyle($("mat-side")).backdropFilter==="none"')
             print(
-                "PASS intro skip, six letter controls, tab position, solid material, appearance, referral, blank focus"
+                "PASS intro skip, setup, solid material, appearance, blank focus, no outline around the window"
             )
             j("send('settings')")
             app.check("active().url==='floe:settings'")
@@ -549,11 +738,13 @@ def lifecycle(exe, url):
                 if kind == "window":
                     wait_for(
                         lambda app=app: app.js(
-                            '!!$("letter") && !$("letter").inert && !film.playing'
+                            "!!letterUI.node && !letterUI.node.inert && !film.playing"
                         ),
                         40,
                     )
-                    app.js('document.querySelector("#letter .go").click()')
+                    app.js("letterUI.turn(6)")
+                    app.check("letterUI.at===6 && !leaves.blowing")
+                    app.js('document.querySelector("#letter .next").click()')
                     app.check("!state.setup && !film.on && scenic")
                     print("PASS uninterrupted film to interactive letter and new tab")
                 else:
@@ -623,17 +814,18 @@ def main():
     parser.add_argument("--soak", type=int, default=130)
     parser.add_argument("--ui", action="store_true")
     parser.add_argument("--lifecycle", action="store_true")
+    parser.add_argument("--setup", action="store_true")
+    parser.add_argument("--icons", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/fixture"
-    if args.ui or args.lifecycle:
-        if args.ui:
-            ui(exe, url)
-        if args.lifecycle:
-            lifecycle(exe, url)
+    chosen = [f for f in (ui, lifecycle, setup, icons) if getattr(args, f.__name__)]
+    if chosen:
+        for f in chosen:
+            f(exe, url)
         server.shutdown()
         return
     starts, closes, ready = [], [], []

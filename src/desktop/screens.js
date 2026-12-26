@@ -21,7 +21,7 @@ $("vec").innerHTML =
 const radio = (k, v, body, cls = "opt", label = "") =>
   `<button class="${cls}" role="radio" data-k="${k}" data-v="${v}" aria-checked="false" tabindex="-1"${label ? ` aria-label="${label}"` : ""}>${body}</button>`;
 const group = (cls, label, ...r) =>
-  `<div class="${cls}" role="radiogroup" aria-label="${label}">${r.join("")}</div>`;
+  `<div class="${cls}" role="radiogroup" aria-label="${label}" style="--n:${r.length}">${r.join("")}</div>`;
 const inkTiles = (small) =>
   Object.entries(THEMES).map(([k, t]) =>
     radio(
@@ -89,15 +89,7 @@ function dropdown({ trigger, items: list, current, pick, room = () => 400, chev,
         .join("");
       rows = [...ls.children];
       const below = room();
-      // Short onboarding windows often have more room above the field.
-      const above = trigger.getBoundingClientRect().top - 14;
-      const upward = trigger.classList.contains("tok") && below < 175 && above > below;
-      if (trigger.classList.contains("tok")) {
-        n.style.left = "0px";
-        n.style.left = Math.min(0,innerWidth-n.getBoundingClientRect().right-16)+"px";
-      }
-      n.classList.toggle("upward", upward);
-      panel.style.maxHeight = Math.max(54, upward ? above : below) + "px";
+      panel.style.maxHeight = Math.max(54, below) + "px";
       trigger.setAttribute("aria-expanded", true);
       n.style.visibility = "visible";
       d.move(
@@ -184,9 +176,12 @@ function dropdown({ trigger, items: list, current, pick, room = () => 400, chev,
   return d;
 }
 /* ---------- settings ---------- */
+const ENGINES = { google: "Google", bing: "Bing", duckduckgo: "DuckDuckGo", brave: "Brave" };
 const settings = el(`<div class="set"><div class="in"><header><h1>Settings</h1><span></span></header>
 <div class="sr"><div><b>Appearance</b></div>${group("seg", "Appearance", ...["system","light","dark"].map(v => radio("appearance", v, v[0].toUpperCase()+v.slice(1), "s")))}</div>
 <div class="sr"><div><b>Ink</b><small>Colors the whole window</small></div>${group("inks", "Ink", ...inkTiles(1))}</div>
+<div class="sr"><div><b>Font</b><small>Tabs, menus and address bar</small></div>${group("seg faces", "Font", ...[["plain","Work Sans"],["book","Literata"],["pencil","Klee One"]].map(([v,t]) => radio("font", v, `<span data-face="${v}">${t}</span>`, "s", t)))}</div>
+<div class="sr"><div><b>Search engine</b><small>For words, not addresses</small></div>${group("seg", "Search engine", ...Object.entries(ENGINES).map(([v,t]) => radio("search", v, t, "s")))}</div>
 <div class="sr"><div><b>Tabs</b><small>Side list or top bar</small></div>${group("seg", "Tab position", radio("tabs", "side", "Side", "s"), radio("tabs", "top", "Top", "s"))}</div>
 <div class="sr"><div><b>Material</b><small>Sidebar and tab bar</small></div>${group("seg", "Material", radio("glass", "1", "Frosted glass", "s"), radio("glass", "0", "Solid paper", "s"))}</div>
 <div class="fold"><div><div class="sr"><div><b>Sidebar opens</b><small>When you point at the edge</small></div>${group("seg", "Sidebar behavior", radio("side", "overlay", "Over the page", "s"), radio("side", "push", "Makes room", "s"))}</div></div></div>
@@ -226,18 +221,31 @@ function updateChoices() {
     tabs: prefs.tab_position,
     glass: prefs.glass ? "1" : "0",
     side: prefs.sidebar_mode,
+    layout: TOP() ? "top" : prefs.sidebar_mode,
+    font: prefs.font,
+    search: prefs.search,
+    heard: prefs.heard_from,
   };
-  { const view = settings;
-    for (const r of view.querySelectorAll("[role=radio]")) {
-      const chosen = selected[r.dataset.k] === r.dataset.v;
-      r.setAttribute("aria-checked", chosen);
-      r.tabIndex = chosen ? 0 : -1;
+  for (const view of [settings, letterUI.node]) {
+    for (const g of view?.querySelectorAll("[role=radiogroup]") || []) {
+      const all = [...g.children],
+        on = all.findIndex((r) => selected[r.dataset.k] === r.dataset.v);
+      all.forEach((r, i) => {
+        r.setAttribute("aria-checked", i === on);
+        r.tabIndex = i === Math.max(0, on) ? 0 : -1;
+      });
+      g.style.setProperty("--i", on);
     }
   }
+  letterUI.sync();
   settings.querySelector(".fold").classList.toggle("shut", TOP());
   settings.querySelector('[data-k="glass"]').closest(".sr").hidden = false;
 }
 function change(key, value) {
+  if (key === "layout")
+    return value === "top"
+      ? { ...prefs, tab_position: "top" }
+      : { ...prefs, tab_position: "side", sidebar_mode: value };
   const field = { tabs: "tab_position", side: "sidebar_mode", heard: "heard_from" }[key] || key;
   return { ...prefs, [field]: key === "glass" ? value === "1" : value };
 }
@@ -247,8 +255,7 @@ function choose(k, v) {
   applyPreferences();
   send({ preferences: prefs });
 }
-{
-  const view = settings;
+function wireChoices(view) {
   view.addEventListener("click", (e) => {
     const b = e.target.closest("[role=radio]");
     if (b) choose(b.dataset.k, b.dataset.v);
@@ -266,9 +273,10 @@ function choose(k, v) {
     }
   });
 }
+wireChoices(settings);
 settings.querySelector("#replay").onclick = () => send("replay");
 function startPage(id) {
-  const page = el('<div class="start"><div class="col"><form><input aria-label="Search or enter address" placeholder="Search or enter address" autocomplete="off" spellcheck="false"></form></div></div>');
+  const page = el(`<div class="start"><div class="col"><form><input aria-label="Search or enter address" placeholder="Search ${ENGINES[prefs.search]} or enter address" autocomplete="off" spellcheck="false"></form></div></div>`);
   const input = page.querySelector("input");
   const form = page.querySelector("form");
   form.prepend(glyph("search"));

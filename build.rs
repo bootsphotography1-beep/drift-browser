@@ -56,6 +56,8 @@ fn main() {
         "\n",
         include_str!("src/desktop/chrome.js"),
         "\n",
+        include_str!("src/desktop/leaves.js"),
+        "\n",
         include_str!("src/desktop/letter.js"),
         "\n",
         include_str!("src/desktop/tabs.js"),

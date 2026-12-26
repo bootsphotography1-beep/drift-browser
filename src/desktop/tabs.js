@@ -1,6 +1,60 @@
 // Row folds, container glides and the two edges of the selection all use
 // the same interruptible easing as the drawer. No per-tab work on a peek.
 let tabDirty = true;
+
+/* ---------- site icons ---------- */
+// The host sends each picture once and then only names it.
+const siteIcons = new Map();
+window.siteIcon = (key, data) => siteIcons.set(key, data);
+// A cherry blossom, one path for each petal. A new tab wears it, and the setup fills it in.
+const BLOSSOM = `<svg class="blossom" viewBox="-13 -12.6 26 26" aria-hidden="true">${[0, 72, 144, 216, 288]
+  .map((a) => `<path transform="rotate(${a})" d="M0-1.6C-3.4-3.4-6.6-8.6-2.5-12.2L0-10L2.5-12.2C6.6-8.6 3.4-3.4 0-1.6Z"/>`)
+  .join("")}</svg>`;
+/* A site's own icon, or a globe when it has none or is still arriving. A dark
+   icon on a dark sidebar gets a small sheet of paper to stand on,
+   and a white icon by day a piece of slate. */
+function drawMark(mark, tab) {
+  const data = tab.icon && siteIcons.get(tab.icon),
+    kind = data ? tab.icon : tab.url === "about:blank" ? "blank" : tab.url === "floe:settings" ? "settings" : "none";
+  if (mark.dataset.icon === kind) return;
+  mark.dataset.icon = kind;
+  mark.classList.remove("dim", "pale");
+  if (kind === "blank") mark.innerHTML = BLOSSOM;
+  else if (!data) mark.replaceChildren(glyph(kind === "settings" ? "settings" : "globe"));
+  else {
+    const img = new Image(16, 16);
+    img.alt = "";
+    img.draggable = false;
+    img.onload = () => {
+      const tone = inky(img);
+      if (tone) mark.classList.add(tone);
+    };
+    img.onerror = () => {
+      if (mark.dataset.icon === kind) mark.replaceChildren(glyph("globe"));
+    };
+    img.src = data;
+    mark.replaceChildren(img);
+  }
+}
+const inkyCanvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+function inky(img) {
+  const c = inkyCanvas;
+  c.canvas.width = c.canvas.height = 16;
+  c.drawImage(img, 0, 0, 16, 16);
+  const px = c.getImageData(0, 0, 16, 16).data;
+  let seen = 0,
+    light = 0,
+    least = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    const a = px[i + 3] / 255;
+    seen += a;
+    light += a * Math.max(px[i], px[i + 1], px[i + 2]);
+    least += a * Math.min(px[i], px[i + 1], px[i + 2]);
+  }
+  // A full square brings its own background.
+  if (!seen || seen >= 236) return "";
+  return light / seen < 96 ? "dim" : least / seen > 222 ? "pale" : "";
+}
 function tabMotion(start) {
   const motion = floeCurve.make(start, () => { tabDirty = true; drawLater(); });
   const to = motion.to.bind(motion);
@@ -122,7 +176,7 @@ function fillCell(c, tab) {
       node.setAttribute("aria-label", words);
     };
   c.pinned = tab.pinned;
-  c.mark.style.background = "var(--box-"+Object.keys(COLORS)[tab.id%Object.keys(COLORS).length]+")";
+  drawMark(c.mark, tab);
   c.n.classList.toggle("active", on);
   c.select.setAttribute("aria-current", on);
   say(c.select, title + (tab.asleep ? " · Sleeping" : ""));
@@ -130,8 +184,6 @@ function fillCell(c, tab) {
   say(c.close, "Close " + title);
   c.close.hidden = tab.pinned;
   c.zz.style.display = tab.asleep ? "" : "none";
-  const letter = Array.from(title.trim())[0]?.toUpperCase() || "·";
-  if (c.mark.textContent !== letter) c.mark.textContent = letter;
   if (c.label.textContent !== title) c.label.textContent = title;
 }
 // The tab as drawn this instant, offsets included.

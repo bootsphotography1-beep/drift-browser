@@ -228,3 +228,88 @@ close to exit ms {'n': 12, 'median': 487.81, 'p95': 499.11, 'max': 500.83}
 ```
 
 Not checked: macOS runtime visuals, windowShouldClose and Cmd+Q on a live Mac, Dock or system termination, physical display presentation timing, GPU utilization, disk-cold startup, long-running real-world sites, assistive technologies, touch and multi-day leak behavior.
+
+# Setup, site icons and search
+
+26 December 2026 · on top of `8e4f19f3`
+
+- The poem shows one line at a time with a 900 ms cross-fade. Six pages follow, one at a time: ink and light, font, material, tabs, where you heard about floe, and "take me to ____". Petals and leaves cross the window on cubic-bezier(.65,0,.35,1) at every change of page, and the other way for Back.
+- The fonts are Work Sans, Literata and Klee One. Literata and Klee One leave the host the first time they are shown.
+- Tabs show real site icons and keep them across a restart. Google is the default search engine, with Bing, DuckDuckGo and Brave in Settings.
+- The start page had a 1 px outline around the whole viewport (`.pane.empty`). It is gone. The 1 px DWM frame now has floe's canvas color.
+
+### Compared with 8e4f19f3
+
+Two alternating runs per build of `tools/perf.py --cycles 4 --loops 6`, same PC as above, nothing else running from this task on it.
+
+| Measurement | 8e4f19f3 | This build |
+| --- | ---: | ---: |
+| Release executable, bytes | 2,298,368 | 2,420,736 |
+| Median native ready, ms | 824.39 / 772.56 | 796.61 / 779.52 |
+| Median CDP ready, ms | 978.93 / 920.61 | 944.71 / 941.25 |
+| Initial host private, MiB | 4.74 / 4.89 | 4.98 / 5.03 |
+| Initial tree private, MiB | 287.18 / 285.99 | 288.10 / 290.83 |
+| Hide p95 / max, ms | 9.9 / 23.7, 9.5 / 20.8 | 9.1 / 15.0, 9.1 / 14.0 |
+| Show p95 / max, ms | 8.8 / 14.6, 8.0 / 20.8 | 8.0 / 11.9, 7.9 / 10.6 |
+| Glass hover p95 / max, ms | 9.3 / 24.4, 8.4 / 23.7 | 9.3 / 21.5, 8.8 / 21.9 |
+| Median close to exit, ms | 487.52 / 495.17 | 487.15 / 493.12 |
+
+The executable grew 122,368 bytes (5.3%), mostly two fonts and three icons.
+
+### Outer pixel, read from the screen in dark mode
+
+| | Left | Top |
+| --- | --- | --- |
+| 8e4f19f3 | 49, 54, 62 | 49, 54, 64 |
+| Border removed (rejected) | 84, 84, 84 | 84, 84, 84 |
+| This build, canvas `#040F22` | 4, 15, 34 | 4, 15, 34 |
+
+### Checks
+
+`cargo fmt --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (74 + 9 on Windows, 73 + 10 on macOS 27), debug and release builds, `ruff check`, `ruff format --check` and `git diff --check` pass. The four UI runs below ran at the same time on the release build, so their frame times include each other.
+
+```text
+$ python tools/perf.py --setup
+bytes 2420736
+PASS poem, one line at a time with a cross-fade: ['I write in Gunjō ultramarine,', 'in a plain hand,', 'on frosted glass,', 'by the sky outside.', 'It is already true. Change any word.']
+  to page 1 slowest frames ms [20, 20, 22]
+  to page 2 slowest frames ms [36, 40, 58]
+  to page 3 slowest frames ms [20, 21, 71]
+  to page 4 slowest frames ms [12, 15, 17]
+  to page 3 slowest frames ms [19, 19, 20]
+  to page 4 slowest frames ms [9, 10, 11]
+  to page 5 slowest frames ms [8, 8, 8]
+  to page 6 slowest frames ms [23, 24, 25]
+PASS three fonts, ink, light, glass, tabs, Back; wind on all 8 turns
+page turn ms {'n': 856, 'median': 7.0, 'p95': 17.1, 'max': 70.7}
+PASS take me to: wrong address stays, right address opens
+
+$ python tools/perf.py --icons
+bytes 2420736
+first {'Local fixture|fe9b0afa6c85009f': 16, 'Google|e086956e63e74884': 32, 'Wikipedia|788c04d711c8c3de': 32, 'YouTube|113d4da87d66f923': 32, 'Local fixture|none': 'svg'}
+restored {'Local fixture|fe9b0afa6c85009f': 16, 'Google|e086956e63e74884': 32, 'Wikipedia|788c04d711c8c3de': 32, 'YouTube|113d4da87d66f923': 32, 'Local fixture|none': 'svg'}
+PASS own icon, globe without one, and both after a restart
+
+$ python tools/perf.py --ui
+bytes 2420736
+PASS intro skip, setup, solid material, appearance, blank focus, no outline around the window
+PASS settings glass, 3 pinned tiles, 480 ms CSS fade, real edge hover and page reclaim
+PASS compact focused search palette
+PASS continuous reversal, instant reduced motion layout
+second close press to exit ms 197.89
+
+$ python tools/perf.py --lifecycle
+bytes 2420736
+PASS uninterrupted film to interactive letter and new tab
+PASS window floe: gust closing=true frames=44 elapsed_us=380001
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS quit floe: gust closing=true frames=44 elapsed_us=380001
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS reduced floe: gust closing=true frames=16 elapsed_us=130163
+```
+
+Live sites on Windows: Google results, GitHub, Hacker News, BBC, MDN, Reddit, Stack Overflow and Apple each showed their own icon. example.com, which has none, showed the globe. Words typed in the address bar opened `https://www.google.com/search?q=drift+ice+season`. On macOS a debug build saved GitHub's icon to `icons.json`.
+
+Not checked: how setup, fonts and icons look on a Mac, screens above 100% scaling, screen readers, real mouse and touch hardware, searches on the live Bing, DuckDuckGo and Brave sites, and a repeat of the 130 s memory soak.

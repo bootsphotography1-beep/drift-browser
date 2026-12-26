@@ -56,7 +56,7 @@ fn clamp(v: f64) -> f64 {
 /// the origin. The curves match the canvas bezier paths in gale.js.
 fn petal_path(leaf: bool) -> CFRetained<CGPath> {
     let mutable = CGMutablePath::new();
-    let m: &CGMutablePath = &*mutable;
+    let m: &CGMutablePath = &mutable;
     unsafe {
         if leaf {
             CGMutablePath::move_to_point(Some(m), std::ptr::null(), 0.0, -11.0);
