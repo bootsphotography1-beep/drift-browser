@@ -239,9 +239,98 @@ button svg:not(.dab),
     background-color var(--spring-step-ms) var(--spring-step),
     border-color var(--spring-step-ms) var(--spring-step);
 }
-.welcome #panes > .stage {
-  background: var(--canvas);
+/* The evening is behind every page of the setup. */
+.filming #panes {
+  z-index: 6;
+}
+.welcome #panes > .stage,
+.filming #panes > .stage {
+  background: transparent;
   border-color: transparent;
+}
+#film,
+#film .mist {
+  position: absolute;
+  inset: 0;
+}
+#film {
+  overflow: clip;
+}
+#panes > :is(#film, #title) {
+  pointer-events: none;
+}
+.land {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.draft {
+  opacity: 0;
+}
+.land canvas {
+  position: absolute;
+  will-change: transform;
+}
+.stand {
+  position: absolute;
+  left: 30%;
+  top: 30%;
+  visibility: visible;
+}
+.air {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-film] {
+    display: none;
+  }
+}
+/* Tiles are thin paper over the evening. The progress floe crosses a dark bank. */
+.filming .opt {
+  background: color-mix(in srgb, var(--raised) 58%, transparent);
+}
+.filming .opt[aria-checked="true"] {
+  background: color-mix(in srgb, color-mix(in srgb, var(--accent) 16%, var(--raised)) 78%, transparent);
+}
+.filming .prog {
+  --wave: light-dark(#fff6ea, #ffe3c8);
+  --mark: var(--wave);
+  --line: rgb(255 246 234/0.36);
+}
+/* Mist in the color of the paper keeps the words easy to read. */
+/* Larger than the window, so it has faded out completely before its own edge. */
+#film .mist {
+  inset: -20%;
+  background: var(--canvas);
+  mask-image: radial-gradient(
+    41.4% 44.3% at 50% 50%,
+    rgb(0 0 0/0.88),
+    rgb(0 0 0/0.84) 45%,
+    rgb(0 0 0/0.5) 74%,
+    transparent
+  );
+}
+#title {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  mask-size: 240% 100%;
+  mask-repeat: no-repeat;
+  font-size: clamp(22px, 3.1vw, 36px);
+  line-height: 46px;
+  white-space: nowrap;
+}
+#skip {
+  position: absolute;
+  right: 22px;
+  bottom: 18px;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 12px;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--canvas) 72%, transparent);
 }
 #panes > .stage.over {
   background: transparent;

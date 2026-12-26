@@ -66,13 +66,145 @@ svg {
 :is(.btn, .opt, .trig, .ib, .act):active {
   transform: scale(0.97);
 }
-.inking,
+/* A new ink soaks through the tokens themselves. One transition on the root
+   colors everything, and nothing else has to animate along. */
+@property --canvas {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --sidebar {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --raised {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --sunken {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --ink {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --muted {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --faint {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --control {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --wave {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --danger {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --mark {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --wordmark {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --on-accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --focus {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --tab-active {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --line {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --hover {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --pressed {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --selected {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --glass-tint {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --glass-tint-overlay {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --glass-muted {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --glass-edge {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --glass-seam {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --shadow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+.inking {
+  transition-property: --canvas, --sidebar, --raised, --sunken, --ink, --muted, --faint, --control, --accent, --wave, --danger, --mark, --wordmark, --on-accent, --focus, --tab-active, --line, --hover, --pressed, --selected, --glass-tint, --glass-tint-overlay, --glass-muted, --glass-edge, --glass-seam, --shadow;
+  transition-duration: var(--spring-ink-ms);
+  transition-timing-function: var(--spring-ink);
+}
 .inking * {
-  transition:
-    background-color var(--spring-ink-ms) var(--spring-ink),
-    color var(--spring-ink-ms) var(--spring-ink),
-    fill var(--spring-ink-ms) var(--spring-ink),
-    box-shadow var(--spring-ink-ms) var(--spring-ink) !important;
+  transition: transform var(--spring-press-ms) var(--spring-press) !important;
 }
 /* dropdown: one component for onboarding answers and containers */
 .drop {
@@ -443,6 +575,13 @@ p {
 }
 .center .foot {
   justify-content: center;
+}
+.center .more .txt {
+  color: var(--ink);
+}
+.center .more {
+  gap: 4px;
+  margin-top: 6px;
 }
 .prog {
   position: absolute;

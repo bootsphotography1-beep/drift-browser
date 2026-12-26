@@ -193,7 +193,7 @@ const lines = `<i class="pg"><b style="width:80%"></b><b></b><b style="width:92%
 const miniSide = `<div class="mini" data-loop="tabs"><i class="bar" style="width:74px"></i><i class="th" style="left:7px;top:13px;width:60px;height:18px"><b>${[40, 32, 38, 28].map((w, i) => `<i style="left:7px;top:${6 + i * 22}px;width:${w}px"></i>`).join("")}</b></i>${[0, 1, 2, 3].map((i) => `<i class="tl" style="left:14px;top:${19 + i * 22}px;width:${[40, 32, 38, 28][i]}px"></i>`).join("")}<i class="pg" style="left:92px"><b style="width:80%"></b><b></b><b style="width:92%"></b><b style="width:60%"></b></i></div>`;
 const miniTop = `<div class="mini" data-loop="bar"><i class="bar" style="width:auto;inset:0 0 auto 0;height:32px;border-right:0;border-bottom:1px solid var(--line)"></i><i class="th" style="left:9px;top:7px;width:46px;height:18px"><b>${[0, 1, 2, 3].map((i) => `<i style="left:${8 + i * 50}px;top:6px;width:30px"></i>`).join("")}</b></i>${[0, 1, 2, 3].map((i) => `<i class="tl" style="left:${17 + i * 50}px;top:13px;width:30px"></i>`).join("")}<i class="pg" style="inset:48px 14px 0 14px"><b style="width:80%"></b><b></b><b style="width:60%"></b></i></div>`;
 const stage = el(`<div class="stage"><div class="col">
-<section class="beat center"><p class="disp" style="font-size:26px;margin-bottom:24px">A calm place to browse.</p><div class="foot"><button class="btn" data-next>Set up floe</button></div><button class="txt" data-skip style="margin-top:6px">Use the defaults</button></section>
+<section class="beat center"><p class="disp" style="font-size:26px;margin-bottom:24px">A calm place to browse.</p><div class="foot"><button class="btn" data-next>Set up floe</button></div><div class="foot more"><button class="txt" data-skip>Use the defaults</button><button class="txt" data-film>Replay intro</button></div></section>
 <section class="beat"><h1 tabindex="-1" id="hq">How did you hear about floe?</h1><p>The answer stays on this device.</p><div class="opts sel" id="heard"><button class="trig" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="hq hv"><span id="hv" class="ph">Choose one</span>${I.chev}</button></div><div class="foot"><div class="swap"><button class="btn off" data-next>Continue</button><button class="btn quiet" data-next data-skipq>Skip</button></div><button class="txt" data-back>Back</button></div></section>
 <section class="beat"><h1 tabindex="-1">Choose your ink</h1><p>Six Japanese inks and pigments. Each colors the whole window.</p>${group("opts inks", "Ink", ...inkTiles())}${foot()}</section>
 <section class="beat"><h1 tabindex="-1">Side or top?</h1><p>Your tabs move as you choose.</p>${group("opts two", "Tab position", radio("tabs", "side", miniSide + "Side tabs<small>A calm list that tucks away</small>"), radio("tabs", "top", miniTop + "Top tabs<small>The familiar bar</small>"))}${foot()}</section>
@@ -206,7 +206,7 @@ const settings = el(`<div class="set"><div class="in"><header><h1>Settings</h1><
 <div class="sr"><div><b>Material</b><small>Sidebar and tab bar</small></div>${group("seg", "Material", radio("glass", "1", "Frosted glass", "s"), radio("glass", "0", "Solid paper", "s"))}</div>
 <div class="fold"><div><div class="sr"><div><b>Sidebar opens</b><small>When you point at the edge</small></div>${group("seg", "Sidebar behavior", radio("side", "overlay", "Over the page", "s"), radio("side", "push", "Makes room", "s"))}</div></div></div>
 <div class="sr"><div><b>Containers</b><small>Separate sign-ins</small></div><div class="bx" id="bx"></div></div>
-<div class="sr"><div><b>Setup</b><small>Your choices are kept</small></div><div><button class="btn" id="replay">Replay setup</button></div></div></div></div>`);
+<div class="sr"><div><b>Setup</b><small>With the intro. Your choices are kept</small></div><div><button class="btn" id="replay">Replay setup</button></div></div></div></div>`);
 const sign2 = wordmark();
 settings.querySelector("header span").append(sign2.n);
 const wy = (x) => 17 + 3.2 * Math.sin((x / 200) * Math.PI * 2),
@@ -337,9 +337,11 @@ function drawBeats() {
       transform: reduced() ? "" : at2(d * 88, lift.get(i) || 0),
     });
   }
-  const g = greeting.value;
-  for (const n of greeters)
-    put(n, { opacity: g, transform: g < 1 ? `translateY(${((1 - g) * 10).toFixed(2)}px)` : "" });
+  // The words of the first page follow one another.
+  greeters.forEach((n, i) => {
+    const g = clamp(greeting.value * 1.36 - i * 0.12);
+    put(n, { opacity: g, transform: g < 1 ? `translateY(${((1 - g) * 12).toFixed(2)}px)` : "" });
+  });
   drawLater(); // the first page and the start page also move with the window
 }
 const greeters = [...beats[0].children].slice(1);
@@ -350,6 +352,7 @@ function landed() {
   lift.clear();
   journey.set(beat);
   stage.hidden = beat === 6;
+  if (beat === 6) film.close();
   if (beat !== 6) clearViews();
   quiet();
 }
@@ -389,15 +392,22 @@ function goBeat(n) {
     b.classList.toggle("cur", i === n);
   }
   welcome.stop();
-  if (first && !n && !reduced()) greet();
-  else if (!n) welcome.play(Infinity, 2600);
+  // Setup opens with the film, on the first launch and when it is replayed.
+  const opening = !n && (first || old === 6) && !reduced();
+  if (opening) greet();
+  else if (n !== 6) {
+    if (!film.on || film.playing) film.still();
+    greeted();
+    if (!n) welcome.play(Infinity, 2600);
+    film.veil.to(n ? 1 : 0.62, "step");
+  }
   const shown = n ? 1 : 0;
   first ? present.set(shown) : present.to(shown, "step");
   if (n !== 6) {
     // Focus needs a visible target, so show the page before its first frame.
     put(beats[n], { visibility: "visible" });
     const heading = beats[n].querySelector("h1") || beats[n].querySelector("button");
-    heading.focus({ preventScroll: true });
+    if (!opening) heading.focus({ preventScroll: true });
     col.scrollTop = 0;
     if (reduced()) enter(beats[n]);
   }
@@ -406,19 +416,42 @@ function goBeat(n) {
   quiet();
   demo();
 }
-// First launch: the brush draws the mark, then the words fade in.
-let settling = false;
-async function greet() {
+// The film, then the brush draws the mark in the evening sky and the words follow.
+let settling = false,
+  greetings = 0;
+async function greet(again) {
+  const mine = ++greetings,
+    gone = () => mine !== greetings || beat;
   settling = true;
-  greeting.set(0);
-  brush.set(0);
+  beats[0].inert = true;
+  if (again) {
+    welcome.stop();
+    brush.to(0, "step");
+    greeting.to(0, "pane");
+  } else {
+    greeting.set(0);
+    brush.set(0);
+  }
+  await film.play(again);
+  if (gone()) return;
+  film.veil.to(0.62, "brush");
   brush.to(1, "brush");
-  while (brush.value < 0.55) await new Promise(requestAnimationFrame);
-  await greeting.to(1, "step");
+  while (brush.value < 0.4 && !gone()) await new Promise(requestAnimationFrame);
+  if (gone()) return;
+  beats[0].inert = false;
+  part("[data-next]").focus({ preventScroll: true });
+  await greeting.to(1, "arrive");
+  if (gone()) return;
   settling = false;
-  if (beat) return;
-  welcome.play(Infinity, 1600);
+  welcome.play(Infinity, 5000);
   quiet();
+}
+// Leaving early never leaves half a page behind.
+function greeted() {
+  greetings++;
+  settling = false;
+  brush.set(1);
+  greeting.set(1);
 }
 
 /* What each page does while you read it. */
@@ -481,6 +514,7 @@ function bobInk() {
 }
 // Play the loop of the page in view. Pause all of them when nobody looks.
 function quiet() {
+  film.breathe();
   if (settling && !beat) return;
   const watching = !document.hidden && document.hasFocus() && !reduced();
   if (!reduced()) {
@@ -537,6 +571,7 @@ stage.addEventListener("click", (e) => {
   if (b.hasAttribute("data-next")) step(1);
   if (b.hasAttribute("data-back")) step(-1);
   if (b.hasAttribute("data-skip")) finishSetup(true);
+  if (b.hasAttribute("data-film")) greet(true);
 });
 for (const view of [stage, settings]) {
   view.addEventListener("click", (e) => {

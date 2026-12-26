@@ -244,6 +244,11 @@ address.onkeydown = (e) => {
   }
 };
 document.addEventListener("keydown", (e) => {
+  if (film.playing && ["Escape", "Enter", " "].includes(e.key)) {
+    e.preventDefault();
+    film.cut();
+    return;
+  }
   if (e.key === "Escape") {
     if ($("container-dialog")?.open) return;
     if (drag) return cancelDrag();
@@ -470,6 +475,7 @@ const solid = matchMedia(
 let glass;
 function applyPreferences() {
   root.dataset.theme = prefs.theme;
+  film.tint();
   stage.classList.toggle("intop", TOP());
   const next = state.material && prefs.glass && !solid.matches;
   if (next !== glass) {
@@ -492,6 +498,7 @@ window.render = (next) => {
   prefs = { ...state.prefs };
   if (state.setup) prefs.onboarded = false;
   root.dataset.theme = prefs.theme;
+  film.tint();
   if (floating) {
     // This view is kept between uses, so start clean every time.
     exiting = false;

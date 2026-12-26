@@ -363,6 +363,7 @@ function drawNow() {
   put(veils[1], { height: main.y + "px" });
   drawMark(a, t);
   drawPages(side, wide);
+  film.place(side);
 }
 // The welcome artwork and the small logo are one mark in two places.
 function drawMark(a, t) {

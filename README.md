@@ -40,6 +40,8 @@ Use ⌘ on macOS or Ctrl on Windows.
 | ⌘/Ctrl + , | Open Settings |
 | ↑ / ↓, Enter, Esc | Select, run or dismiss a command |
 
+The first launch opens with a short film drawn in code: floe becomes 流氷 and the camera flies through it to a sunset. Skip it at any time, or watch it again from the welcome page or **Replay setup** in Settings.
+
 Setup lets you pick one of six Japanese inks, Side or Top tabs, and frosted glass or solid paper. Each ink follows system appearance. With side tabs, **Float over the page** keeps the viewport still and **Make room** resizes it. Change any choice from Settings or the command palette. The optional setup answer stays on this device.
 
 Start opens alongside Google, Wikipedia and YouTube. Those three tabs stay asleep until selected. Use the dot above the tab list or beside the top tabs to create and switch containers. Each container has its own tabs, pins, splits and sign-ins. Personal keeps the existing profile. Additional profiles require macOS 14+ or a compatible WebView2 runtime. Settings lets you rename and recolor containers or delete an added container and its site data.

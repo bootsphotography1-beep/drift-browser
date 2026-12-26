@@ -65,6 +65,7 @@ Use release builds on each machine with the same display size, idle period and f
 
 - `motion.js` owns the frame batching, style cache, entry and exit fades and the floe / 流氷 wash.
 - `screens.js` owns the setup journey, shared dropdown, Settings and Start.
+- `scene.js` paints the evening landscape from the chosen ink. `intro.js` directs the opening film over it.
 - `tabs.js` keeps one element per tab and glides it between rail, list, pinned grid and top bar.
 - `layout.js` turns the springs into geometry, clips the pages and handles dragging.
 
@@ -73,3 +74,14 @@ A page keeps the larger of its old and new sizes while anything moves and is res
 Reduced motion settles geometry immediately, replaces movement with a 160 ms fade, stops the loops and keeps the Latin wordmark visible. Dividers accept keyboard changes as well as direct dragging.
 
 On Windows the shared WebView2 environment turns off the SkiaGraphite renderer. It compiles GPU programs the first time each is drawn, which froze first-run motion for 150 to 1300 ms on the test PC. The renderer it replaces rarely passes 100 ms, and both hold every frame once warm. WebView2 requires the same browser arguments from every process that shares a profile, so quit an older floe before starting a build with different ones.
+
+### The opening film
+
+First run, **Replay setup** in Settings and **Replay intro** on the welcome page all play the same film: "welcome to floe" is written on paper, floe washes into 流氷, and the camera flies through a stroke of 氷 to a sunset. It ships no images, video or sound.
+
+- The landscape is seven canvases, painted once in small steps while the paper hides them. After that they only move, each by its own depth. A new ink, appearance or window size paints a fresh set and fades it in.
+- One canvas on top draws the paper, the ink and the petals. The kanji is cut out of nine sheets placed one behind the other, and a single `dive` spring carries the camera through all of them.
+- The setup pages sit over the same evening. It narrows to the page area with the `present` spring and is freed when setup ends.
+- Skip, Escape, Enter or Space ends the film from any moment. Before the light comes through, the paper dissolves. After that, the camera finishes its flight faster.
+- Graphics drivers compile a program the first time each kind of drawing is used. The film draws three unseen frames of the flight and one wash of the wordmark while the page is still blank, so those pauses happen before it starts.
+- Under reduced motion there is no film and nothing loops. The evening is simply there, and the replay link is hidden.
