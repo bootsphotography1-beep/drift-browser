@@ -124,6 +124,14 @@ fn imports_one_profile_without_replacing_user_data() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Put a view above its siblings.
+pub fn raise(view: &WebView) -> Result<()> {
+    let page = view.webview();
+    let parent = unsafe { page.superview() }.ok_or("Missing WebKit parent")?;
+    parent.addSubview(&page);
+    Ok(())
+}
+
 pub fn shortcuts(_: &WebView, proxy: Proxy) -> Result<()> {
     // The app-local monitor follows the focused Tao window.
     let handler = RcBlock::new(move |event: NonNull<NSEvent>| {

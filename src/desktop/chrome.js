@@ -53,22 +53,26 @@ const address = $("address");
 const panes = $("panes"),
   vertical = $("vertical"),
   horizontal = $("horizontal");
-const sections = Array.from({ length: 4 }, (_, i) => {
-  const n = document.createElement("div");
-  n.className = "pane";
-  n.dataset.slot = i;
-  panes.prepend(n);
-  return n;
-});
-let drag = null;
 const active = () => state.tabs.find((t) => t.id === state.active);
 const locationText = () => (active().url === "about:blank" ? "" : active().url);
 
+const noted = S(
+  0,
+  (o) =>
+    put($("message"), {
+      opacity: o,
+      visibility: o > 0.002 ? "visible" : "hidden",
+      transform: `translate(-50%,${((o - 1) * 4).toFixed(2)}px)`,
+    }),
+  "ratio",
+);
+noted.set(0);
 window.notice = (message) => {
   $("message").textContent = message;
+  noted.to(1, "menu");
   clearTimeout(timer);
-  timer = setTimeout(() => {
-    $("message").textContent = "";
+  timer = setTimeout(async () => {
+    if (await noted.to(0, "menu")) $("message").textContent = "";
   }, 3200);
 };
 window.invalidAddress = () => {
@@ -80,6 +84,18 @@ function expand(el, open) {
   el.classList.toggle("open", open);
   el.inert = !open;
 }
+/* The command view fades, rises 6 px and grows from .985. It stays visible and
+   focusable from the first frame, so nothing typed early is lost. */
+const palette = S(
+  0,
+  (o) => {
+    put(document.body, {
+      opacity: o,
+      transform: o < 1 ? `translateY(${((1 - o) * 6).toFixed(2)}px) scale(${mix(0.985, 1, o).toFixed(4)})` : "",
+    });
+  },
+  "ratio",
+);
 let exiting = false;
 function finish(action) {
   if (!floating) {
@@ -89,11 +105,11 @@ function finish(action) {
   }
   if (exiting) return;
   exiting = true;
-  document.body.classList.remove("ready");
-  setTimeout(
-    () => send(action || "dismiss"),
-    matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 120,
-  );
+  containers.close();
+  // A hidden view gets no frames. Never let that keep the command waiting.
+  const late = new Promise((done) => setTimeout(done, 260));
+  const gone = document.body.classList.contains("popup") ? containers.done : palette.to(0, "palette");
+  Promise.race([gone, late]).then(() => send(action || "dismiss"));
 }
 function dismiss() {
   mode = "";
@@ -104,15 +120,20 @@ function dismiss() {
   address.value = locationText();
   address.blur();
 }
-function highlight(n) {
+const pointer = S(0, (y) => put(pointer.n, { transform: `translateY(${y.toFixed(2)}px)` }));
+pointer.n = el('<i class="hl" aria-hidden="true"></i>');
+function highlight(n, jump) {
+  pointer.n.hidden = !rows.length;
   if (!rows.length) return;
   index = (n + rows.length) % rows.length;
-  [...$("results").children].forEach((b, i) => {
+  const options = [...$("results").querySelectorAll("button")];
+  options.forEach((b, i) => {
     b.classList.toggle("chosen", i === index);
     b.setAttribute("aria-selected", i === index);
   });
-  const selected = $("results").children[index];
+  const selected = options[index];
   address.setAttribute("aria-activedescendant", selected.id);
+  jump ? pointer.set(selected.offsetTop) : pointer.to(selected.offsetTop, "press");
   selected.scrollIntoView({ block: "nearest" });
 }
 
@@ -167,6 +188,7 @@ function suggestions() {
   );
   if (query) rows.push(["Go to or search for “" + query + "”", { go: query }]);
   $("results").replaceChildren(
+    pointer.n,
     ...rows.map(([label, action, key], i) => {
       const b = button(label, () => finish(action));
       b.id = "result-" + i;
@@ -191,7 +213,7 @@ function suggestions() {
       return b;
     }),
   );
-  highlight(0);
+  highlight(0, true);
 }
 window.openBar = (kind) => {
   mode = kind;
@@ -321,7 +343,25 @@ const dialog = el(
   '<dialog id="container-dialog" aria-labelledby="dialog-name"><form><h2 id="dialog-name"></h2><input aria-label="Container name" maxlength="40" required placeholder="Name"><div class="colors"></div><p></p><footer><button type="button" class="erase">Delete</button><button type="button" class="cancel txt">Cancel</button><button class="btn"></button></footer></form></dialog>',
 );
 document.body.append(dialog);
-dialog.onclose = () => layout();
+// Pages are native views, so they slide aside for a dialog and back after it.
+const asking = S(
+  0,
+  (o) =>
+    put(dialog, {
+      opacity: o,
+      transform: o < 1 ? `translateY(${((1 - o) * 6).toFixed(2)}px) scale(${mix(0.985, 1, o).toFixed(4)})` : "",
+    }),
+  "ratio",
+);
+async function shutDialog() {
+  away.to(0, "pane");
+  dialog.classList.add("closing");
+  if (await asking.to(0, "menu")) dialog.close();
+}
+dialog.oncancel = (e) => {
+  e.preventDefault();
+  shutDialog();
+};
 window.editContainer = ([id, name, color] = []) => {
   if (!state.containers) return;
   const field = dialog.querySelector("input"),
@@ -363,11 +403,11 @@ window.editContainer = ([id, name, color] = []) => {
     save.disabled = false;
     dialog.querySelector(".cancel").focus();
   };
-  dialog.querySelector(".cancel").onclick = () => dialog.close();
+  dialog.querySelector(".cancel").onclick = shutDialog;
   dialog.querySelector("form").onsubmit = (e) => {
     e.preventDefault();
-    if (!removing && !field.value.trim()) return;
-    dialog.close();
+    if (dialog.classList.contains("closing") || (!removing && !field.value.trim())) return;
+    shutDialog();
     send(
       removing
         ? { deleteContainer: id }
@@ -376,10 +416,14 @@ window.editContainer = ([id, name, color] = []) => {
           : { addWorkspace: field.value },
     );
   };
-  dialog.showModal();
-  layout();
+  dialog.classList.remove("closing");
+  if (!dialog.open) {
+    asking.set(0);
+    dialog.showModal();
+  }
   field.select();
-  enter(dialog);
+  asking.to(1, "menu");
+  away.to(1, "pane");
 };
 
 let currentSpaces = "";
@@ -388,12 +432,14 @@ function showContainers() {
   root.style.setProperty("--container", "var(--box-" + item[2] + ")");
   const key = JSON.stringify([state.current, state.spaces]);
   if (currentSpaces === key) return;
+  const named = currentSpaces && space.textContent !== item[1];
   currentSpaces = key;
   space.innerHTML = tag(item) + I.chev;
   space.title = "Container · " + item[1];
   space.setAttribute("aria-label", space.title);
   space.disabled = state.detached;
   identity.innerHTML = tag(item);
+  if (named) for (const n of [space, identity]) enter(n.querySelector("span"), 4, "menu");
   identity.hidden = state.spaces.length < 2;
   identity.setAttribute("aria-label", space.title);
   const bx = settings.querySelector("#bx");
@@ -412,79 +458,6 @@ function showContainers() {
   } else bx.closest(".sr").hidden = true;
 }
 
-let listKey = "";
-function renderTabs() {
-  if (drag) return;
-  const key = JSON.stringify([state.current, state.tabs, state.active, state.panes]);
-  if (key === listKey) return;
-  listKey = key;
-  const pinned = el('<div class="pinned" role="group" aria-label="Pinned"></div>');
-  const list = el('<div class="regular"></div>');
-  for (const tab of state.tabs) {
-    const id = tab.id,
-      title = tab.url === "about:blank" ? "Start" : tab.title;
-    const row = el('<div class="tab"></div>');
-    row.classList.toggle("active", id === state.active);
-    row.classList.toggle("shown", state.panes.includes(id));
-    const select = button(title + (tab.asleep ? " · Sleeping" : ""), () => send({ select: id }));
-    select.className = "select";
-    select.dataset.tab = id;
-    select.setAttribute("aria-current", id === state.active);
-    const letter = text("span", Array.from(title.trim())[0]?.toUpperCase() || "·");
-    letter.className = "mark";
-    select.append(letter, text("span", title));
-    if (tab.asleep) select.append(glyph("sleep"));
-    const pin = button(tab.pinned ? "Unpin this tab" : "Pin this tab", () => send({ pin: id }));
-    pin.append(glyph("pin"));
-    pin.className = "act pin";
-    const close = button("Close " + title, () => send({ close: id }));
-    close.append(glyph("close"));
-    close.className = "act close";
-    select.oncontextmenu = (e) => {
-      e.preventDefault();
-      pin.click();
-    };
-    select.onauxclick = (e) => {
-      if (e.button === 1) close.click();
-    };
-    row.append(select, pin);
-    if (!tab.pinned) row.append(close);
-    (tab.pinned ? pinned : list).append(row);
-  }
-  pinned.hidden = !pinned.children.length;
-  $("tabs").replaceChildren(pinned, list);
-  const chosen = $("tabs").querySelector(".active");
-  chosen?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  enter($("tabs"), 4, "menu");
-}
-function renderPages() {
-  for (const [i, section] of sections.entries()) {
-    const id = state.panes[i],
-      tab = state.tabs.find((t) => t.id === id);
-    const page =
-      tab && !state.setup
-        ? tab.url === "about:blank"
-          ? "start"
-          : tab.url === "floe:settings"
-            ? "settings"
-            : "web"
-        : "";
-    section.classList.toggle("focused", id === state.active && state.panes.length > 1);
-    section.hidden = !page;
-    const key = page + id;
-    if (section.dataset.key === key) continue;
-    section.dataset.key = key;
-    section.firstChild?.stop?.();
-    section.replaceChildren();
-    if (page === "start") section.append(startPage(id));
-    if (page === "settings") {
-      section.append(settings);
-      settings.stop = sign2.stop;
-      sign2.play(2, 900);
-    }
-    if (page && page !== "web") enter(section.firstChild, 8, "pane");
-  }
-}
 let inkTimer, glassTimer;
 function ink() {
   clearTimeout(inkTimer);
@@ -497,7 +470,6 @@ const solid = matchMedia(
 let glass;
 function applyPreferences() {
   root.dataset.theme = prefs.theme;
-  document.body.classList.toggle("top", TOP() && beat > 1);
   stage.classList.toggle("intop", TOP());
   const next = state.material && prefs.glass && !solid.matches;
   if (next !== glass) {
@@ -521,12 +493,20 @@ window.render = (next) => {
   if (state.setup) prefs.onboarded = false;
   root.dataset.theme = prefs.theme;
   if (floating) {
+    // This view is kept between uses, so start clean every time.
+    exiting = false;
+    mode = "";
+    containers.reset();
+    palette.set(0);
+    document.body.classList.toggle("popup", state.menu);
     if (state.menu) {
-      document.body.classList.add("popup");
+      palette.set(1);
       space.focus();
       containers.open();
-    } else openBar("commands");
-    requestAnimationFrame(() => document.body.classList.add("ready"));
+    } else {
+      openBar("commands");
+      palette.to(1, "palette");
+    }
     return;
   }
   document.body.classList.toggle("mac", state.mac);
@@ -535,14 +515,22 @@ window.render = (next) => {
   if (!mode || prev?.active !== state.active || prev?.current !== state.current) dismiss();
   if (prev?.current !== state.current || prev?.panes.length !== state.panes.length) {
     for (const grip of [vertical, horizontal]) {
-      panes.style.setProperty(grip === vertical ? "--x" : "--y", "50%");
-      grip.setAttribute("aria-valuenow", "50");
+      if (prev && prev.current === state.current) ratio(grip, 50, "pane");
+      else ratio(grip, 50);
     }
   }
   showContainers();
   renderTabs();
-  renderPages();
+  syncViews(prev);
   applyPreferences();
   $("split").setAttribute("aria-pressed", state.panes.length > 1);
   if (prev?.setup && !state.setup && active().url === "about:blank") openBar("url");
+  if (!state.setup) preparePalette();
 };
+// Build the command view once, while nothing is moving, so it opens at once.
+let prepared = false;
+function preparePalette() {
+  if (prepared) return;
+  prepared = true;
+  setTimeout(() => send("preparePalette"), 1500);
+}

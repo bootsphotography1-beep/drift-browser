@@ -1,9 +1,13 @@
 [hidden] {
   display: none !important;
 }
+html,
+body {
+  height: 100%;
+  overflow: clip; /* never scroll, not even to reveal a focused tab */
+}
 body {
   margin: 0;
-  overflow: hidden;
   user-select: none;
   --inset: 54px;
   --controls: 126px;
@@ -15,14 +19,78 @@ body.mac {
 }
 #surface {
   position: absolute;
-  inset: 0 0 0 var(--rail);
+  inset: 0;
   background: var(--canvas);
 }
-.top #surface {
-  inset: 44px 0 0;
+/* Material under the tabs. The canvas is cut away above it. */
+.mat {
+  position: absolute;
+  top: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--sidebar);
+  transition: background-color var(--spring-glass-ms) var(--spring-glass);
 }
-.welcome #surface {
-  inset: 0;
+#mat-side {
+  left: 0;
+  bottom: 0;
+}
+#mat-side i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 1px;
+  background: var(--line);
+}
+#mat-top {
+  left: 0;
+  right: 0;
+  height: 44px;
+  box-shadow: inset 0 -1px var(--line);
+}
+.glass .mat {
+  background: var(--glass-tint);
+}
+.glass #mat-side {
+  box-shadow: inset 0 1px var(--glass-edge);
+}
+.glass #mat-side i {
+  background: var(--glass-seam);
+}
+.glass #mat-top {
+  box-shadow:
+    inset 0 1px var(--glass-edge),
+    inset 0 -1px var(--glass-seam);
+}
+.glass aside {
+  --secondary: var(--glass-muted);
+}
+/* Plain paper over the tabs and the header until setup reaches them. */
+.veil {
+  position: absolute;
+  z-index: 5;
+  background: var(--canvas);
+  pointer-events: none;
+}
+#veil-side {
+  left: 0;
+  bottom: 0;
+}
+#veil-bar {
+  inset: 0 0 auto;
+}
+#mark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 8;
+  pointer-events: none;
+  transform-origin: 0 0;
+  mask-repeat: no-repeat;
+}
+#mark img {
+  display: block;
+  width: 536px;
 }
 #logo-slot {
   position: absolute;
@@ -88,13 +156,6 @@ button svg:not(.dab),
   padding: 0 var(--controls) 0 var(--inset);
   background: var(--canvas);
   gap: 2px;
-}
-.top #bar {
-  top: 44px;
-  padding: 0 10px;
-}
-.top #logo-slot {
-  top: 8px;
 }
 #bar button,
 #controls button,
@@ -167,52 +228,36 @@ button svg:not(.dab),
   z-index: 6;
   top: 7px;
   left: 50%;
-  transform: translateX(-50%);
   padding: 7px 14px;
   background: var(--raised);
   border-radius: 10px;
   box-shadow: 0 1px 6px var(--shadow);
   pointer-events: none;
-  transition: opacity 0.16s;
 }
-#message:empty {
-  opacity: 0;
-}
-.welcome :is(#logo-slot, aside, #bar > *),
-.setting-up #panes > .pane {
-  visibility: hidden;
-}
-.welcome #bar {
-  top: 0;
-  background: transparent;
-  height: 36px;
+#panes > .stage {
+  transition:
+    background-color var(--spring-step-ms) var(--spring-step),
+    border-color var(--spring-step-ms) var(--spring-step);
 }
 .welcome #panes > .stage {
   background: var(--canvas);
-  border: 0;
-  border-radius: 0;
+  border-color: transparent;
+}
+#panes > .stage.over {
+  background: transparent;
+  border-color: transparent;
+  pointer-events: none;
 }
 aside {
   position: absolute;
   top: 50px;
   bottom: 0;
   left: 0;
-  width: var(--rail, 54px);
   display: flex;
   flex-direction: column;
   padding: 8px;
   gap: 8px;
   z-index: 3;
-  background: var(--sidebar);
-  box-shadow: inset -1px 0 var(--line);
-  transition: background-color var(--spring-glass-ms) var(--spring-glass);
-}
-.glass aside {
-  background: var(--glass-tint);
-  box-shadow:
-    inset 0 1px var(--glass-edge),
-    inset -1px 0 var(--glass-seam);
-  --secondary: var(--glass-muted);
 }
 #space,
 #new,
@@ -252,38 +297,40 @@ aside {
   flex: 1;
 }
 #tabs {
-  overflow: hidden;
-}
-.pinned {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-  padding-bottom: 10px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid var(--line);
-}
-.regular {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  position: relative;
 }
 .tab {
   display: flex;
   align-items: center;
-  position: relative;
+  position: absolute;
+  top: 0;
+  left: 0;
   border-radius: 9px;
   height: 36px;
   min-width: 0;
-  transition:
-    background 0.14s,
-    opacity 0.14s;
+  transition: background-color 140ms var(--ease-s);
 }
 .tab.active {
-  background: var(--tab-active);
   font-weight: 600;
 }
+.lit {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 36px;
+  border-radius: 9px;
+  background: var(--tab-active);
+  pointer-events: none;
+}
+.rule {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: var(--line);
+  pointer-events: none;
+}
 @media (prefers-color-scheme: light) {
-  .tab.active {
+  .lit {
     box-shadow: 0 1px 2px var(--shadow);
   }
 }
@@ -314,6 +361,9 @@ aside {
   text-align: center;
   font-size: 15px;
 }
+.select .mark {
+  transition: color 140ms var(--ease-s);
+}
 .active .mark {
   color: var(--container);
 }
@@ -343,14 +393,8 @@ aside {
 .regular .tab:focus-within .select {
   padding-right: 50px;
 }
-.pinned .tab {
+.pinned .tab:not(.active) {
   background-color: var(--hover);
-}
-.pinned .tab.active {
-  background: var(--tab-active);
-}
-.pinned .select {
-  justify-content: center;
 }
 .pinned .act {
   width: 100%;
@@ -362,12 +406,9 @@ aside {
   opacity: 0;
   pointer-events: none;
 }
-.pinned .select :not(.mark),
-body:not(.wide, .top) :is(.select :not(.mark), #space :not(.dab, .dab *), #new span, #new kbd, .act) {
-  display: none;
-}
-body:not(.wide, .top) .pinned {
-  grid-template-columns: 1fr;
+body:not(.wide, .top) .act {
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 body:not(.wide, .top) .select {
   padding-right: 0 !important;
@@ -384,12 +425,6 @@ aside .drop {
   flex-direction: row;
   align-items: center;
   padding: 0 var(--controls) 0 var(--inset);
-  box-shadow: inset 0 -1px var(--line);
-}
-.top.glass aside {
-  box-shadow:
-    inset 0 1px var(--glass-edge),
-    inset 0 -1px var(--glass-seam);
 }
 .top #space {
   max-width: 22%;
@@ -400,32 +435,7 @@ aside .drop {
   max-width: 100%;
   overflow: auto hidden;
 }
-.top #tabs,
-.top .regular,
-.top .pinned {
-  display: flex;
-  flex-direction: row;
-  overflow: visible;
-}
-.top .pinned {
-  padding: 0 8px 0 0;
-  margin: 0 8px 0 0;
-  border: 0;
-  border-right: 1px solid var(--line);
-}
-.top .pinned .tab {
-  width: 38px;
-}
-.top .regular {
-  min-width: 0;
-  flex: auto;
-  width: max-content;
-}
 .top .regular .tab {
-  width: 190px;
-  flex: 1 1 190px;
-  min-width: 38px;
-  max-width: 190px;
   container-type: inline-size;
 }
 .top #new span,
@@ -444,7 +454,7 @@ aside .drop {
 }
 @container (max-width:98px) {
   .tab .act,
-  .tab .select :not(.mark) {
+  .tab .select .label {
     display: none;
   }
 }
@@ -457,12 +467,16 @@ aside .drop {
   position: absolute;
 }
 #panes {
-  --x: 50%;
-  --y: 50%;
+  inset: 0;
+  pointer-events: none;
+}
+#panes > * {
+  pointer-events: auto;
 }
 .pane,
 .stage,
-.set {
+.set,
+#zone {
   inset: 0;
   background: var(--raised);
   border-radius: 11px;
@@ -473,6 +487,7 @@ aside .drop {
 }
 .pane,
 #panes > .stage {
+  inset: 0 auto auto 0;
   border: 1px solid var(--line);
 }
 .pane.focused {
@@ -485,15 +500,14 @@ aside .drop {
   transition: background 0.18s;
 }
 #vertical {
-  left: calc(var(--x) - 4px);
+  left: 0;
   top: 0;
-  bottom: 0;
   width: 8px;
   cursor: col-resize;
 }
 #horizontal {
-  top: calc(var(--y) - 4px);
-  right: 0;
+  left: 0;
+  top: 0;
   height: 8px;
   cursor: row-resize;
 }
@@ -503,32 +517,55 @@ aside .drop {
   background: var(--selected);
 }
 #zone {
-  background: var(--selected);
-  border: 2px dashed var(--accent);
-  border-radius: 11px;
+  inset: 0 auto auto 0;
+  border: 2px solid var(--accent);
+  pointer-events: none !important;
 }
-.moving {
-  opacity: 0.44;
+#ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: var(--raised);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 8px 20px -6px var(--shadow);
+  font-weight: 600;
+  pointer-events: none;
+  visibility: hidden;
+}
+#ghost span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#ghost .mark {
+  flex: 0 0 18px;
+  color: var(--container);
+  font-size: 15px;
+  font-weight: 700;
+  text-align: center;
 }
 .dragging {
   cursor: grabbing;
 }
-.beat.cur {
+.beat.start {
   visibility: visible;
-}
-.beat:not(.cur) {
-  display: none;
 }
 .col {
   grid-template-columns: minmax(0, 1fr);
   padding: 26px 0 60px;
 }
-.welcome .col {
-  padding: 26px 0;
-}
-#welcome-art img {
-  width: clamp(180px, min(44cqi, 44cqh), 355px);
-  display: block;
+/* The mark itself floats above the window, so it can glide to the logo slot. */
+.art {
+  width: clamp(180px, min(41cqi, 47cqh), 355px);
+  aspect-ratio: 536/160;
   margin: 0 auto;
 }
 .center .wm {
@@ -539,12 +576,6 @@ aside .drop {
   left: 0;
   right: 0;
   top: calc(100% + 6px);
-}
-.stage:has(.trig[aria-expanded="true"]) .prog {
-  opacity: 0;
-}
-.prog {
-  transition: opacity 0.16s;
 }
 .bx {
   gap: 6px;
@@ -568,6 +599,16 @@ aside .drop {
 }
 #container-dialog::backdrop {
   background: var(--pressed);
+  animation: appear var(--spring-menu-ms) var(--spring-menu);
+  transition: opacity var(--spring-menu-ms) var(--spring-menu);
+}
+#container-dialog.closing::backdrop {
+  opacity: 0;
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
 }
 #container-dialog h2 {
   margin: 0 0 18px;
@@ -733,16 +774,8 @@ dialog footer {
 .palette {
   height: 100vh;
   opacity: 0;
-  transform: translateY(6px);
-  transition:
-    opacity 0.12s,
-    transform var(--spring-palette-ms) var(--spring-palette);
 }
-.palette.ready {
-  opacity: 1;
-  transform: none;
-}
-.palette :is(#surface, #controls, #logo-slot, #panes, #bar > button, #drag-area),
+.palette :is(#surface, .mat, .veil, #mark, #ghost, #controls, #logo-slot, #panes, #bar > button, #drag-area),
 .palette:not(.popup) aside {
   display: none;
 }
@@ -775,9 +808,10 @@ dialog footer {
   border-top: 0;
   border-radius: 0 0 16px 16px;
   padding-top: 0;
-  box-shadow: 0 18px 50px -8px var(--shadow);
+  box-shadow: 0 3px 7px -2px var(--shadow); /* fits the 8 px around it */
 }
 #results {
+  position: relative;
   overflow: auto;
   scrollbar-width: none;
   height: 100%;
@@ -791,8 +825,11 @@ dialog footer {
   border-radius: 9px;
   padding: 0 10px;
 }
-#results .chosen {
-  background: var(--selected);
+#results .hl {
+  inset: 0 0 auto;
+}
+#results button {
+  position: relative;
 }
 #results kbd {
   margin-left: auto;
@@ -809,8 +846,6 @@ dialog footer {
 .popup aside {
   display: block;
   inset: 0;
-  background: none;
-  box-shadow: none;
   width: auto;
 }
 .popup #space {
@@ -825,6 +860,11 @@ dialog footer {
   * {
     transition: opacity 160ms !important;
     animation: none !important;
+  }
+  .drop {
+    transition:
+      opacity 160ms,
+      visibility 160ms !important;
   }
 }
 
@@ -869,7 +909,6 @@ dialog footer {
   overflow: hidden;
   overflow-wrap: anywhere;
   background: linear-gradient(var(--selected), var(--selected)), var(--raised);
-  border-style: solid;
   font-size: 18px;
   font-weight: 600;
 }
@@ -889,8 +928,11 @@ dialog footer {
   #bar #field {
     padding-left: 4px;
   }
-  .mac #bar:not(.top #bar) {
-    padding-left: calc(var(--inset) - 4px);
+  body.mac:not(.top) {
+    --inset: 126px;
+  }
+  .mac:not(.top) #logo-slot {
+    left: calc(var(--inset) - 39px);
   }
 }
 @container (max-width:350px) {

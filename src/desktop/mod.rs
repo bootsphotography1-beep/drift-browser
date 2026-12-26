@@ -84,6 +84,7 @@ fn window_bounds(window: &Window) -> Rect {
 enum Command {
     Init,
     DarkMode(bool),
+    PreparePalette,
     ShowPalette,
     Dismiss,
     New,
@@ -101,7 +102,7 @@ enum Command {
     Address,
     Palette,
     Sidebar,
-    Layout([Bounds; MAX_PANES]),
+    Layout(Vec<Placement>),
     DropTab(TabId),
     DragStart,
     Settings,
@@ -172,6 +173,14 @@ impl Bounds {
     }
 }
 
+/// Where the chrome wants one page. A page that is absent is hidden.
+#[derive(Debug, Copy, Clone, Deserialize)]
+struct Placement {
+    id: TabId,
+    #[serde(flatten)]
+    bounds: Bounds,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Snapshot {
     scroll: u32,
@@ -200,8 +209,17 @@ impl Page {
     }
 }
 
+/// The command view and the top container menu share one child webview. It is
+/// built while the window rests and then only shown and hidden, because
+/// building one takes up to 700 ms.
+struct Palette {
+    view: WebView,
+    ready: bool,
+    shown: bool,
+}
+
 struct Shell {
-    palette: Option<WebView>,
+    palette: Option<Palette>,
     pages: HashMap<TabId, Page>,
     snapshots: HashMap<TabId, Snapshot>,
     chrome: WebView,
@@ -210,7 +228,7 @@ struct Shell {
     model: Browser,
     idle: Idle,
     filter: Rc<Filter>,
-    bounds: [Bounds; MAX_PANES],
+    placed: Vec<Placement>,
     setup: bool,
     prefs: Preferences,
     menu_x: Option<i32>,
@@ -292,18 +310,41 @@ impl Shell {
         })
     }
 
-    fn layout(&self) -> Result<()> {
-        for (pane, id) in self.visible().iter().enumerate() {
+    fn on_screen(&self, id: TabId) -> bool {
+        self.placed.iter().any(|p| p.id == id)
+    }
+
+    /// Rectangles and visibility change together, so a swap never shows a
+    /// gap and a new page never flashes at an old size. The chrome keeps a
+    /// closing page in the list until it has glided away.
+    fn layout(&mut self, next: Vec<Placement>) -> Result<()> {
+        for Placement { id, bounds } in &next {
             if let Some(page) = self.pages.get(id) {
                 page.frame
-                    .place(&page.view, self.bounds[pane], self.window.scale_factor())?;
+                    .place(&page.view, *bounds, self.window.scale_factor())?;
+                if page.revealed && !self.on_screen(*id) {
+                    page.frame.show(&page.view, true)?;
+                }
+            }
+        }
+        let last = std::mem::replace(&mut self.placed, next);
+        for Placement { id, .. } in last {
+            if self.on_screen(id) {
+                continue;
+            }
+            if let Some(page) = self.pages.get(&id) {
+                page.frame.show(&page.view, false)?;
+            }
+            if self.model.tab(id).is_none() {
+                self.pages.remove(&id);
             }
         }
         Ok(())
     }
 
     fn sleep_hidden(&mut self) -> bool {
-        let visible = self.visible().to_vec();
+        let mut visible = self.visible().to_vec();
+        visible.extend(self.placed.iter().map(|p| p.id));
         let live: Vec<_> = self.pages.keys().copied().collect();
         let protected: Vec<_> = self
             .pages
@@ -341,17 +382,12 @@ impl Shell {
 
     fn sync(&mut self) -> Result<()> {
         self.persist()?;
-        self.pages.retain(|id, _| self.model.tab(*id).is_some());
+        let placed = &self.placed;
+        self.pages
+            .retain(|id, _| self.model.tab(*id).is_some() || placed.iter().any(|p| p.id == *id));
         self.snapshots.retain(|id, _| self.model.tab(*id).is_some());
-        let visible = self.visible().to_vec();
-        for (id, page) in &self.pages {
-            page.frame.show(
-                &page.view,
-                page.revealed && !self.setup && visible.contains(id),
-            )?;
-        }
         self.sleep_hidden();
-        for (pane, id) in visible.into_iter().enumerate() {
+        for id in self.visible().to_vec() {
             if self.setup {
                 break;
             }
@@ -361,12 +397,13 @@ impl Shell {
                     .tab(id)
                     .is_some_and(|t| t.url != BLANK && t.url != SETTINGS)
             {
-                let page = self.create(id, self.bounds[pane])?;
+                let bounds = self.placed.first().map(|p| p.bounds).unwrap_or_default();
+                let page = self.create(id, bounds)?;
                 self.pages.insert(id, page);
                 self.snapshots.remove(&id);
             }
         }
-        self.layout()?;
+        // The chrome answers with the rectangles for this state.
         self.render()
     }
 
@@ -421,12 +458,14 @@ impl Shell {
         .rect()
     }
 
-    fn open_palette(&mut self) -> Result<()> {
-        // Page views are native siblings. A temporary child can float over
+    fn prepare_palette(&mut self) -> Result<()> {
+        // Page views are native siblings. A child of its own can float over
         // all panes without hiding them or changing their scroll positions.
         if self.palette.is_none() {
             let builder = chrome_builder(WebViewBuilder::new(), self.proxy.clone(), true)
                 .with_bounds(self.palette_bounds())
+                .with_visible(false)
+                .with_focused(false)
                 .with_transparent(true);
             #[cfg(windows)]
             let builder = {
@@ -436,7 +475,44 @@ impl Shell {
             let view = builder.build_as_child(&self.window)?;
             #[cfg(windows)]
             platform::shortcuts(&view, self.proxy.clone())?;
-            self.palette = Some(view);
+            self.palette = Some(Palette {
+                view,
+                ready: false,
+                shown: false,
+            });
+        }
+        Ok(())
+    }
+
+    fn open_palette(&mut self) -> Result<()> {
+        self.prepare_palette()?;
+        let bounds = self.palette_bounds();
+        let state = self.state();
+        let Some(palette) = &mut self.palette else {
+            return Ok(());
+        };
+        if palette.shown || !palette.ready {
+            // A view that is still loading opens as soon as it reports back.
+            palette.shown = true;
+            return Ok(());
+        }
+        palette.shown = true;
+        palette.view.set_bounds(bounds)?;
+        palette
+            .view
+            .evaluate_script(&format!("window.render({state})"))?;
+        // Pages opened since the last time are above it.
+        platform::raise(&palette.view)?;
+        palette.view.set_visible(true)?;
+        palette.view.focus()?;
+        Ok(())
+    }
+
+    fn hide_palette(&mut self) -> Result<()> {
+        self.menu_x = None;
+        if let Some(palette) = self.palette.as_mut().filter(|p| p.shown) {
+            palette.shown = false;
+            palette.view.set_visible(false)?;
         }
         Ok(())
     }
@@ -464,21 +540,20 @@ impl Shell {
         if !matches!(
             command,
             Command::Layout(_)
+                | Command::PreparePalette
                 | Command::ShowPalette
                 | Command::Palette
                 | Command::DarkMode(_)
                 | Command::Glass(_)
         ) {
-            self.palette.take();
-            self.menu_x = None;
+            self.hide_palette()?;
         }
         match command {
-            Command::Layout(rects) => {
-                self.bounds = rects;
-                let result = self.layout();
+            Command::Layout(next) => {
+                let result = self.layout(next);
                 self.chrome.evaluate_script("window.placed()")?;
-                if let Some(view) = &self.palette {
-                    view.set_bounds(self.palette_bounds())?;
+                if let Some(palette) = self.palette.as_ref().filter(|p| p.shown) {
+                    palette.view.set_bounds(self.palette_bounds())?;
                 }
                 return result;
             }
@@ -627,14 +702,21 @@ impl Shell {
                     self.chrome.evaluate_script(notice)?;
                 }
             }
+            Command::PreparePalette => self.prepare_palette()?,
             Command::Palette => self.open_palette()?,
             Command::ShowPalette => {
-                if let Some(view) = &self.palette {
-                    view.focus()?;
-                    view.evaluate_script(&format!("window.render({})", self.state()))?;
+                if let Some(palette) = &mut self.palette {
+                    palette.ready = true;
+                    if std::mem::take(&mut palette.shown) {
+                        self.open_palette()?;
+                    }
                 }
             }
-            Command::Dismiss => {}
+            // Give the keyboard back to the page.
+            Command::Dismiss => match self.pages.get(&active) {
+                Some(page) if self.on_screen(active) => page.view.focus()?,
+                _ => self.chrome.focus()?,
+            },
             Command::Address => {
                 self.chrome.focus()?;
                 self.chrome.evaluate_script("window.openBar('url')")?;
@@ -723,6 +805,7 @@ impl Shell {
             | Event::Loaded(id, _) => id,
         };
         let visible = self.visible().contains(&id);
+        let on_screen = self.on_screen(id);
         let focused = self.model.current().active == id;
         let Some(page) = self.pages.get_mut(&id) else {
             return Ok(());
@@ -749,7 +832,7 @@ impl Shell {
                 self.render()?;
             }
             Event::Page(_, Observation::Interactive) if page.ready => {
-                page.reveal(visible && !self.setup)?;
+                page.reveal(on_screen)?;
             }
             Event::Page(_, Observation::Dirty) => page.dirty = true,
             Event::Page(_, Observation::Playing(playing)) => page.playing = playing,
@@ -769,7 +852,7 @@ impl Shell {
                 tab.url = url;
                 if finished {
                     trace("page load finished");
-                    page.reveal(visible && !self.setup)?;
+                    page.reveal(on_screen)?;
                     if let Some(snapshot) = page.restore.take() {
                         page.view
                             .evaluate_script(&format!("scrollTo(0,{})", snapshot.scroll))?;
@@ -833,6 +916,8 @@ fn chrome_builder(
                 "\n",
                 include_str!("chrome.js"),
                 "\n",
+                include_str!("tabs.js"),
+                "\n",
                 include_str!("layout.js")
             ),
         );
@@ -887,7 +972,18 @@ fn new_shell(
     #[cfg(windows)]
     let mut context = wry::WebContext::new(platform::profile_directory());
     #[cfg(windows)]
-    let builder = WebViewBuilder::new_with_web_context(&mut context);
+    let builder = {
+        use wry::WebViewBuilderExtWindows;
+        // Every page shares this environment. The first line is what wry sets by
+        // default. SkiaGraphite compiles each GPU program the first time it is
+        // drawn, which froze first-run motion for 150 to 1300 ms; the renderer
+        // it replaces rarely passes 100 ms, and both hold every frame after that.
+        WebViewBuilder::new_with_web_context(&mut context).with_additional_browser_args(concat!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+            ",SkiaGraphite",
+            " --autoplay-policy=no-user-gesture-required",
+        ))
+    };
     #[cfg(target_os = "macos")]
     let builder = WebViewBuilder::new();
     let chrome = chrome_builder(builder, proxy.clone(), false)
@@ -917,7 +1013,7 @@ fn new_shell(
         model,
         filter: Rc::new(Filter::default()),
         idle: Idle::new(Duration::from_secs(120), 2),
-        bounds: [Bounds::default(); MAX_PANES],
+        placed: Vec::new(),
         prefs,
         material,
         detached: false,
@@ -996,11 +1092,9 @@ pub fn run() -> Result<()> {
             for shell in shells.values_mut() {
                 // A long-running document or failed navigation may never signal
                 // DOMContentLoaded. Show the runtime's surface on the next tick.
-                if !shell.setup {
-                    for id in shell.model.panes() {
-                        if let Some(page) = shell.pages.get_mut(id) {
-                            let _ = page.reveal(true);
-                        }
+                for Placement { id, .. } in &shell.placed {
+                    if let Some(page) = shell.pages.get_mut(id) {
+                        let _ = page.reveal(true);
                     }
                 }
                 if shell.sleep_hidden() {
@@ -1118,6 +1212,21 @@ mod tests {
             assert!(serde_json::from_str::<Observation>(input).is_err());
             assert!(serde_json::from_str::<Command>(input).is_ok());
         }
+    }
+
+    #[test]
+    fn placements_name_their_tab() {
+        let Ok(Command::Layout(next)) = serde_json::from_str(
+            r#"{"layout":[{"id":7,"x":54,"y":-3,"width":900,"height":600,"clip":[184,0,0,8]}]}"#,
+        ) else {
+            panic!("layout did not parse");
+        };
+        assert_eq!((next[0].id, next[0].bounds.y), (7, -3));
+        assert_eq!(next[0].bounds.clip, [184, 0, 0, 8]);
+        assert!(matches!(
+            serde_json::from_str(r#"{"layout":[]}"#),
+            Ok(Command::Layout(none)) if none.is_empty()
+        ));
     }
 
     #[test]

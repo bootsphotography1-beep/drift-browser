@@ -216,6 +216,9 @@ svg {
   pointer-events: none;
 }
 .beat {
+  /* Placed by the journey in screens.js. A layer of its own is drawn once and
+     then only moved. */
+  will-change: transform, opacity;
   grid-area: 1/1;
   width: min(560px, calc(100% - 48px));
   pointer-events: none;
@@ -342,14 +345,33 @@ p {
   opacity: 0.9;
   border-radius: 6px;
 }
-.mini .tl.w {
+/* The highlight carries its own light copy of the lines, held still. */
+.mini .th {
+  overflow: hidden;
+}
+.mini .th b {
+  position: absolute;
+  inset: 0;
+}
+.mini .th b i {
+  height: 6px;
+  border-radius: 3px;
   background: var(--on-accent);
-  opacity: 1;
+}
+/* At rest these show the open sidebar, so the choice reads without motion. */
+.mini[data-loop="push"] .pg {
+  transform: translateX(46px);
 }
 .frost {
+  background: light-dark(#cfe0ea, #16304f) !important;
+}
+.frost::before {
+  content: "";
+  position: absolute;
+  inset: 0;
   background:
     radial-gradient(circle at 24% 30%, #f2b58d, transparent 45%),
-    radial-gradient(circle at 20% 90%, #3e7fc0, transparent 55%), light-dark(#cfe0ea, #16304f) !important;
+    radial-gradient(circle at 20% 90%, #3e7fc0, transparent 55%);
 }
 .frost .bar {
   width: 52%;
@@ -370,10 +392,10 @@ p {
   inset: 66px 12px 0 14px;
 }
 .sheen {
-  inset: 0;
+  inset: 0 22%;
   z-index: 3;
-  background: linear-gradient(105deg, transparent 40%, #ffffff5c 50%, transparent 60%) no-repeat;
-  background-size: 260% 100%;
+  background: linear-gradient(105deg, transparent, #ffffff5c, transparent);
+  transform: translateX(-190%);
 }
 .foot {
   display: flex;

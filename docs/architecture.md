@@ -4,7 +4,7 @@ floe runs one Tao event loop. Rust owns tab identity, workspace selection, geome
 
 ## Composition and trust
 
-Each window has a local chrome view, zero to four visible page views, and a temporary command view. Blank tabs use the local view. The palette is a separate native child so it can appear above all native pages without resizing them. Dismissing it drops that handle. Local HTML, CSS and JavaScript compile into the executable. No front-end server or JavaScript package manager is required.
+Each window has a local chrome view, zero to four visible page views, and one command view that stays hidden between uses. Blank tabs use the local view. The palette is a separate native child so it can appear above all native pages without resizing them. Dismissing it drops that handle. Local HTML, CSS and JavaScript compile into the executable. No front-end server or JavaScript package manager is required.
 
 - The local document allows one initial navigation. WebView2 reports its in-memory HTML as a data URL. The local content security policy forbids network assets, frames, forms and base URL changes. Tab titles and labels go into text nodes. Only local documents can submit browser commands.
 - Native callbacks post events to Tao. A page can report only document readiness, focus, scroll, media activity and possible edits. Treat these as untrusted hints. A report is scoped to its source tab. A hidden view cannot take focus. Remote documents never receive the local command handler.
@@ -15,9 +15,9 @@ Each window has a local chrome view, zero to four visible page views, and a temp
 
 The six inks in `tokens.css` use system light and dark colors. The transparent chrome exposes an AppKit sidebar material or the Windows 11 transient backdrop under the tab strip alone. Solid paper takes over when requested, on unsupported systems, or when reduced transparency, additional contrast or forced colors are active. The OS still owns traffic lights on macOS. Windows uses Tao window controls. The build embeds font files and textured welcome artwork. Inline outlines supply the small mark and both wordmarks.
 
-Setup writes each choice to `%LOCALAPPDATA%/floe/preferences.json` or `~/Library/Application Support/floe/preferences.json`. The optional referral answer stays local. Settings and setup use the same controls. The palette and top container menu use temporary native views to sit above pages. Side tabs use the same dropdown inside the rail.
+Setup writes each choice to `%LOCALAPPDATA%/floe/preferences.json` or `~/Library/Application Support/floe/preferences.json`. The optional referral answer stays local. Settings and setup use the same controls. The palette and top container menu share one native view that sits above pages. It is built 1.5 seconds after setup or launch, then shown and hidden, because building it on demand held the window for up to 700 ms. Each opening raises it above newer pages and dismissing it returns the keyboard to the page. Side tabs use the same dropdown inside the rail.
 
-Rust supplies the occupied cells on a 2 × 2 grid. The first split bisects the window vertically. The third pane goes below the second and the fourth below the first. A fifth drop leaves the set unchanged. Pointer capture keeps the drag with the sidebar when it crosses native page bounds. The local view reports changed rectangles and four clip distances. During transitions the backing viewport covers both dimensions until landing. A window region on Windows or a containing NSView on macOS clips the excess. Overlay keeps the viewport fixed. Push commits the new size at rest. Rust places the corresponding native children, leaving an eight-pixel gap for each accessible separator.
+Rust supplies the occupied cells on a 2 × 2 grid. The first split bisects the window vertically. The third pane goes below the second and the fourth below the first. A fifth drop leaves the set unchanged. Pointer capture keeps the drag with the sidebar when it crosses native page bounds. The local view reports every page on screen by tab id, with its rectangle and four clip distances. Rust applies position, size, clip and visibility from that one message, so a page never shows at an old place. During transitions the backing viewport covers both dimensions until landing. A window region on Windows or a containing NSView on macOS clips the excess. Overlay keeps the viewport fixed. Push commits the new size at rest. Rust places the corresponding native children, leaving an eight-pixel gap for each accessible separator.
 
 On a Mac drag, floe checks the Wield app bundle, the current user's running executable excluding the calculator worker, and the explicit `windowManagementEnabled` flag. floe only reads Wield state. Missing or ambiguous evidence uses in-window splitting, as does Windows. With Wield active, floe creates a real window, moves the WKWebView container and its callback route or sleeping snapshot, and closes the source tab. Native window creation failure falls back to splitting. The app caps these windows at four. Wield decides the layout. The flag is a proxy for automatic tiling, so a standalone window remains usable if Wield declines it. The minimum Mac window is 360 × 320 points.
 
@@ -61,4 +61,15 @@ Use release builds on each machine with the same display size, idle period and f
 
 ## Motion
 
-`src/desktop/floe-motion.js` and `motion.css` provide the shared spring tokens. `motion.js` owns entry effects and the floe / 流氷 wash. `screens.js` owns the setup beats, shared dropdown, Settings and Start. `layout.js` interpolates rail, pane and clipping geometry and handles direct manipulation. The reduced-motion path settles geometry immediately and keeps the Latin wordmark visible. Dividers accept keyboard changes as well as direct dragging.
+`src/desktop/floe-motion.js` and `motion.css` provide the shared spring tokens. Nothing plays a recorded animation: a few springs hold the state (`drawer`, `room`, `tabsUp`, `present`, `away`, the dividers, four edges per pane, and position, width and opacity per tab) and each frame is computed from their current values. A change of mind therefore continues from the current place and speed.
+
+- `motion.js` owns the frame batching, style cache, entry and exit fades and the floe / 流氷 wash.
+- `screens.js` owns the setup journey, shared dropdown, Settings and Start.
+- `tabs.js` keeps one element per tab and glides it between rail, list, pinned grid and top bar.
+- `layout.js` turns the springs into geometry, clips the pages and handles dragging.
+
+A page keeps the larger of its old and new sizes while anything moves and is resized once, at rest. After a slow frame the springs carry on from where they were instead of jumping ahead.
+
+Reduced motion settles geometry immediately, replaces movement with a 160 ms fade, stops the loops and keeps the Latin wordmark visible. Dividers accept keyboard changes as well as direct dragging.
+
+On Windows the shared WebView2 environment turns off the SkiaGraphite renderer. It compiles GPU programs the first time each is drawn, which froze first-run motion for 150 to 1300 ms on the test PC. The renderer it replaces rarely passes 100 ms, and both hold every frame once warm. WebView2 requires the same browser arguments from every process that shares a profile, so quit an older floe before starting a build with different ones.

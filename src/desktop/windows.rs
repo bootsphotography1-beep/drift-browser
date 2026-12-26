@@ -11,6 +11,28 @@ use windows::{
 };
 use wry::{WebView, WebViewExtWindows};
 
+/// Put a view above its siblings.
+pub fn raise(view: &WebView) -> Result<()> {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE},
+    };
+    unsafe {
+        let mut hwnd = HWND::default();
+        view.controller().ParentWindow(&mut hwnd)?;
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )?;
+    }
+    Ok(())
+}
+
 pub fn appearance(window: &tao::window::Window, dark: bool) {
     use tao::{
         dpi::PhysicalSize,
