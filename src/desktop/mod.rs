@@ -9,13 +9,14 @@ mod windows;
 #[cfg(windows)]
 use windows as platform;
 
+mod session;
 use floe::{
     address,
     filter::Filter,
     idle::Idle,
     layout,
     model::{Browser, TabId, MAX_PANES},
-    preferences::{self, SidebarMode},
+    preferences::{self, Preferences},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -58,6 +59,7 @@ impl Proxy {
             .map_err(|_| ())
     }
 }
+const SETTINGS: &str = "floe:settings";
 const BLANK: &str = "about:blank";
 const TICK: Duration = Duration::from_secs(5);
 
@@ -101,9 +103,16 @@ enum Command {
     Sidebar,
     Layout([Bounds; MAX_PANES]),
     DropTab(TabId),
+    DragStart,
     Settings,
-    SaveMode(SidebarMode),
-    CancelSettings,
+    Preferences(Preferences),
+    Replay,
+    Glass(bool),
+    ContainerMenu(i32),
+    CreateContainer,
+    MoveTab(TabId, u64),
+    EditContainer(u64, String, String),
+    DeleteContainer(u64),
     Move,
     Resize(String),
     Minimize,
@@ -113,6 +122,7 @@ enum Command {
 
 fn shortcut(c: char) -> Option<Command> {
     Some(match c.to_ascii_uppercase() {
+        ',' => Command::Settings,
         'K' => Command::Palette,
         'L' => Command::Address,
         'T' => Command::New,
@@ -140,6 +150,8 @@ enum Event {
     Page(TabId, Observation),
     Title(TabId, String),
     Loaded(TabId, bool),
+    #[cfg(target_os = "macos")]
+    DeleteFailed,
 }
 
 #[derive(Debug, Default, Copy, Clone, Deserialize)]
@@ -149,7 +161,7 @@ struct Bounds {
     width: u32,
     height: u32,
     #[serde(default)]
-    clip: u32,
+    clip: [u32; 4],
 }
 impl Bounds {
     fn rect(self) -> Rect {
@@ -199,8 +211,11 @@ struct Shell {
     idle: Idle,
     filter: Rc<Filter>,
     bounds: [Bounds; MAX_PANES],
-    settings: bool,
-    mode: Option<SidebarMode>,
+    setup: bool,
+    prefs: Preferences,
+    menu_x: Option<i32>,
+    material: Option<platform::Material>,
+    detached: bool,
     startup_url: Option<String>,
 }
 
@@ -243,6 +258,23 @@ impl Shell {
         let builder = {
             use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
             builder.with_environment(self.chrome.environment())
+        };
+        let builder = if let Some(profile) = self.model.current().profile {
+            if !platform::containers(&self.chrome) {
+                return Err("Isolated profiles unavailable".into());
+            }
+            #[cfg(windows)]
+            {
+                use wry::WebViewBuilderExtWindows;
+                builder.with_profile_name(platform::profile_name(profile))
+            }
+            #[cfg(target_os = "macos")]
+            {
+                use wry::WebViewBuilderExtDarwin;
+                builder.with_data_store_identifier(profile)
+            }
+        } else {
+            builder
         };
         let view = builder.build_as_child(&self.window)?;
         platform::install(&view, self.filter.clone(), route.clone(), id)?;
@@ -296,22 +328,39 @@ impl Shell {
         !stale.is_empty()
     }
 
+    fn persist(&self) -> Result<()> {
+        if !self.detached {
+            if let Err(err) = session::save(&self.model) {
+                eprintln!("floe: session save failed: {err}");
+                self.chrome
+                    .evaluate_script("window.notice('Session changes could not be saved.')")?;
+            }
+        }
+        Ok(())
+    }
+
     fn sync(&mut self) -> Result<()> {
+        self.persist()?;
         self.pages.retain(|id, _| self.model.tab(*id).is_some());
         self.snapshots.retain(|id, _| self.model.tab(*id).is_some());
         let visible = self.visible().to_vec();
         for (id, page) in &self.pages {
             page.frame.show(
                 &page.view,
-                page.revealed && !self.settings && visible.contains(id),
+                page.revealed && !self.setup && visible.contains(id),
             )?;
         }
         self.sleep_hidden();
         for (pane, id) in visible.into_iter().enumerate() {
-            if self.settings {
+            if self.setup {
                 break;
             }
-            if !self.pages.contains_key(&id) && self.model.tab(id).is_some_and(|t| t.url != BLANK) {
+            if !self.pages.contains_key(&id)
+                && self
+                    .model
+                    .tab(id)
+                    .is_some_and(|t| t.url != BLANK && t.url != SETTINGS)
+            {
                 let page = self.create(id, self.bounds[pane])?;
                 self.pages.insert(id, page);
                 self.snapshots.remove(&id);
@@ -323,16 +372,19 @@ impl Shell {
 
     fn state(&self) -> serde_json::Value {
         let ws = self.model.current();
+        let supported = platform::containers(&self.chrome);
         json!({
             "current": ws.id, "active": ws.active, "panes": self.visible(),
             "slots": layout::slots(self.visible().len()),
-            "settings": self.settings, "mode": self.mode,
+            "setup": self.setup, "prefs":self.prefs,
+            "material":self.material.is_some(),"containers":supported && !self.detached,
+            "detached":self.detached, "menu":self.menu_x.is_some(),
             "mac": cfg!(target_os="macos"),
             "maximized": self.window.is_maximized(),
-            "spaces": self.model.workspaces.iter().map(|s| json!([s.id, s.name])).collect::<Vec<_>>(),
+            "spaces": self.model.workspaces.iter().filter(|s|supported || s.profile.is_none()).map(|s| json!([s.id, s.name, s.color])).collect::<Vec<_>>(),
             "tabs": ws.tabs.iter().map(|t| json!({
                 "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned,
-                "asleep": self.snapshots.contains_key(&t.id)
+                "asleep": !self.pages.contains_key(&t.id) && t.url!=BLANK && t.url!=SETTINGS
             })).collect::<Vec<_>>(),
         })
     }
@@ -349,11 +401,21 @@ impl Shell {
             .window
             .inner_size()
             .to_logical::<i32>(self.window.scale_factor());
+        if let Some(x) = self.menu_x {
+            return Bounds {
+                x: x.clamp(0, (size.width - 264).max(0)),
+                y: 44,
+                width: 264,
+                height: (size.height - 48).clamp(1, 436) as u32,
+                ..Default::default()
+            }
+            .rect();
+        }
         Bounds {
             x: (size.width - 520).max(0) / 2,
             y: (size.height - 292) / 2,
             width: size.width.clamp(1, 520) as u32,
-            clip: 0,
+            clip: [0; 4],
             height: 292,
         }
         .rect()
@@ -380,15 +442,15 @@ impl Shell {
     }
 
     fn command(&mut self, command: Command) -> Result<()> {
-        if self.settings
+        if self.setup
             && !matches!(
                 command,
                 Command::Layout(_)
                     | Command::Init
                     | Command::DarkMode(_)
                     | Command::Go(_)
-                    | Command::SaveMode(_)
-                    | Command::CancelSettings
+                    | Command::Preferences(_)
+                    | Command::Glass(_)
                     | Command::Move
                     | Command::Resize(_)
                     | Command::Minimize
@@ -401,49 +463,129 @@ impl Shell {
         let active = self.model.current().active;
         if !matches!(
             command,
-            Command::Layout(_) | Command::ShowPalette | Command::Palette | Command::DarkMode(_)
+            Command::Layout(_)
+                | Command::ShowPalette
+                | Command::Palette
+                | Command::DarkMode(_)
+                | Command::Glass(_)
         ) {
             self.palette.take();
+            self.menu_x = None;
         }
         match command {
             Command::Layout(rects) => {
                 self.bounds = rects;
+                let result = self.layout();
+                self.chrome.evaluate_script("window.placed()")?;
                 if let Some(view) = &self.palette {
                     view.set_bounds(self.palette_bounds())?;
                 }
-                return self.layout();
+                return result;
             }
             Command::DarkMode(dark) => {
                 platform::appearance(&self.window, dark);
+                if let Some(material) = &self.material {
+                    material.dark(dark);
+                }
             }
             Command::Init => {
                 trace("chrome ready");
                 self.sync()?;
                 if let Some(url) = self.startup_url.take() {
+                    if self.model.tab(active).is_some_and(|tab| tab.url != BLANK) {
+                        self.model.new_tab(BLANK.into());
+                    }
                     self.command(Command::Go(url))?;
                 }
             }
+            Command::Glass(enabled) => {
+                if let Some(material) = &self.material {
+                    material.set(enabled);
+                }
+            }
             Command::Settings => {
-                self.settings = true;
+                let existing = self
+                    .model
+                    .current()
+                    .tabs
+                    .iter()
+                    .find(|t| t.url == SETTINGS)
+                    .map(|t| t.id);
+                if let Some(id) = existing {
+                    self.model.select(id);
+                } else {
+                    let id = self.model.new_tab(SETTINGS.into());
+                    self.model.tab_mut(id).unwrap().title = "Settings".into();
+                }
                 self.chrome.focus()?;
                 self.sync()?;
             }
-            Command::CancelSettings if self.mode.is_some() => {
-                self.settings = false;
+            Command::Replay => {
+                self.setup = true;
                 self.sync()?;
             }
-            Command::SaveMode(mode) => {
-                let saved =
-                    preferences::path().is_some_and(|path| preferences::save(&path, mode).is_ok());
-                if !saved {
-                    self.chrome.evaluate_script(
-                        "window.notice('Could not save the sidebar preference.')",
-                    )?;
-                    return Ok(());
+            Command::Preferences(prefs) => {
+                let path = preferences::path().ok_or("No preferences directory")?;
+                preferences::save(&path, prefs)?;
+                self.prefs = prefs;
+                if self.setup && prefs.onboarded {
+                    self.setup = false;
+                    if self.model.tab(active).is_some_and(|t| t.url == SETTINGS) {
+                        self.model.new_tab(BLANK.into());
+                    }
+                    self.sync()?;
+                } else {
+                    self.render()?;
                 }
-                self.mode = Some(mode);
-                self.settings = false;
-                self.sync()?;
+            }
+            Command::CreateContainer => {
+                self.chrome.focus()?;
+                self.chrome.evaluate_script("window.editContainer()")?;
+            }
+            Command::ContainerMenu(x) => {
+                self.menu_x = Some(x);
+                self.open_palette()?;
+            }
+            Command::MoveTab(id, workspace) => {
+                if self.model.move_tab(id, workspace) {
+                    self.sync()?;
+                }
+            }
+            Command::EditContainer(id, name, color) => {
+                let name = name.trim();
+                if !self.detached
+                    && !name.is_empty()
+                    && floe::model::COLORS.contains(&color.as_str())
+                {
+                    if let Some(ws) = self.model.workspaces.iter_mut().find(|w| w.id == id) {
+                        ws.name = name.chars().take(40).collect();
+                        ws.color = color;
+                        self.sync()?;
+                    }
+                }
+            }
+            Command::DeleteContainer(id) => {
+                if !self.detached && platform::containers(&self.chrome) {
+                    if let Some(ws) = self
+                        .model
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == id && w.profile.is_some())
+                    {
+                        let profile = ws.profile.unwrap();
+                        for tab in &ws.tabs {
+                            self.pages.remove(&tab.id);
+                        }
+                        platform::delete_store(
+                            &self.window,
+                            &self.chrome,
+                            profile,
+                            self.proxy.clone(),
+                        )?;
+                        self.model.remove_workspace(id);
+                        self.sync()?;
+                    }
+                }
             }
             Command::Minimize => self.window.set_minimized(true),
             Command::Maximize => self.window.set_maximized(!self.window.is_maximized()),
@@ -465,13 +607,20 @@ impl Shell {
                 };
                 let _ = self.window.drag_resize_window(dir);
             }
-            Command::CancelSettings | Command::CloseWindow => {}
+            Command::CloseWindow => {}
+            Command::DragStart =>
+            {
+                #[cfg(target_os = "macos")]
+                if floe::wield::enabled() {
+                    self.chrome.evaluate_script("window.previewWindow()")?;
+                }
+            }
             Command::DropTab(id) => {
                 if self.model.split_tab(id) {
                     self.sync()?;
                 } else {
                     let notice = if self.visible().len() == MAX_PANES {
-                        "window.notice('Four panes are open. Close one to split again.')"
+                        "window.notice('Four panes is the limit. Close one to add another.')"
                     } else {
                         "window.notice('Open another tab to use Split View.')"
                     };
@@ -533,6 +682,7 @@ impl Shell {
             }
             Command::Pin(id) => {
                 self.model.toggle_pin(id);
+                self.persist()?;
                 self.render()?;
             }
             Command::Split => {
@@ -548,7 +698,7 @@ impl Shell {
             }
             Command::AddWorkspace(name) => {
                 let name = name.trim();
-                if !name.is_empty() {
+                if !self.detached && platform::containers(&self.chrome) && !name.is_empty() {
                     let id = self.model.add_workspace(name.chars().take(40).collect());
                     self.model.switch(id);
                     self.sync()?;
@@ -561,6 +711,12 @@ impl Shell {
     fn handle(&mut self, event: Event) -> Result<()> {
         let id = match event {
             Event::Command(action) => return self.command(action),
+            #[cfg(target_os = "macos")]
+            Event::DeleteFailed => {
+                return Ok(self
+                    .chrome
+                    .evaluate_script("window.notice('WebKit could not erase all site data.')")?)
+            }
             Event::Ready(id, _)
             | Event::Page(id, _)
             | Event::Title(id, _)
@@ -589,16 +745,18 @@ impl Shell {
             }
             Event::Page(_, Observation::Focus) if visible && !focused => {
                 self.model.select(id);
+                self.persist()?;
                 self.render()?;
             }
             Event::Page(_, Observation::Interactive) if page.ready => {
-                page.reveal(visible && !self.settings)?;
+                page.reveal(visible && !self.setup)?;
             }
             Event::Page(_, Observation::Dirty) => page.dirty = true,
             Event::Page(_, Observation::Playing(playing)) => page.playing = playing,
             Event::Page(_, Observation::Scroll(y)) => page.scroll = y,
             Event::Title(_, title) if page.ready && !title.is_empty() => {
                 tab.title = title;
+                self.persist()?;
                 if visible {
                     self.render()?;
                 }
@@ -611,7 +769,7 @@ impl Shell {
                 tab.url = url;
                 if finished {
                     trace("page load finished");
-                    page.reveal(visible && !self.settings)?;
+                    page.reveal(visible && !self.setup)?;
                     if let Some(snapshot) = page.restore.take() {
                         page.view
                             .evaluate_script(&format!("scrollTo(0,{})", snapshot.scroll))?;
@@ -620,6 +778,9 @@ impl Shell {
                     page.scroll = 0;
                     page.playing = false;
                     page.dirty = false;
+                }
+                if finished {
+                    self.persist()?;
                 }
                 if visible {
                     self.render()?;
@@ -645,8 +806,36 @@ fn chrome_builder(
                 "<body>"
             },
         )
-        .replace("/*STYLE*/", include_str!("chrome.css"))
-        .replace("/*SCRIPT*/", include_str!("chrome.js"));
+        .replace(
+            "/*STYLE*/",
+            concat!(
+                include_str!("tokens.css"),
+                include_str!("motion.css"),
+                include_str!("screens.css"),
+                include_str!("chrome.css")
+            ),
+        )
+        .replace(
+            "/*SCRIPT*/",
+            concat!(
+                "const THEMES=",
+                include_str!("tokens.json"),
+                ";const P=",
+                include_str!("../../assets/logo-paths.json"),
+                ";const COLORS=",
+                include_str!("containers.json"),
+                ";\n",
+                include_str!("floe-motion.js"),
+                "\n",
+                include_str!("motion.js"),
+                "\n",
+                include_str!("screens.js"),
+                "\n",
+                include_str!("chrome.js"),
+                "\n",
+                include_str!("layout.js")
+            ),
+        );
     // WebView2 reports NavigateToString as a data URL during startup.
     // Permit only the initial local document, then seal this command surface.
     let first_document = std::cell::Cell::new(true);
@@ -668,12 +857,13 @@ fn chrome_builder(
 fn new_shell(
     target: &EventLoopWindowTarget<Message>,
     sender: EventLoopProxy<Message>,
-    model: Browser,
+    mut model: Browser,
     startup_url: Option<String>,
 ) -> Result<Shell> {
     let builder = WindowBuilder::new()
         .with_visible(false)
         .with_title("floe")
+        .with_transparent(true)
         .with_inner_size(tao::dpi::LogicalSize::new(1220, 800))
         .with_min_inner_size(tao::dpi::LogicalSize::new(420, 320));
     #[cfg(windows)]
@@ -701,11 +891,22 @@ fn new_shell(
     #[cfg(target_os = "macos")]
     let builder = WebViewBuilder::new();
     let chrome = chrome_builder(builder, proxy.clone(), false)
+        .with_transparent(true)
         .with_bounds(window_bounds(&window))
         .build_as_child(&window)?;
     #[cfg(windows)]
     platform::shortcuts(&chrome, proxy.clone())?;
-    let mode = preferences::path().and_then(|path| preferences::load_current(&path));
+    let prefs = preferences::path()
+        .map(|path| preferences::load_current(&path))
+        .unwrap_or_default();
+    // Keep any stores from a newer OS intact, but never open their tabs
+    // against the default profile on a host that cannot isolate them.
+    if !platform::containers(&chrome) {
+        if let Some(personal) = model.workspaces.iter().find(|w| w.profile.is_none()) {
+            model.switch(personal.id);
+        }
+    }
+    let material = platform::Material::new(&window, &chrome);
     Ok(Shell {
         palette: None,
         pages: HashMap::new(),
@@ -717,8 +918,11 @@ fn new_shell(
         filter: Rc::new(Filter::default()),
         idle: Idle::new(Duration::from_secs(120), 2),
         bounds: [Bounds::default(); MAX_PANES],
-        mode,
-        settings: mode.is_none(),
+        prefs,
+        material,
+        detached: false,
+        menu_x: None,
+        setup: !prefs.onboarded,
         startup_url,
     })
 }
@@ -739,6 +943,12 @@ fn detach(source: &mut Shell, id: TabId, target: &EventLoopWindowTarget<Message>
         Browser::from_tab(tab),
         None,
     )?;
+    child.detached = true;
+    child.setup = false;
+    let ws = &mut child.model.workspaces[0];
+    ws.profile = source.model.current().profile;
+    ws.name = source.model.current().name.clone();
+    ws.color = source.model.current().color.clone();
     // Move the live WKWebView itself, including unsaved form state and history.
     if let Some(page) = source.pages.get(&id) {
         page.frame.transfer(&child.chrome)?;
@@ -750,7 +960,11 @@ fn detach(source: &mut Shell, id: TabId, target: &EventLoopWindowTarget<Message>
     if let Some(snapshot) = source.snapshots.remove(&id) {
         child.snapshots.insert(id, snapshot);
     }
-    source.model.close(id);
+    if !source.model.tab(id).is_some_and(|t| t.pinned) {
+        source.model.close(id);
+    } else if source.model.panes().contains(&id) {
+        source.model.new_tab(BLANK.into());
+    }
     if let Err(e) = source.sync() {
         eprintln!("Could not refresh source window: {e}");
     }
@@ -767,7 +981,7 @@ pub fn run() -> Result<()> {
         .and_then(|s| Url::parse(&s).ok())
         .filter(address::permitted)
         .map(String::from);
-    let first = new_shell(&events, events.create_proxy(), Browser::default(), startup)?;
+    let first = new_shell(&events, events.create_proxy(), session::load()?, startup)?;
     #[cfg(target_os = "macos")]
     let shortcuts = first.proxy.for_window(first.window.id());
     #[cfg(target_os = "macos")]
@@ -782,7 +996,7 @@ pub fn run() -> Result<()> {
             for shell in shells.values_mut() {
                 // A long-running document or failed navigation may never signal
                 // DOMContentLoaded. Show the runtime's surface on the next tick.
-                if !shell.settings {
+                if !shell.setup {
                     for id in shell.model.panes() {
                         if let Some(page) = shell.pages.get_mut(id) {
                             let _ = page.reveal(true);
@@ -827,12 +1041,31 @@ pub fn run() -> Result<()> {
             TaoEvent::UserEvent((window_id, event)) => {
                 #[cfg(target_os = "macos")]
                 let at_cap = shells.len() >= MAX_PANES;
+                if let Event::Command(Command::DeleteContainer(id)) = event {
+                    if let Some(owner) = shells.get(&window_id) {
+                        let profile = owner
+                            .model
+                            .workspaces
+                            .iter()
+                            .find(|w| w.id == id)
+                            .and_then(|w| w.profile);
+                        if shells
+                            .values()
+                            .any(|s| s.detached && s.model.current().profile == profile)
+                        {
+                            let _ = owner.chrome.evaluate_script(
+                                "window.notice('Close this container’s other windows first.')",
+                            );
+                            return;
+                        }
+                    }
+                }
                 let Some(shell) = shells.get_mut(&window_id) else {
                     return;
                 };
                 #[cfg(target_os = "macos")]
                 if let Event::Command(Command::DropTab(id)) = event {
-                    if !shell.settings && floe::wield::enabled() {
+                    if !shell.setup && floe::wield::enabled() {
                         if at_cap {
                             let _ = shell.chrome.evaluate_script(
                                 "window.notice('Four windows are open. Close one to split again.')",
@@ -850,17 +1083,17 @@ pub fn run() -> Result<()> {
                         }
                     }
                 }
-                let saved = matches!(event, Event::Command(Command::SaveMode(_)));
+                let saved = matches!(event, Event::Command(Command::Preferences(_)));
                 if let Err(error) = shell.handle(event) {
                     eprintln!("floe: {error}");
                     let _ = shell
                         .chrome
                         .evaluate_script("window.notice('This action could not be completed.')");
-                } else if saved && !shell.settings {
-                    let mode = shell.mode;
+                } else if saved {
+                    let prefs = shell.prefs;
                     for (id, other) in shells.iter_mut() {
                         if *id != window_id {
-                            other.mode = mode;
+                            other.prefs = prefs;
                             let _ = other.render();
                         }
                     }

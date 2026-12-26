@@ -1,96 +1,55 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="gunjo">
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="color-scheme" content="light dark">
 <title>floe</title>
-<style>/*STYLE*/</style>
+<style>@font-face{font-family:"Work Sans";font-weight:500;src:url("assets/fonts/work-sans-medium.woff2") format("woff2")}
+@font-face{font-family:"Work Sans";font-weight:600;src:url("assets/fonts/work-sans-semibold.woff2") format("woff2")}
+@font-face{font-family:"Work Sans";font-weight:700;src:url("assets/fonts/work-sans-bold.woff2") format("woff2")}
+@font-face{font-family:"Young Serif";font-weight:400;src:url("assets/fonts/young-serif-regular.woff2") format("woff2")}
+@font-face{font-family:"Zen Antique";font-weight:400;src:url("assets/fonts/floe-kanji.woff2") format("woff2")}
+/*STYLE*/</style>
 <body>
-<aside aria-label="Sidebar">
-  <header>
-    <button data-icon="sidebar" id="sidebar" aria-label="Change sidebar mode"></button>
-    <button data-icon="search" id="commands" aria-label="Commands"></button>
-  </header>
-  <button id="space" aria-expanded="false" data-icon="layers"><span></span></button>
-  <div id="choices" inert><div><div id="spaces"></div>
-    <form id="create"><input maxlength="40" aria-label="New workspace name" placeholder="New workspace" required><button data-icon="plus" aria-label="Create workspace"></button></form>
-  </div></div>
-  <div id="scroll"><div id="tabs"></div></div>
-  <button data-icon="plus" id="new"><span>New tab</span><kbd></kbd></button>
-  <button id="settings" data-icon="settings" aria-label="Sidebar settings"><span>Sidebar settings</span></button>
-</aside>
-<main>
-  <header>
-    <picture id="logo-slot">
-      <source media="(prefers-color-scheme: dark)" srcset="assets/floe-mark-dark-ui.png">
-      <img alt="floe" src="assets/floe-mark-ui.png" draggable="false">
-    </picture>
+<div id="surface"></div>
+<div id="logo-slot" aria-hidden="true"><svg id="vec" viewBox="0 0 536 160"></svg></div>
+<header id="bar">
     <button data-icon="back" id="back" aria-label="Back"></button>
     <button data-icon="forward" id="forward" aria-label="Forward"></button>
     <button data-icon="reload" id="reload" aria-label="Reload"></button>
     <div id="field">
+      <button id="identity" aria-label="Switch container" hidden></button>
       <input id="address" aria-label="Address or search" autocomplete="off" spellcheck="false" placeholder="Search or enter address" aria-controls="results" role="combobox" aria-expanded="false">
       <button data-icon="search" id="find" aria-label="Search commands and tabs"></button>
     </div>
-    <button data-icon="pin" id="pin" aria-label="Pin tab"></button>
+    <button id="split" data-icon="split" aria-label="Split View"></button>
+    <button id="settings" data-icon="settings" aria-label="Settings"></button>
     <div id="drag-area"></div>
+</header>
     <div id="controls">
       <button id="minimize" data-icon="minimize" aria-label="Minimize"></button>
       <button id="maximize" data-icon="maximize" aria-label="Maximize"></button>
       <button id="closeWindow" data-icon="close" aria-label="Close window"></button>
     </div>
-  </header>
-  <div id="menu" inert><div><div id="results" role="listbox" aria-label="Commands and tabs"></div></div></div>
-  <div role="status" id="message"></div>
-  <div id="panes">
+
+<aside aria-label="Tabs">
+  <button id="space" role="combobox" aria-haspopup="listbox" aria-expanded="false"></button>
+  <div id="scroll"><div id="tabs"></div></div>
+  <button data-icon="plus" id="new" aria-label="New tab"><span>New tab</span><kbd></kbd></button>
+  <div id="top-drag"></div>
+</aside>
+<div id="panes">
     <div class="divider" id="vertical" role="separator" aria-label="Resize columns" aria-orientation="vertical" tabindex="0" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50" hidden></div>
     <div class="divider" id="horizontal" role="separator" aria-label="Resize rows" aria-orientation="horizontal" tabindex="0" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50" hidden></div>
-  </div>
-</main>
-<div id="setup" role="dialog" aria-modal="true" aria-labelledby="setup-title" inert>
-  <div id="stage">
-    <div id="intro">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/floe-logo-dark-ui.png">
-        <img alt="floe" src="assets/floe-logo-ui.png" draggable="false">
-      </picture>
-      <h1 id="setup-title">How should the sidebar open?</h1>
-    </div>
-    <p>Choose a layout, then click the preview to try it.</p>
-    <button id="preview" aria-label="Toggle the preview sidebar" aria-expanded="true">
-      <span class="demo-page" aria-hidden="true">
-        <span class="demo-heading">Coastlines</span>
-        <svg class="scene" viewBox="0 0 480 142" preserveAspectRatio="xMidYMid slice">
-          <rect width="480" height="142" fill="#bdd6db"/>
-          <circle cx="307" cy="53" r="27" fill="#ffedc6"/>
-          <path fill="#88a7a8" d="M0 49L84 43 134 52 155 51 186 62 212 65 237 76 254 80 315 90H0Z"/>
-          <path fill="#658e93" d="M480 36L440 43 414 56 395 57 366 70 343 74 318 86 284 91H480Z"/>
-          <path fill="#7eacb6" d="M0 86H480V142H0Z"/>
-          <path fill="#476d71" d="M0 31L52 41 106 64 143 68 160 76 178 76 192 89 230 103 187 109 0 106Z"/>
-          <path fill="#335158" d="M480 51L428 63 401 83 374 90 357 102 332 108 329 116 480 130Z"/>
-          <path fill="#203f43" d="M0 74L94 84 118 103 164 109 195 123 241 134 259 142H0Z"/>
-          <path stroke="#fff1cd" opacity=".85" d="M289 90h38m-45 5h29m-9 5h25m-52 7h38m-9 6h11m-30 5h11m-19 6h28"/>
-        </svg>
-        <span class="demo-lines"></span>
-      </span>
-      <span class="demo-rail" aria-hidden="true">
-        <span data-icon="sidebar"></span>
-        <span data-icon="layers">Personal</span>
-        <span data-icon="bookmark">Coastlines</span>
-        <span data-icon="map">Trail map</span>
-        <span data-icon="plus">New tab</span>
-      </span>
-    </button>
-    <div id="modes" role="group" aria-label="Sidebar behavior">
-      <button id="overlay" data-icon="overlay">Overlay</button>
-      <button id="push" data-icon="push">Push</button>
-    </div>
-    <p id="explain" aria-live="polite"></p>
-    <div id="confirm">
-      <button id="cancel">Cancel</button>
-      <button id="save">Continue</button>
-    </div>
-  </div>
+
+  <div id="zone" aria-hidden="true"></div>
 </div>
-<script>/*SCRIPT*/</script>
+<div id="menu" inert><div id="results" role="listbox" aria-label="Commands and tabs"></div></div>
+<div role="status" id="message"></div>
+<div id="welcome-art" aria-hidden="true"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/floe-mark-textured-dark.png">
+    <img draggable="false" alt="" src="assets/floe-mark-textured-light.png">
+</picture></div>
+<script>"use strict";
+/*SCRIPT*/</script>
 </body></html>

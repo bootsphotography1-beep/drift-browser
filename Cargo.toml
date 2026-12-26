@@ -15,6 +15,7 @@ embed-resource = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 tao = "0.38"
@@ -22,12 +23,12 @@ wry = { version = "0.58", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi"] }
+windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "NSView", "NSWindow", "NSApplication", "NSImage", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "NSView", "NSWindow", "NSApplication", "NSImage", "NSVisualEffectView", "NSWorkspace", "block2"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSError", "NSData", "NSBundle", "NSGeometry", "NSString", "NSURLRequest", "NSURL"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKContentRuleList", "WKContentRuleListStore", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "block2"] }
 

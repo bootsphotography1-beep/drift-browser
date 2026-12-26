@@ -54,7 +54,9 @@ pub fn shortcuts(view: &WebView, proxy: Proxy) -> Result<()> {
                 {
                     let mut code = 0;
                     args.VirtualKey(&mut code)?;
-                    if let Some(key) = char::from_u32(code).and_then(super::shortcut) {
+                    if let Some(key) = char::from_u32(if code == 0xbc { 44 } else { code })
+                        .and_then(super::shortcut)
+                    {
                         args.SetHandled(true)?;
                         let _ = proxy.send_event(Event::Command(key));
                     }
@@ -108,11 +110,11 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
 
 /// Expose the rail below the webview's HWND without changing the page's
 /// viewport size. Windows owns the region after SetWindowRgn succeeds.
-pub struct Frame(std::cell::Cell<i32>);
+pub struct Frame(std::cell::Cell<[i32; 4]>);
 
 impl Frame {
     pub fn new(_: &WebView) -> Result<Self> {
-        Ok(Self(std::cell::Cell::new(0)))
+        Ok(Self(std::cell::Cell::new([0; 4])))
     }
 
     pub fn show(&self, view: &WebView, visible: bool) -> Result<()> {
@@ -126,14 +128,25 @@ impl Frame {
             Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
         };
         view.set_bounds(rect.rect())?;
-        let cut = (f64::from(rect.clip) * scale).round() as i32;
+        let px = |x| (f64::from(x) * scale).round() as i32;
+        let [left, top, right, bottom] = rect.clip;
+        let cut = if rect.clip == [0; 4] {
+            [0; 4]
+        } else {
+            [
+                px(left),
+                px(top),
+                px(rect.width.saturating_sub(right)),
+                px(rect.height.saturating_sub(bottom)),
+            ]
+        };
         if self.0.get() == cut {
             return Ok(());
         }
         unsafe {
             let mut hwnd = HWND::default();
             view.controller().ParentWindow(&mut hwnd)?;
-            let region = (cut > 0).then(|| CreateRectRgn(cut, 0, 1 << 20, 1 << 20));
+            let region = (cut != [0; 4]).then(|| CreateRectRgn(cut[0], cut[1], cut[2], cut[3]));
             if SetWindowRgn(hwnd, region, true) == 0 {
                 if let Some(owned) = region {
                     let _ = DeleteObject(owned.into());
@@ -143,5 +156,75 @@ impl Frame {
         }
         self.0.set(cut);
         Ok(())
+    }
+}
+
+pub fn containers(chrome: &WebView) -> bool {
+    chrome
+        .environment()
+        .cast::<ICoreWebView2Environment10>()
+        .is_ok()
+}
+
+pub fn profile_name(id: [u8; 16]) -> String {
+    format!("floe-{}", uuid::Uuid::from_bytes(id).simple())
+}
+
+pub fn delete_store(
+    window: &tao::window::Window,
+    chrome: &WebView,
+    id: [u8; 16],
+    _: Proxy,
+) -> Result<()> {
+    use wry::{WebViewBuilder, WebViewBuilderExtWindows};
+    if !containers(chrome) {
+        return Err("Profiles unavailable".into());
+    }
+    // A sleeping container may have no controller. Open its named profile
+    // without navigating and verify the name before requesting deletion.
+    let name = profile_name(id);
+    let view = WebViewBuilder::new()
+        .with_environment(chrome.environment())
+        .with_visible(false)
+        .with_focused(false)
+        .with_profile_name(&name)
+        .build_as_child(window)?;
+    unsafe {
+        let profile = view.webview().cast::<ICoreWebView2_13>()?.Profile()?;
+        let mut actual = PWSTR::null();
+        profile.ProfileName(&mut actual)?;
+        if !take_pwstr(actual).eq_ignore_ascii_case(&name) {
+            return Err("Unexpected profile".into());
+        }
+        profile.cast::<ICoreWebView2Profile8>()?.Delete()?;
+    }
+    Ok(())
+}
+
+pub struct Material(windows::Win32::Foundation::HWND);
+impl Material {
+    pub fn new(window: &tao::window::Window, _: &WebView) -> Option<Self> {
+        use tao::platform::windows::WindowExtWindows;
+        let value = Self(windows::Win32::Foundation::HWND(window.hwnd() as _));
+        value.set(true).then_some(value)
+    }
+    fn attribute(&self, key: i32, value: i32) -> bool {
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+        // The Tao window owns the HWND for the lifetime of this material.
+        unsafe {
+            DwmSetWindowAttribute(
+                self.0,
+                DWMWINDOWATTRIBUTE(key),
+                std::ptr::from_ref(&value).cast(),
+                4,
+            )
+            .is_ok()
+        }
+    }
+    pub fn set(&self, on: bool) -> bool {
+        self.attribute(38, if on { 3 } else { 1 })
+    }
+    pub fn dark(&self, on: bool) {
+        self.attribute(20, i32::from(on));
     }
 }

@@ -211,18 +211,21 @@ impl Frame {
 
     pub fn place(&self, view: &WebView, b: super::Bounds, _: f64) -> Result<()> {
         let parent = unsafe { self.0.superview() }.ok_or("Missing page container")?;
+        let [left, top, right, bottom] = b.clip;
+        let width = b.width.saturating_sub(left + right);
+        let height = b.height.saturating_sub(top + bottom);
         let y = if parent.isFlipped() {
-            f64::from(b.y)
+            f64::from(b.y) + f64::from(top)
         } else {
-            parent.bounds().size.height - f64::from(b.y) - f64::from(b.height)
+            parent.bounds().size.height - f64::from(b.y) - f64::from(b.height) + f64::from(bottom)
         };
-        let clip = b.clip.min(b.width);
+
         self.0.setFrame(NSRect::new(
-            NSPoint::new(f64::from(b.x) + f64::from(clip), y),
-            NSSize::new(f64::from(b.width - clip), f64::from(b.height)),
+            NSPoint::new(f64::from(b.x) + f64::from(left), y),
+            NSSize::new(f64::from(width), f64::from(height)),
         ));
         view.webview().setFrame(NSRect::new(
-            NSPoint::new(-f64::from(clip), 0.),
+            NSPoint::new(-f64::from(left), -f64::from(bottom)),
             NSSize::new(f64::from(b.width), f64::from(b.height)),
         ));
         Ok(())
@@ -233,4 +236,58 @@ impl Drop for Frame {
     fn drop(&mut self) {
         self.0.removeFromSuperview();
     }
+}
+
+pub fn containers(_: &WebView) -> bool {
+    objc2::available!(macos = 14.0)
+}
+
+pub fn delete_store(
+    _: &tao::window::Window,
+    _: &WebView,
+    id: [u8; 16],
+    proxy: Proxy,
+) -> Result<()> {
+    use wry::WebViewExtDarwin;
+    let sender = proxy.sender.clone();
+    let target = proxy.target.get();
+    WebView::remove_data_store(&id, move |result| {
+        if result.is_err() {
+            let _ = sender.send_event((target, Event::DeleteFailed));
+        }
+    });
+    Ok(())
+}
+
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView,
+};
+pub struct Material(Retained<NSVisualEffectView>);
+impl Material {
+    pub fn new(_: &tao::window::Window, chrome: &WebView) -> Option<Self> {
+        let main = MainThreadMarker::new()?;
+        let web = chrome.webview();
+        let parent = unsafe { web.superview() }?;
+        let layer =
+            NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(main), parent.bounds());
+        layer.setMaterial(NSVisualEffectMaterial::Sidebar);
+        layer.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        layer.setState(NSVisualEffectState::FollowsWindowActiveState);
+        layer.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        parent.addSubview_positioned_relativeTo(
+            &layer,
+            objc2_app_kit::NSWindowOrderingMode::Below,
+            Some(&web),
+        );
+        Some(Self(layer))
+    }
+    pub fn set(&self, on: bool) -> bool {
+        self.0.setHidden(!on);
+        true
+    }
+    pub fn dark(&self, _: bool) {}
 }

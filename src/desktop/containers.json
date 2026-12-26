@@ -1,0 +1,34 @@
+{
+ "indigo": {
+  "light": "#2B4EA7",
+  "dark": "#B2CAFF"
+ },
+ "sky": {
+  "light": "#005D7F",
+  "dark": "#93D5F7"
+ },
+ "teal": {
+  "light": "#03635F",
+  "dark": "#9AD8D4"
+ },
+ "moss": {
+  "light": "#2C6427",
+  "dark": "#ACD9A7"
+ },
+ "amber": {
+  "light": "#764B00",
+  "dark": "#EBC392"
+ },
+ "rust": {
+  "light": "#922F0A",
+  "dark": "#FEB7A1"
+ },
+ "rose": {
+  "light": "#952345",
+  "dark": "#FFB2BF"
+ },
+ "plum": {
+  "light": "#723983",
+  "dark": "#E5B7F4"
+ }
+}

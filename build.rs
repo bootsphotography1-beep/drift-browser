@@ -2,15 +2,29 @@ use base64::prelude::*;
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    // The trusted chrome is an in-memory document. Embed the four small
-    // derivatives at build time so it never needs network or file access.
+    // Compile a single offline chrome document. No file:// access or
+    // runtime font service is needed by the trusted command surface.
     let mut html = include_str!("src/desktop/chrome.html").to_owned();
     println!("cargo:rerun-if-changed=src/desktop/chrome.html");
-    for name in ["mark", "mark-dark", "logo", "logo-dark"] {
-        let file = format!("assets/floe-{name}-ui.png");
+    let mut embed = |file: &str, mime: &str| {
         println!("cargo:rerun-if-changed={file}");
-        let data = BASE64_STANDARD.encode(fs::read(&file).expect("missing floe artwork"));
-        html = html.replace(&file, &format!("data:image/png;base64,{data}"));
+        let data = BASE64_STANDARD.encode(fs::read(file).expect("missing chrome asset"));
+        html = html.replace(file, &format!("data:{mime};base64,{data}"));
+    };
+    for face in [
+        "work-sans-medium",
+        "work-sans-semibold",
+        "work-sans-bold",
+        "young-serif-regular",
+        "floe-kanji",
+    ] {
+        embed(&format!("assets/fonts/{face}.woff2"), "font/woff2");
+    }
+    for mode in ["light", "dark"] {
+        embed(
+            &format!("assets/floe-mark-textured-{mode}.png"),
+            "image/png",
+        );
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("chrome.html"), html).unwrap();

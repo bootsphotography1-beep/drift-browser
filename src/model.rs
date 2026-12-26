@@ -1,7 +1,9 @@
-//! Deterministic tab/workspace model for floe v0.
+//! Tab/workspace model for floe v0.
 //!
-//! Pure data and logic: `std` only, no I/O, no `unsafe`, no randomness or
-//! clocks, so the same call sequence always yields the same state. The
+//! Pure data and logic: `std` plus `serde` (persistence) and `uuid` (one
+//! random profile id per added workspace), no I/O, no `unsafe`, no clocks.
+//! Tab and workspace ids stay deterministic — the same call sequence always
+//! yields the same ids; only a new workspace's profile id is random. The
 //! desktop host owns rendering and webview lifecycle; this module owns
 //! identity, focus and pane geometry.
 //!
@@ -13,8 +15,33 @@
 //! - `Workspace.active` always names a tab in the same workspace.
 //! - Every workspace has 1–4 distinct visible panes including its active tab.
 //! - Moving focus among visible panes leaves their positions unchanged.
+//! - Tab ids are unique across all workspaces and never reused; the
+//!   `next_*_id` counters always exceed every live id.
+//! - Every workspace color is one of [`COLORS`]; profile ids are unique and
+//!   exactly one workspace — Personal — has `profile: None`.
+//! - [`Browser::remove_workspace`] never removes Personal or the last
+//!   remaining workspace.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 pub const MAX_PANES: usize = 4;
+
+/// Container colors, in the order a new container takes them (spec §6:
+/// "A new container takes the first unused one"). Personal uses the
+/// first, indigo. The host maps each name to its `--box-*` token, which
+/// follows the active theme; the name itself never changes.
+pub const COLORS: [&str; 8] = [
+    "indigo", "sky", "teal", "moss", "amber", "rust", "rose", "plum",
+];
+
+/// The three starter tabs of [`Browser::first_run`], as `(title, url)`
+/// (spec §8). The same three appear as tiles on the start page.
+pub const STARTER_TABS: [(&str, &str); 3] = [
+    ("Google", "https://www.google.com/"),
+    ("Wikipedia", "https://www.wikipedia.org/"),
+    ("YouTube", "https://www.youtube.com/"),
+];
 
 /// Identifier of a tab, unique across all workspaces.
 pub type TabId = u64;
@@ -26,7 +53,7 @@ pub type WorkspaceId = u64;
 /// `title` is a placeholder derived from the URL at creation time (see
 /// [`Browser::new_tab`]); the host overwrites it with the real page title
 /// through [`Browser::tab_mut`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tab {
     pub id: TabId,
     pub title: String,
@@ -35,10 +62,21 @@ pub struct Tab {
 }
 
 /// A named group of tabs with one to four panes and a focused tab.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// In the interface this is a *container* (spec §6): a named, colored set
+/// of tabs with its own sign-ins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: WorkspaceId,
     pub name: String,
+    /// Container color, one of [`COLORS`]. Never the only cue: the name is
+    /// always shown alongside it.
+    pub color: String,
+    /// Web profile isolation. `None` for Personal — the default profile, so
+    /// existing sign-ins survive; otherwise a stable random id, one per
+    /// container, which the host passes when a page is created or woken
+    /// (macOS `with_data_store_identifier`, Windows profile name).
+    pub profile: Option<[u8; 16]>,
     /// Tabs in insertion order. The model never reorders this vec;
     /// `pinned` is a flag only (hosts typically render pinned tabs first).
     pub tabs: Vec<Tab>,
@@ -50,7 +88,10 @@ pub struct Workspace {
 
 /// The whole browser state: an ordered list of workspaces plus the id of
 /// the current (visible) one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Serializes to the session file; run [`Browser::valid`] on the result of
+/// deserializing before trusting it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Browser {
     pub workspaces: Vec<Workspace>,
     pub current: WorkspaceId,
@@ -69,7 +110,8 @@ impl Workspace {
 }
 
 impl Default for Browser {
-    /// One workspace named `"Default"` holding a single focused
+    /// One workspace named `"Personal"` — indigo, on the default web
+    /// profile so existing sign-ins survive — holding a single focused
     /// `about:blank` tab.
     fn default() -> Self {
         let tab = Tab {
@@ -80,7 +122,9 @@ impl Default for Browser {
         };
         let workspace = Workspace {
             id: 1,
-            name: "Default".to_string(),
+            name: "Personal".to_string(),
+            color: COLORS[0].to_string(),
+            profile: None,
             tabs: vec![tab],
             active: 1,
             panes: vec![1],
@@ -95,6 +139,77 @@ impl Default for Browser {
 }
 
 impl Browser {
+    /// First-launch state (spec §8): Personal with the Start page
+    /// (`about:blank`) focused, plus the three [`STARTER_TABS`] appended in
+    /// order and dormant — not focused and in no pane, so the host builds
+    /// no webview and contacts no site until one is opened. They are
+    /// ordinary tabs and can be closed. Their titles are the spec's short
+    /// names; the host overwrites them with real page titles on load.
+    pub fn first_run() -> Self {
+        let mut browser = Self::default();
+        for (title, url) in STARTER_TABS {
+            let id = browser.fresh_tab_id();
+            browser.current_mut().tabs.push(Tab {
+                id,
+                title: title.to_string(),
+                url: url.to_string(),
+                pinned: false,
+            });
+        }
+        browser
+    }
+
+    /// Check every invariant against possibly malformed data, e.g. straight
+    /// after deserialization. Never panics; returns `false` on the first
+    /// violation. The host should fall back to [`Browser::first_run`] or
+    /// [`Browser::default`] when this returns `false`.
+    pub fn valid(&self) -> bool {
+        if self.workspaces.is_empty() {
+            return false;
+        }
+        let ws_ids: HashSet<WorkspaceId> = self.workspaces.iter().map(|w| w.id).collect();
+        if ws_ids.len() != self.workspaces.len() || !ws_ids.contains(&self.current) {
+            return false;
+        }
+        let mut tab_ids = HashSet::new();
+        let mut profiles = HashSet::new();
+        let mut personal = 0usize;
+        for w in &self.workspaces {
+            if !COLORS.contains(&w.color.as_str()) {
+                return false;
+            }
+            match &w.profile {
+                None => personal += 1,
+                Some(p) => {
+                    if !profiles.insert(*p) {
+                        return false;
+                    }
+                }
+            }
+            if w.id >= self.next_workspace_id {
+                return false;
+            }
+            if w.tabs.is_empty() || !w.tabs.iter().any(|t| t.id == w.active) {
+                return false;
+            }
+            if !(1..=MAX_PANES).contains(&w.panes.len()) || !w.panes.contains(&w.active) {
+                return false;
+            }
+            let mut panes = HashSet::new();
+            for id in &w.panes {
+                if !panes.insert(*id) || !w.tabs.iter().any(|t| t.id == *id) {
+                    return false;
+                }
+            }
+            for t in &w.tabs {
+                if !tab_ids.insert(t.id) || t.id >= self.next_tab_id {
+                    return false;
+                }
+            }
+        }
+        personal == 1
+    }
+
     /// The current (visible) workspace.
     ///
     /// Falls back to the first workspace if `current` was corrupted by
@@ -203,6 +318,59 @@ impl Browser {
         }
     }
 
+    /// Move tab `id` to workspace `destination`, reloading it there under a
+    /// NEW tab id (spec §6: moving a tab to another container reloads it
+    /// there, signed out). Title, URL and the pinned flag are preserved;
+    /// the fresh id tells the host to build the page in the destination's
+    /// profile and drop the old one. The tab lands dormant in the
+    /// destination: focus, panes and the current workspace are left
+    /// untouched. The source workspace is repaired exactly as
+    /// [`Browser::close`] would leave it. Returns `false` for a stale tab
+    /// id, a stale destination, or when the tab already lives there.
+    pub fn move_tab(&mut self, id: TabId, destination: WorkspaceId) -> bool {
+        let Some(si) = self
+            .workspaces
+            .iter()
+            .position(|w| w.tabs.iter().any(|t| t.id == id))
+        else {
+            return false;
+        };
+        let Some(di) = self.workspaces.iter().position(|w| w.id == destination) else {
+            return false;
+        };
+        if si == di {
+            return false;
+        }
+        let (ti, title, url, pinned) = {
+            let ws = &mut self.workspaces[si];
+            let ti = ws.tabs.iter().position(|t| t.id == id).unwrap();
+            let tab = ws.tabs.remove(ti);
+            ws.panes.retain(|&p| p != id);
+            (ti, tab.title, tab.url, tab.pinned)
+        };
+        if self.workspaces[si].tabs.is_empty() {
+            let tab = self.fresh_blank_tab();
+            let ws = &mut self.workspaces[si];
+            ws.active = tab.id;
+            ws.panes.push(tab.id);
+            ws.tabs.push(tab);
+        } else if self.workspaces[si].active == id {
+            let ws = &mut self.workspaces[si];
+            if ws.panes.is_empty() {
+                ws.panes.push(ws.tabs[ti.min(ws.tabs.len() - 1)].id);
+            }
+            ws.active = ws.panes[0];
+        }
+        let new_id = self.fresh_tab_id();
+        self.workspaces[di].tabs.push(Tab {
+            id: new_id,
+            title,
+            url,
+            pinned,
+        });
+        true
+    }
+
     pub fn split_tab(&mut self, id: TabId) -> bool {
         let ws = self.current_mut();
         if !ws.tabs.iter().any(|t| t.id == id) {
@@ -247,18 +415,44 @@ impl Browser {
 
     /// Add a workspace named `name` holding one fresh `about:blank` tab and
     /// return its id. Does not switch to it — call [`Browser::switch`].
+    /// The new container takes the first unused color from [`COLORS`] and a
+    /// fresh random profile id, so its sign-ins stay separate from every
+    /// other container (spec §6).
     pub fn add_workspace(&mut self, name: String) -> WorkspaceId {
         let id = self.fresh_workspace_id();
         let tab = self.fresh_blank_tab();
         let active = tab.id;
+        let color = self.next_color();
         self.workspaces.push(Workspace {
             id,
             name,
+            color,
+            profile: Some(uuid::Uuid::new_v4().into_bytes()),
             tabs: vec![tab],
             active,
             panes: vec![active],
         });
         id
+    }
+
+    /// Remove workspace `id` and all its tabs. Personal — the workspace on
+    /// the default web profile (`profile: None`), which holds existing
+    /// sign-ins — is protected, as is the last remaining workspace.
+    /// Returns `false` for a stale or protected id. When the removed
+    /// workspace was current, the first remaining workspace becomes
+    /// current.
+    pub fn remove_workspace(&mut self, id: WorkspaceId) -> bool {
+        let Some(i) = self.workspaces.iter().position(|w| w.id == id) else {
+            return false;
+        };
+        if self.workspaces[i].profile.is_none() || self.workspaces.len() == 1 {
+            return false;
+        }
+        self.workspaces.remove(i);
+        if self.current == id {
+            self.current = self.workspaces[0].id;
+        }
+        true
     }
 
     /// Make workspace `id` the current one. Stale id: no-op.
@@ -276,6 +470,18 @@ impl Browser {
                 .first_mut()
                 .expect("Browser.workspaces is never empty"),
         }
+    }
+
+    /// The first color in [`COLORS`] no workspace uses yet, cycling back
+    /// through the list once all eight are taken.
+    fn next_color(&self) -> String {
+        let used: HashSet<&str> = self.workspaces.iter().map(|w| w.color.as_str()).collect();
+        COLORS
+            .iter()
+            .copied()
+            .find(|c| !used.contains(c))
+            .unwrap_or(COLORS[self.workspaces.len() % COLORS.len()])
+            .to_string()
     }
 
     fn fresh_tab_id(&mut self) -> TabId {
@@ -352,6 +558,7 @@ mod tests {
                 assert!(w.tabs.iter().any(|t| t.id == *id));
             }
         }
+        assert!(b.valid(), "valid() must agree with the invariants");
     }
 
     #[test]
@@ -381,12 +588,14 @@ mod tests {
     }
 
     #[test]
-    fn default_starts_with_one_workspace_and_one_blank_tab() {
+    fn default_starts_with_one_personal_workspace_and_one_blank_tab() {
         let b = Browser::default();
         assert_eq!(b.workspaces.len(), 1);
         let ws = b.current();
         assert_eq!(ws.id, b.current);
-        assert_eq!(ws.name, "Default");
+        assert_eq!(ws.name, "Personal");
+        assert_eq!(ws.color, "indigo");
+        assert_eq!(ws.profile, None, "Personal uses the default profile");
         assert_eq!(ws.tabs.len(), 1);
         let t = &ws.tabs[0];
         assert_eq!(t.url, "about:blank");
@@ -395,6 +604,30 @@ mod tests {
         assert_eq!(ws.active, t.id);
         assert_eq!(ws.panes.len(), 1);
         assert_eq!(b.panes(), &[t.id]);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn first_run_opens_start_plus_three_dormant_starters() {
+        let b = Browser::first_run();
+        assert_eq!(b.workspaces.len(), 1);
+        let ws = b.current();
+        assert_eq!(ws.name, "Personal");
+        assert_eq!(ws.tabs.len(), 4);
+        let start = &ws.tabs[0];
+        assert_eq!(start.url, "about:blank");
+        assert_eq!(ws.active, start.id, "the Start page is focused");
+        assert_eq!(ws.panes, vec![start.id]);
+        let starters: Vec<(&str, &str)> = ws.tabs[1..]
+            .iter()
+            .map(|t| (t.title.as_str(), t.url.as_str()))
+            .collect();
+        assert_eq!(starters, STARTER_TABS);
+        for t in &ws.tabs[1..] {
+            assert!(!ws.panes.contains(&t.id), "starters stay dormant");
+            assert!(!t.pinned);
+        }
+        assert_eq!(b.next_tab_id, 5);
         assert_invariants(&b);
     }
 
@@ -648,6 +881,268 @@ mod tests {
     }
 
     #[test]
+    fn move_tab_reloads_under_a_new_id_and_preserves_title_url_and_pin() {
+        let mut b = Browser::default();
+        let personal = b.current().id;
+        let work = b.add_workspace("Work".into());
+        let t = b.new_tab("https://example.com/".into());
+        b.tab_mut(t).unwrap().title = "Example".into();
+        b.toggle_pin(t);
+        b.select(t);
+        let work_active = workspace(&b, work).active;
+        let work_panes = workspace(&b, work).panes.clone();
+        assert!(b.move_tab(t, work));
+        assert!(b.tab(t).is_none(), "the old id is retired");
+        let ws = workspace(&b, work);
+        let moved = ws.tabs.last().unwrap();
+        assert_ne!(moved.id, t, "the move reloads under a new id");
+        assert_eq!(moved.title, "Example");
+        assert_eq!(moved.url, "https://example.com/");
+        assert!(moved.pinned);
+        assert!(!ws.panes.contains(&moved.id), "the tab lands dormant");
+        assert_eq!(ws.active, work_active, "destination focus untouched");
+        assert_eq!(ws.panes, work_panes, "destination panes untouched");
+        assert_eq!(b.current, personal, "current workspace untouched");
+        // the source is repaired exactly as close() would leave it
+        assert_eq!(tab_ids(b.current()), vec![1]);
+        assert_eq!(b.current().active, 1);
+        assert_eq!(b.panes(), &[1]);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn move_tab_out_of_a_split_keeps_the_remaining_panes_stable() {
+        let mut b = Browser::default();
+        let a = b.current().active;
+        let c = b.new_tab("https://b.example/".into());
+        b.toggle_split(); // panes [a, c], focus c
+        let work = b.add_workspace("Work".into());
+        // the unfocused split pane leaves; focus and the remaining pane stay
+        assert!(b.move_tab(a, work));
+        assert_eq!(b.panes(), &[c]);
+        assert_eq!(b.current().active, c);
+        assert_eq!(tab_ids(b.current()), vec![c]);
+        // split again, then move the focused pane; its neighbor gains focus
+        let d = b.new_tab("https://d.example/".into());
+        b.select(c);
+        b.toggle_split(); // panes [c, d], focus c
+        assert!(b.move_tab(c, work));
+        assert_eq!(tab_ids(b.current()), vec![d]);
+        assert_eq!(b.current().active, d);
+        assert_eq!(b.panes(), &[d]);
+        assert_eq!(workspace(&b, work).tabs.len(), 3);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn move_tab_last_tab_substitutes_a_blank_in_the_source() {
+        let mut b = Browser::default();
+        let work = b.add_workspace("Work".into());
+        b.switch(work);
+        let only = b.current().active;
+        assert!(b.move_tab(only, 1));
+        let ws = workspace(&b, work);
+        assert_eq!(ws.tabs.len(), 1, "workspace must never be empty");
+        assert_ne!(ws.tabs[0].id, only);
+        assert_eq!(ws.tabs[0].url, "about:blank");
+        assert_eq!(ws.active, ws.tabs[0].id);
+        assert_eq!(ws.panes, vec![ws.tabs[0].id]);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn move_tab_rejects_stale_ids_and_the_same_workspace() {
+        let mut b = Browser::default();
+        let personal = b.current().id;
+        let t = b.current().active;
+        let before = b.clone();
+        assert!(!b.move_tab(u64::MAX, personal));
+        assert!(!b.move_tab(t, u64::MAX));
+        assert!(!b.move_tab(t, personal), "already there: no-op");
+        assert_eq!(b, before);
+    }
+
+    #[test]
+    fn remove_workspace_protects_personal_and_the_last_workspace() {
+        let mut b = Browser::default();
+        let personal = b.current().id;
+        let before = b.clone();
+        assert!(!b.remove_workspace(personal), "Personal is protected");
+        assert!(!b.remove_workspace(u64::MAX));
+        assert_eq!(b, before);
+        let work = b.add_workspace("Work".into());
+        b.switch(work);
+        assert!(b.remove_workspace(work));
+        assert_eq!(b.workspaces.len(), 1);
+        assert_eq!(b.current, personal, "current falls back to the survivor");
+        assert!(!b.remove_workspace(personal), "the last workspace stays");
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn remove_workspace_drops_its_tabs_and_keeps_current_otherwise() {
+        let mut b = Browser::default();
+        let personal = b.current().id;
+        let work = b.add_workspace("Work".into());
+        let play = b.add_workspace("Play".into());
+        let t = workspace(&b, work).active;
+        assert!(b.remove_workspace(work));
+        assert!(b.tab(t).is_none(), "the container's tabs are dropped");
+        assert_eq!(b.current, personal);
+        let ids: Vec<WorkspaceId> = b.workspaces.iter().map(|w| w.id).collect();
+        assert_eq!(ids, vec![personal, play]);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn new_workspaces_take_the_first_unused_color_and_a_unique_profile() {
+        let mut b = Browser::default();
+        assert_eq!(b.current().color, "indigo");
+        assert_eq!(b.current().profile, None);
+        let mut profiles = HashSet::new();
+        for (i, color) in ["sky", "teal", "moss", "amber", "rust", "rose", "plum"]
+            .iter()
+            .enumerate()
+        {
+            let id = b.add_workspace(format!("W{i}"));
+            let ws = workspace(&b, id);
+            assert_eq!(&ws.color, color);
+            profiles.insert(ws.profile.expect("new containers get a profile"));
+        }
+        assert_eq!(profiles.len(), 7, "profile ids are unique");
+        let extra = b.add_workspace("W7".into());
+        assert_eq!(
+            workspace(&b, extra).color,
+            "indigo",
+            "all eight colors used → cycles"
+        );
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn valid_accepts_every_reachable_state() {
+        assert!(Browser::default().valid());
+        assert!(Browser::first_run().valid());
+        let mut b = Browser::first_run();
+        let work = b.add_workspace("Work".into());
+        let t = b.new_tab("https://example.com/".into());
+        b.toggle_split();
+        assert!(b.move_tab(t, work));
+        b.toggle_pin(b.current().active);
+        b.switch(work);
+        b.close(b.current().active);
+        assert!(b.valid());
+    }
+
+    #[test]
+    fn valid_rejects_malformed_states_without_panicking() {
+        let good = Browser::first_run();
+
+        let mut b = good.clone();
+        b.workspaces.clear();
+        assert!(!b.valid(), "no workspaces");
+
+        let mut b = good.clone();
+        b.current = u64::MAX;
+        assert!(!b.valid(), "current names no workspace");
+
+        let mut b = good.clone();
+        b.add_workspace("A".into());
+        let dup = b.workspaces[0].id;
+        b.workspaces[1].id = dup;
+        assert!(!b.valid(), "duplicate workspace ids");
+
+        let mut b = good.clone();
+        b.workspaces[0].tabs.clear();
+        assert!(!b.valid(), "empty workspace");
+
+        let mut b = good.clone();
+        b.workspaces[0].active = u64::MAX;
+        assert!(!b.valid(), "active tab missing");
+
+        let mut b = good.clone();
+        b.workspaces[0].panes.clear();
+        assert!(!b.valid(), "no panes");
+
+        let mut b = good.clone();
+        b.workspaces[0].panes = vec![1, 1];
+        assert!(!b.valid(), "duplicate panes");
+
+        let mut b = good.clone();
+        b.workspaces[0].panes = vec![1, 999];
+        assert!(!b.valid(), "pane names a missing tab");
+
+        let mut b = good.clone();
+        b.workspaces[0].panes = vec![1, 2, 3, 4, 2];
+        assert!(!b.valid(), "more panes than MAX_PANES");
+
+        let mut b = good.clone();
+        b.add_workspace("A".into());
+        b.workspaces[1].tabs[0].id = 1;
+        assert!(!b.valid(), "duplicate tab id across workspaces");
+
+        let mut b = good.clone();
+        b.workspaces[0].color = "chartreuse".into();
+        assert!(!b.valid(), "unknown color");
+
+        let mut b = good.clone();
+        b.add_workspace("A".into());
+        b.add_workspace("B".into());
+        let p = b.workspaces[1].profile;
+        b.workspaces[2].profile = p;
+        assert!(!b.valid(), "duplicate profile id");
+
+        let mut b = good.clone();
+        b.add_workspace("A".into());
+        b.workspaces[1].profile = None;
+        assert!(!b.valid(), "a second Personal");
+
+        let mut b = good.clone();
+        b.workspaces[0].profile = Some([7; 16]);
+        assert!(!b.valid(), "no Personal at all");
+
+        let mut b = good.clone();
+        b.next_tab_id = 1;
+        assert!(!b.valid(), "next_tab_id collides with a live tab");
+
+        let mut b = good.clone();
+        b.next_workspace_id = 1;
+        assert!(
+            !b.valid(),
+            "next_workspace_id collides with a live workspace"
+        );
+
+        assert!(good.valid(), "the unmodified state stays valid");
+    }
+
+    #[test]
+    fn serde_round_trip_preserves_the_whole_state() {
+        let mut b = Browser::first_run();
+        let work = b.add_workspace("Work".into());
+        let t = b.new_tab("https://example.com/".into());
+        b.tab_mut(t).unwrap().title = "Example".into();
+        b.toggle_pin(t);
+        assert!(b.move_tab(t, work));
+        b.switch(work);
+        let json = serde_json::to_string(&b).unwrap();
+        let back: Browser = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, b);
+        assert!(back.valid());
+    }
+
+    #[test]
+    fn serde_rejects_incomplete_json_and_valid_catches_broken_invariants() {
+        assert!(serde_json::from_str::<Browser>("{}").is_err());
+        assert!(serde_json::from_str::<Browser>("not json").is_err());
+        // Complete shape but broken invariants: deserializes fine, and
+        // valid() is what catches it.
+        let mut value = serde_json::to_value(Browser::default()).unwrap();
+        value["workspaces"][0]["color"] = serde_json::json!("chartreuse");
+        let b: Browser = serde_json::from_value(value).unwrap();
+        assert!(!b.valid());
+    }
+
+    #[test]
     fn add_workspace_starts_with_blank_tab_and_does_not_switch() {
         let mut b = Browser::default();
         let w1 = b.current().id;
@@ -763,7 +1258,7 @@ mod tests {
                 .collect();
             let spaces: Vec<WorkspaceId> = b.workspaces.iter().map(|w| w.id).collect();
             let pick_tab = |r: u32| tabs[(r as usize) % tabs.len()];
-            match next() % 9 {
+            match next() % 11 {
                 0 => {
                     b.new_tab(format!("https://t{}.example/", next()));
                 }
@@ -781,6 +1276,17 @@ mod tests {
                     b.close(u64::MAX);
                     b.toggle_pin(u64::MAX);
                     b.switch(u64::MAX);
+                    b.move_tab(u64::MAX, u64::MAX);
+                    b.remove_workspace(u64::MAX);
+                }
+                8 => {
+                    let id = pick_tab(next());
+                    let dest = spaces[(next() as usize) % spaces.len()];
+                    b.move_tab(id, dest);
+                }
+                9 => {
+                    let dest = spaces[(next() as usize) % spaces.len()];
+                    b.remove_workspace(dest);
                 }
                 _ => {
                     let id = pick_tab(next());
