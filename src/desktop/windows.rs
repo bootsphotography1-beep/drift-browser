@@ -78,3 +78,43 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
     proxy.send_event(Event::Ready(id, true)).ok();
     Ok(())
 }
+
+/// Expose the rail below the webview's HWND without changing the page's
+/// viewport size. Windows owns the region after SetWindowRgn succeeds.
+pub struct Frame(std::cell::Cell<i32>);
+
+impl Frame {
+    pub fn new(_: &WebView) -> Result<Self> {
+        Ok(Self(std::cell::Cell::new(0)))
+    }
+
+    pub fn show(&self, view: &WebView, visible: bool) -> Result<()> {
+        view.set_visible(visible)?;
+        Ok(())
+    }
+
+    pub fn place(&self, view: &WebView, rect: super::Bounds, scale: f64) -> Result<()> {
+        use windows::Win32::{
+            Foundation::HWND,
+            Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
+        };
+        view.set_bounds(rect.rect())?;
+        let cut = (f64::from(rect.clip) * scale).round() as i32;
+        if self.0.get() == cut {
+            return Ok(());
+        }
+        unsafe {
+            let mut hwnd = HWND::default();
+            view.controller().ParentWindow(&mut hwnd)?;
+            let region = (cut > 0).then(|| CreateRectRgn(cut, 0, 1 << 20, 1 << 20));
+            if SetWindowRgn(hwnd, region, true) == 0 {
+                if let Some(owned) = region {
+                    let _ = DeleteObject(owned.into());
+                }
+                return Err("Unable to clip page".into());
+            }
+        }
+        self.0.set(cut);
+        Ok(())
+    }
+}

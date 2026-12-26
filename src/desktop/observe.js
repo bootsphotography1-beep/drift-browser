@@ -1,6 +1,9 @@
 // Page data is advisory. Never expose the chrome command channel here.
 (() => {
   const send = value => window.ipc.postMessage(JSON.stringify(value));
+  addEventListener("DOMContentLoaded", () => {
+    if (location.protocol === "https:" || location.protocol === "http:") send("interactive");
+  }, { once: true });
   addEventListener("focus", () => send("focus"));
   addEventListener("pointerdown", e => { if (e.isTrusted) send("focus"); }, true);
   addEventListener("input", e => { if (e.isTrusted) send("dirty"); }, true);

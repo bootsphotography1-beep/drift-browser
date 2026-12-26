@@ -2,7 +2,8 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>Drift</title>
+<meta name="color-scheme" content="light dark">
+<title></title>
 <style>/*STYLE*/</style>
 <body>
 <aside aria-label="Sidebar">
@@ -16,9 +17,11 @@
   </div></div>
   <div id="scroll"><div id="tabs"></div></div>
   <button data-icon="plus" id="new"><span>New tab</span><kbd></kbd></button>
+  <button id="settings" data-icon="settings" aria-label="Sidebar settings"><span>Sidebar settings</span></button>
 </aside>
 <main>
   <header>
+    <div id="logo-slot" aria-hidden="true"></div>
     <button data-icon="back" id="back" aria-label="Back"></button>
     <button data-icon="forward" id="forward" aria-label="Forward"></button>
     <button data-icon="reload" id="reload" aria-label="Reload"></button>
@@ -27,15 +30,58 @@
       <button data-icon="search" id="find" aria-label="Search commands and tabs"></button>
     </div>
     <button data-icon="pin" id="pin" aria-label="Pin tab"></button>
-    <button data-icon="split" id="split" aria-label="Toggle Split View"></button>
+    <div id="drag-area"></div>
+    <div id="controls">
+      <button id="minimize" data-icon="minimize" aria-label="Minimize"></button>
+      <button id="maximize" data-icon="maximize" aria-label="Maximize"></button>
+      <button id="closeWindow" data-icon="close" aria-label="Close window"></button>
+    </div>
   </header>
   <div id="menu" inert><div><div id="results" role="listbox" aria-label="Commands and tabs"></div></div></div>
   <div role="status" id="message"></div>
   <div id="panes">
-    <section><button class="start" data-icon="search">Search or enter address</button></section>
-    <div id="divider" role="separator" aria-label="Resize panes" aria-orientation="vertical" tabindex="0" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50"></div>
-    <section><button class="start" data-icon="search">Search or enter address</button></section>
+    <div class="divider" id="vertical" role="separator" aria-label="Resize columns" aria-orientation="vertical" tabindex="0" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50" hidden></div>
+    <div class="divider" id="horizontal" role="separator" aria-label="Resize rows" aria-orientation="horizontal" tabindex="0" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50" hidden></div>
   </div>
 </main>
+<div id="setup" role="dialog" aria-modal="true" aria-labelledby="setup-title" inert>
+  <div id="stage">
+    <h1 id="setup-title">How should the sidebar open?</h1>
+    <p>Choose a layout, then click the preview to try it.</p>
+    <button id="preview" aria-label="Toggle the preview sidebar" aria-expanded="true">
+      <span class="demo-page" aria-hidden="true">
+        <span class="demo-heading">Coastlines</span>
+        <svg class="scene" viewBox="0 0 480 142" preserveAspectRatio="xMidYMid slice">
+          <rect width="480" height="142" fill="#bdd6db"/>
+          <circle cx="307" cy="53" r="27" fill="#ffedc6"/>
+          <path fill="#88a7a8" d="M0 49L84 43 134 52 155 51 186 62 212 65 237 76 254 80 315 90H0Z"/>
+          <path fill="#658e93" d="M480 36L440 43 414 56 395 57 366 70 343 74 318 86 284 91H480Z"/>
+          <path fill="#7eacb6" d="M0 86H480V142H0Z"/>
+          <path fill="#476d71" d="M0 31L52 41 106 64 143 68 160 76 178 76 192 89 230 103 187 109 0 106Z"/>
+          <path fill="#335158" d="M480 51L428 63 401 83 374 90 357 102 332 108 329 116 480 130Z"/>
+          <path fill="#203f43" d="M0 74L94 84 118 103 164 109 195 123 241 134 259 142H0Z"/>
+          <path stroke="#fff1cd" opacity=".85" d="M289 90h38m-45 5h29m-9 5h25m-52 7h38m-9 6h11m-30 5h11m-19 6h28"/>
+        </svg>
+        <span class="demo-lines"></span>
+      </span>
+      <span class="demo-rail" aria-hidden="true">
+        <span data-icon="sidebar"></span>
+        <span data-icon="layers">Personal</span>
+        <span data-icon="bookmark">Coastlines</span>
+        <span data-icon="map">Trail map</span>
+        <span data-icon="plus">New tab</span>
+      </span>
+    </button>
+    <div id="modes" role="group" aria-label="Sidebar behavior">
+      <button id="overlay" data-icon="overlay">Overlay</button>
+      <button id="push" data-icon="push">Push</button>
+    </div>
+    <p id="explain" aria-live="polite"></p>
+    <div id="confirm">
+      <button id="cancel">Cancel</button>
+      <button id="save">Continue</button>
+    </div>
+  </div>
+</div>
 <script>/*SCRIPT*/</script>
 </body></html>

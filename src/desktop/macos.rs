@@ -9,7 +9,7 @@ use std::{ptr::NonNull, rc::Rc};
 use wry::{WebView, WebViewExtMacOS};
 
 pub fn shortcuts(_: &WebView, proxy: Proxy) -> Result<()> {
-    // One app-local monitor for the lifetime of this single-window process.
+    // The app-local monitor follows the focused Tao window.
     let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
         // AppKit provides a valid event for the duration of the callback.
         let e = unsafe { event.as_ref() };
@@ -56,4 +56,65 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
         );
     }
     Ok(())
+}
+
+use objc2::{rc::Retained, MainThreadOnly};
+use objc2_app_kit::NSView;
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+/// A viewport that clips the left edge of a full-width WKWebView during
+/// sidebar overlay. Moving the viewport to a new window retains the page.
+pub struct Frame(Retained<NSView>);
+
+impl Frame {
+    pub fn new(view: &WebView) -> Result<Self> {
+        let main = MainThreadMarker::new().ok_or("Expected main thread")?;
+        let page = view.webview();
+        let parent = unsafe { page.superview() }.ok_or("Missing WebKit parent")?;
+        let frame = NSView::initWithFrame(NSView::alloc(main), page.frame());
+        // Prior to macOS 14 NSView clips children by default.
+        if objc2::available!(macos = 14.0) {
+            frame.setClipsToBounds(true);
+        }
+        parent.addSubview(&frame);
+        frame.addSubview(&page);
+        Ok(Self(frame))
+    }
+
+    pub fn transfer(&self, chrome: &WebView) -> Result<()> {
+        let parent = unsafe { chrome.webview().superview() }.ok_or("Missing destination window")?;
+        parent.addSubview(&self.0);
+        Ok(())
+    }
+
+    pub fn show(&self, view: &WebView, visible: bool) -> Result<()> {
+        self.0.setHidden(!visible);
+        view.set_visible(visible)?;
+        Ok(())
+    }
+
+    pub fn place(&self, view: &WebView, b: super::Bounds, _: f64) -> Result<()> {
+        let parent = unsafe { self.0.superview() }.ok_or("Missing page container")?;
+        let y = if parent.isFlipped() {
+            f64::from(b.y)
+        } else {
+            parent.bounds().size.height - f64::from(b.y) - f64::from(b.height)
+        };
+        let clip = b.clip.min(b.width);
+        self.0.setFrame(NSRect::new(
+            NSPoint::new(f64::from(b.x) + f64::from(clip), y),
+            NSSize::new(f64::from(b.width - clip), f64::from(b.height)),
+        ));
+        view.webview().setFrame(NSRect::new(
+            NSPoint::new(-f64::from(clip), 0.),
+            NSSize::new(f64::from(b.width), f64::from(b.height)),
+        ));
+        Ok(())
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        self.0.removeFromSuperview();
+    }
 }

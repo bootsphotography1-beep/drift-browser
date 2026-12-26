@@ -11,23 +11,10 @@
 //!   one of its workspaces.
 //! - Every workspace holds at least one tab.
 //! - `Workspace.active` always names a tab in the same workspace.
-//! - `Workspace.split`, when `Some`, names a *different* tab in the same
-//!   workspace: `active` is the focused pane, `split` the other visible one.
-//! - Tab ids and workspace ids are unique across the whole browser and are
-//!   never reused.
-//!
-//! Every method that takes an id treats a stale (unknown) id as a no-op and
-//! never panics on bad input. The fields are `pub` for easy inspection, but
-//! mutating them directly can break the invariants above — treat them as
-//! read-only outside this module and go through the methods.
-//!
-//! # Panes
-//!
-//! A workspace shows one pane (`split == None`) or two. [`Browser::panes`]
-//! reports `(left, right)` for the current workspace, where left/right
-//! follow the tab list order. Pane positions therefore stay stable when
-//! focus moves between the two panes: [`Browser::select`] on the split tab
-//! swaps `active` and `split` without touching the list order.
+//! - Every workspace has 1–4 distinct visible panes including its active tab.
+//! - Moving focus among visible panes leaves their positions unchanged.
+
+pub const MAX_PANES: usize = 4;
 
 /// Identifier of a tab, unique across all workspaces.
 pub type TabId = u64;
@@ -47,7 +34,7 @@ pub struct Tab {
     pub pinned: bool,
 }
 
-/// A named group of tabs with one focused tab and an optional split pane.
+/// A named group of tabs with one to four panes and a focused tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
     pub id: WorkspaceId,
@@ -57,9 +44,8 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     /// The focused tab. Always present in `tabs`.
     pub active: TabId,
-    /// The other visible tab when split view is on. Never equal to `active`
-    /// and always present in `tabs`.
-    pub split: Option<TabId>,
+    /// Ordered visible tab IDs, including the active tab.
+    panes: Vec<TabId>,
 }
 
 /// The whole browser state: an ordered list of workspaces plus the id of
@@ -70,6 +56,16 @@ pub struct Browser {
     pub current: WorkspaceId,
     next_tab_id: TabId,
     next_workspace_id: WorkspaceId,
+}
+
+impl Workspace {
+    fn focus(&mut self, id: TabId) {
+        if !self.panes.contains(&id) {
+            let slot = self.panes.iter_mut().find(|p| **p == self.active).unwrap();
+            *slot = id;
+        }
+        self.active = id;
+    }
 }
 
 impl Default for Browser {
@@ -87,7 +83,7 @@ impl Default for Browser {
             name: "Default".to_string(),
             tabs: vec![tab],
             active: 1,
-            split: None,
+            panes: vec![1],
         };
         Browser {
             workspaces: vec![workspace],
@@ -127,27 +123,21 @@ impl Browser {
             .find_map(|w| w.tabs.iter_mut().find(|t| t.id == id))
     }
 
-    /// `(left, right)` panes of the current workspace; `right` is `None`
-    /// when split view is off. Left/right follow the tab list order, so
-    /// they stay put when focus swaps between the two panes. Degrades to a
-    /// single pane (instead of panicking) if a field was corrupted by
-    /// direct mutation.
-    pub fn panes(&self) -> (TabId, Option<TabId>) {
-        let ws = self.current();
-        let Some(split) = ws.split else {
-            return (ws.active, None);
+    pub fn panes(&self) -> &[TabId] {
+        &self.current().panes
+    }
+
+    /// A transferred native view retains its identity and all page state.
+    pub fn from_tab(tab: Tab) -> Self {
+        let mut browser = Self {
+            next_tab_id: tab.id + 1,
+            ..Self::default()
         };
-        let pos = |id: TabId| ws.tabs.iter().position(|t| t.id == id);
-        match (pos(ws.active), pos(split)) {
-            (Some(a), Some(b)) => {
-                if a <= b {
-                    (ws.active, Some(split))
-                } else {
-                    (split, Some(ws.active))
-                }
-            }
-            _ => (ws.active, None),
-        }
+        let ws = browser.current_mut();
+        ws.active = tab.id;
+        ws.panes[0] = tab.id;
+        ws.tabs[0] = tab;
+        browser
     }
 
     /// Open `url` in a new tab appended to the current workspace and focus
@@ -163,7 +153,7 @@ impl Browser {
         };
         let ws = self.current_mut();
         ws.tabs.push(tab);
-        ws.active = id;
+        ws.focus(id);
         id
     }
 
@@ -182,84 +172,55 @@ impl Browser {
         };
         self.current = self.workspaces[wi].id;
         let ws = &mut self.workspaces[wi];
-        if ws.active == id {
-            return; // already focused
-        }
-        if ws.split == Some(id) {
-            // Move focus to the other pane. The list order is untouched,
-            // so left/right pane positions stay stable.
-            ws.split = Some(ws.active);
-            ws.active = id;
-        } else {
-            // Replace the focused pane; the split pane stays visible.
-            ws.active = id;
-        }
+        ws.focus(id);
     }
 
-    /// Close tab `id` wherever it lives. Fix-ups, in order:
-    /// - closing the focused pane of a split moves focus to the other pane
-    ///   and ends the split;
-    /// - closing the split pane ends the split, focus unchanged;
-    /// - closing the focused tab otherwise moves focus to the next tab, or
-    ///   the previous one when it was last;
-    /// - closing a workspace's last tab substitutes a fresh `about:blank`
-    ///   tab — workspaces are never removed and never left empty.
-    ///
-    /// Stale id: no-op. `current` never changes.
+    /// Remove one pane, keeping its neighbors in place. The last tab of
+    /// a workspace is always replaced with a blank tab.
     pub fn close(&mut self, id: TabId) {
         let Some(wi) = self
             .workspaces
             .iter()
             .position(|w| w.tabs.iter().any(|t| t.id == id))
         else {
-            return; // stale id
+            return;
         };
-
-        let became_empty = {
-            let ws = &mut self.workspaces[wi];
-            let Some(ti) = ws.tabs.iter().position(|t| t.id == id) else {
-                return; // cannot happen; stay panic-free
-            };
-            ws.tabs.remove(ti);
-
-            if ws.tabs.is_empty() {
-                true
-            } else {
-                if ws.active == id {
-                    match ws.split {
-                        // Focused pane of a split closed: focus the other
-                        // pane and end the split.
-                        Some(s) if s != id => {
-                            ws.active = s;
-                            ws.split = None;
-                        }
-                        // Single-pane close: focus the next tab, else the
-                        // previous one.
-                        _ => {
-                            ws.active = if ti < ws.tabs.len() {
-                                ws.tabs[ti].id
-                            } else {
-                                ws.tabs[ti - 1].id
-                            };
-                            ws.split = None; // defensive: split pointed at the closed tab
-                        }
-                    }
-                } else if ws.split == Some(id) {
-                    // Split pane closed: end the split, focus unchanged.
-                    ws.split = None;
-                }
-                false
-            }
-        };
-
-        if became_empty {
+        let ws = &mut self.workspaces[wi];
+        let ti = ws.tabs.iter().position(|t| t.id == id).unwrap();
+        ws.tabs.remove(ti);
+        ws.panes.retain(|&p| p != id);
+        if ws.tabs.is_empty() {
             let tab = self.fresh_blank_tab();
-            let new_id = tab.id;
             let ws = &mut self.workspaces[wi];
+            ws.active = tab.id;
+            ws.panes.push(tab.id);
             ws.tabs.push(tab);
-            ws.active = new_id;
-            ws.split = None;
+        } else if ws.active == id {
+            if ws.panes.is_empty() {
+                ws.panes.push(ws.tabs[ti.min(ws.tabs.len() - 1)].id);
+            }
+            ws.active = ws.panes[0];
         }
+    }
+
+    pub fn split_tab(&mut self, id: TabId) -> bool {
+        let ws = self.current_mut();
+        if !ws.tabs.iter().any(|t| t.id == id) {
+            return false;
+        }
+        if ws.panes.contains(&id) {
+            if ws.panes.len() == 1 {
+                self.toggle_split();
+                return self.panes().len() > 1;
+            }
+        } else {
+            if ws.panes.len() >= MAX_PANES {
+                return false;
+            }
+            ws.panes.push(id);
+        }
+        ws.active = id;
+        true
     }
 
     /// Flip `pinned` on tab `id`. Does not reorder `tabs`. Stale id: no-op.
@@ -275,18 +236,12 @@ impl Browser {
     /// clears `split`; the active tab keeps focus.
     pub fn toggle_split(&mut self) {
         let ws = self.current_mut();
-        if ws.split.is_some() {
-            ws.split = None;
-            return;
-        }
-        if ws.tabs.len() < 2 {
-            return; // no second tab to show in the other pane
-        }
-        let active = ws.active;
-        let pos = ws.tabs.iter().position(|t| t.id == active).unwrap_or(0);
-        let candidate = ws.tabs[(pos + 1) % ws.tabs.len()].id;
-        if candidate != active {
-            ws.split = Some(candidate);
+        if ws.panes.len() > 1 {
+            ws.panes = vec![ws.active];
+        } else if ws.tabs.len() >= 2 {
+            let i = ws.tabs.iter().position(|t| t.id == ws.active).unwrap();
+            let j = (i + 1) % ws.tabs.len();
+            ws.panes = vec![ws.tabs[i.min(j)].id, ws.tabs[i.max(j)].id];
         }
     }
 
@@ -301,7 +256,7 @@ impl Browser {
             name,
             tabs: vec![tab],
             active,
-            split: None,
+            panes: vec![active],
         });
         id
     }
@@ -390,22 +345,39 @@ mod tests {
                 "workspace {} active tab missing",
                 w.id
             );
-            if let Some(s) = w.split {
-                assert_ne!(s, w.active, "workspace {} split == active", w.id);
-                assert!(
-                    w.tabs.iter().any(|t| t.id == s),
-                    "workspace {} split tab missing",
-                    w.id
-                );
+            assert!((1..=MAX_PANES).contains(&w.panes.len()));
+            assert!(w.panes.contains(&w.active));
+            for (i, id) in w.panes.iter().enumerate() {
+                assert!(!w.panes[..i].contains(id));
+                assert!(w.tabs.iter().any(|t| t.id == *id));
             }
         }
-        let (left, right) = b.panes();
-        let cur = b.current();
-        assert!(cur.tabs.iter().any(|t| t.id == left), "left pane missing");
-        if let Some(r) = right {
-            assert_ne!(left, r, "panes identical");
-            assert!(cur.tabs.iter().any(|t| t.id == r), "right pane missing");
+    }
+
+    #[test]
+    fn split_cap_focus_and_close() {
+        let mut b = Browser::default();
+        for _ in 0..4 {
+            b.new_tab("about:blank".into());
         }
+        b.select(1);
+        for id in 2..=4 {
+            assert!(b.split_tab(id));
+        }
+        assert_eq!(b.panes(), &[1, 2, 3, 4]);
+        let snapshot = b.clone();
+        assert!(!b.split_tab(5));
+        assert!(!b.split_tab(999));
+        assert_eq!(b, snapshot);
+        b.select(2);
+        b.close(2);
+        assert_eq!(b.panes(), &[1, 3, 4]);
+        b.select(5);
+        assert_eq!(b.panes(), &[5, 3, 4]);
+        let other = b.add_workspace("other".into());
+        b.switch(other);
+        assert!(!b.split_tab(1));
+        assert_invariants(&b);
     }
 
     #[test]
@@ -421,8 +393,8 @@ mod tests {
         assert_eq!(t.title, "New Tab");
         assert!(!t.pinned);
         assert_eq!(ws.active, t.id);
-        assert_eq!(ws.split, None);
-        assert_eq!(b.panes(), (t.id, None));
+        assert_eq!(ws.panes.len(), 1);
+        assert_eq!(b.panes(), &[t.id]);
         assert_invariants(&b);
     }
 
@@ -437,7 +409,7 @@ mod tests {
         assert_eq!(ws.active, id);
         assert_eq!(ws.tabs[1].title, "example.com");
         assert_eq!(ws.tabs[1].url, "https://example.com/x");
-        assert_eq!(b.panes(), (id, None));
+        assert_eq!(b.panes(), &[id]);
         assert_invariants(&b);
     }
 
@@ -447,14 +419,14 @@ mod tests {
         let a = b.current().active;
         b.new_tab("https://b.example/".to_string());
         b.toggle_split();
-        assert_eq!(b.current().split, Some(a));
+        assert!(b.current().panes.contains(&a));
         let n = b.new_tab("https://y.example/".to_string());
         let ws = b.current();
         assert_eq!(ws.active, n);
-        assert_eq!(ws.split, Some(a));
+        assert!(ws.panes.contains(&a));
         // list order a < n, so the left pane is a and the right pane is the
         // new tab
-        assert_eq!(b.panes(), (a, Some(n)));
+        assert_eq!(b.panes(), &[a, n]);
         assert_invariants(&b);
     }
 
@@ -498,16 +470,16 @@ mod tests {
         // tabs [a, _, d], focus on d; split wraps around to a
         b.toggle_split();
         assert_eq!(b.current().active, d);
-        assert_eq!(b.current().split, Some(a));
-        let panes = b.panes();
-        assert_eq!(panes, (a, Some(d))); // a is earlier in the list → left
+        assert!(b.current().panes.contains(&a));
+        let panes = b.panes().to_vec();
+        assert_eq!(panes, [a, d]); // a is earlier in the list → left
         b.select(a); // focus the other pane
         assert_eq!(b.current().active, a);
-        assert_eq!(b.current().split, Some(d));
+        assert!(b.current().panes.contains(&d));
         assert_eq!(b.panes(), panes, "pane order must not move with focus");
         b.select(d); // and back
         assert_eq!(b.current().active, d);
-        assert_eq!(b.current().split, Some(a));
+        assert!(b.current().panes.contains(&a));
         assert_eq!(b.panes(), panes);
         assert_invariants(&b);
     }
@@ -519,12 +491,12 @@ mod tests {
         let c = b.new_tab("https://b.example/".to_string());
         // tabs [a, c], focus on c; split wraps around to a
         b.toggle_split();
-        assert_eq!(b.current().split, Some(a));
-        assert_eq!(b.panes(), (a, Some(c)));
+        assert!(b.current().panes.contains(&a));
+        assert_eq!(b.panes(), &[a, c]);
         b.select(a);
         assert_eq!(b.current().active, a);
-        assert_eq!(b.current().split, Some(c));
-        assert_eq!(b.panes(), (a, Some(c)), "left/right stay put");
+        assert!(b.current().panes.contains(&c));
+        assert_eq!(b.panes(), &[a, c], "left/right stay put");
         assert_invariants(&b);
     }
 
@@ -537,8 +509,8 @@ mod tests {
         b.select(c); // focus the middle tab
         b.toggle_split(); // next after c is d
         assert_eq!(b.current().active, c);
-        assert_eq!(b.current().split, Some(d));
-        assert_eq!(b.panes(), (c, Some(d))); // c before d in list → left
+        assert!(b.current().panes.contains(&d));
+        assert_eq!(b.panes(), &[c, d]); // c before d in list → left
         assert_invariants(&b);
     }
 
@@ -550,12 +522,12 @@ mod tests {
         assert_eq!(b, before);
         b.new_tab("https://b.example/".to_string());
         b.toggle_split();
-        assert!(b.current().split.is_some());
+        assert!(b.panes().len() == 2);
         let active = b.current().active;
         b.toggle_split(); // back off
-        assert_eq!(b.current().split, None);
+        assert_eq!(b.current().panes.len(), 1);
         assert_eq!(b.current().active, active);
-        assert_eq!(b.panes(), (active, None));
+        assert_eq!(b.panes(), &[active]);
         assert_invariants(&b);
     }
 
@@ -567,12 +539,12 @@ mod tests {
         let d = b.new_tab("https://c.example/".to_string());
         b.select(a);
         b.toggle_split(); // next after a is c
-        assert_eq!(b.current().split, Some(c));
+        assert!(b.current().panes.contains(&c));
         b.select(d);
         assert_eq!(b.current().active, d);
-        assert_eq!(b.current().split, Some(c), "split pane stays visible");
+        assert!(b.current().panes.contains(&c));
         // list order a < c < d → left pane is c, right pane is d
-        assert_eq!(b.panes(), (c, Some(d)));
+        assert_eq!(b.panes(), &[d, c]);
         assert_invariants(&b);
     }
 
@@ -605,9 +577,9 @@ mod tests {
         let a = b.current().active;
         let c = b.new_tab("https://b.example/".to_string());
         b.toggle_split(); // tabs [a, c], focus c, split a
-        assert_eq!(b.current().split, Some(a));
+        assert!(b.current().panes.contains(&a));
         b.close(a); // close the unfocused split pane
-        assert_eq!(b.current().split, None);
+        assert_eq!(b.current().panes.len(), 1);
         assert_eq!(b.current().active, c);
         assert_eq!(tab_ids(b.current()), vec![c]);
         assert_invariants(&b);
@@ -621,9 +593,9 @@ mod tests {
         b.toggle_split(); // focus c, split a
         b.close(c); // close the focused pane
         assert_eq!(b.current().active, a);
-        assert_eq!(b.current().split, None);
+        assert_eq!(b.current().panes.len(), 1);
         assert_eq!(tab_ids(b.current()), vec![a]);
-        assert_eq!(b.panes(), (a, None));
+        assert_eq!(b.panes(), &[a]);
         assert_invariants(&b);
     }
 
@@ -639,8 +611,8 @@ mod tests {
         assert_eq!(t.url, "about:blank");
         assert_eq!(t.title, "New Tab");
         assert_eq!(ws.active, t.id);
-        assert_eq!(ws.split, None);
-        assert_eq!(b.panes(), (t.id, None));
+        assert_eq!(ws.panes.len(), 1);
+        assert_eq!(b.panes(), &[t.id]);
         assert_invariants(&b);
     }
 
@@ -689,12 +661,12 @@ mod tests {
             assert_eq!(ws2.tabs.len(), 1);
             assert_eq!(ws2.tabs[0].url, "about:blank");
             assert_eq!(ws2.active, ws2.tabs[0].id);
-            assert_eq!(ws2.split, None);
+            assert_eq!(ws2.panes.len(), 1);
             ws2.active
         };
         b.switch(w2);
         assert_eq!(b.current().id, w2);
-        assert_eq!(b.panes(), (t2, None));
+        assert_eq!(b.panes(), &[t2]);
         assert_invariants(&b);
     }
 

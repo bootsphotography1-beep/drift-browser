@@ -13,19 +13,22 @@ use drift_browser::{
     address,
     filter::Filter,
     idle::Idle,
-    model::{Browser, TabId},
+    layout,
+    model::{Browser, TabId, MAX_PANES},
+    preferences::{self, SidebarMode},
 };
 use serde::Deserialize;
 use serde_json::json;
 use std::{
+    cell::Cell,
     collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
 };
 use tao::{
     event::{Event as TaoEvent, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Window, WindowBuilder},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+    window::{ResizeDirection, Window, WindowBuilder, WindowId},
 };
 use url::Url;
 use wry::{
@@ -34,7 +37,27 @@ use wry::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-type Proxy = EventLoopProxy<Event>;
+type Message = (WindowId, Event);
+
+/// A page's callbacks follow it when its native view changes windows.
+#[derive(Clone)]
+struct Proxy {
+    sender: EventLoopProxy<Message>,
+    target: Rc<Cell<WindowId>>,
+}
+impl Proxy {
+    fn for_window(&self, id: WindowId) -> Self {
+        Self {
+            sender: self.sender.clone(),
+            target: Rc::new(Cell::new(id)),
+        }
+    }
+    fn send_event(&self, event: Event) -> std::result::Result<(), ()> {
+        self.sender
+            .send_event((self.target.get(), event))
+            .map_err(|_| ())
+    }
+}
 const BLANK: &str = "about:blank";
 const TICK: Duration = Duration::from_secs(5);
 
@@ -75,7 +98,16 @@ enum Command {
     Address,
     Palette,
     Sidebar,
-    Layout([Bounds; 2]),
+    Layout([Bounds; MAX_PANES]),
+    DropTab(TabId),
+    Settings,
+    SaveMode(SidebarMode),
+    CancelSettings,
+    Move,
+    Resize(String),
+    Minimize,
+    Maximize,
+    CloseWindow,
 }
 
 fn shortcut(c: char) -> Option<Command> {
@@ -94,6 +126,7 @@ fn shortcut(c: char) -> Option<Command> {
 #[serde(rename_all = "camelCase")]
 enum Observation {
     Focus,
+    Interactive,
     Dirty,
     Playing(bool),
     Scroll(u32),
@@ -114,6 +147,8 @@ struct Bounds {
     y: i32,
     width: u32,
     height: u32,
+    #[serde(default)]
+    clip: u32,
 }
 impl Bounds {
     fn rect(self) -> Rect {
@@ -130,12 +165,26 @@ struct Snapshot {
 }
 
 struct Page {
+    frame: platform::Frame,
+    #[cfg(target_os = "macos")]
+    route: Proxy,
     view: WebView,
     ready: bool,
+    revealed: bool,
     dirty: bool,
     playing: bool,
     scroll: u32,
     restore: Option<Snapshot>,
+}
+
+impl Page {
+    fn reveal(&mut self, visible: bool) -> Result<()> {
+        if !self.revealed {
+            self.frame.show(&self.view, visible)?;
+            self.revealed = true;
+        }
+        Ok(())
+    }
 }
 
 struct Shell {
@@ -148,21 +197,25 @@ struct Shell {
     model: Browser,
     idle: Idle,
     filter: Rc<Filter>,
-    bounds: [Bounds; 2],
+    bounds: [Bounds; MAX_PANES],
+    settings: bool,
+    mode: Option<SidebarMode>,
+    startup_url: Option<String>,
 }
 
 impl Shell {
-    fn visible(&self) -> [Option<TabId>; 2] {
-        let (left, right) = self.model.panes();
-        [Some(left), right]
+    fn visible(&self) -> &[TabId] {
+        self.model.panes()
     }
 
     fn create(&self, id: TabId, bounds: Bounds) -> Result<Page> {
-        let title = self.proxy.clone();
-        let load = self.proxy.clone();
-        let page = self.proxy.clone();
+        let route = self.proxy.for_window(self.window.id());
+        let title = route.clone();
+        let load = route.clone();
+        let page = route.clone();
         let builder = WebViewBuilder::new()
             .with_bounds(bounds.rect())
+            .with_visible(false)
             .with_focused(false)
             .with_navigation_handler(|url| {
                 url == BLANK || Url::parse(&url).is_ok_and(|u| address::permitted(&u))
@@ -191,10 +244,14 @@ impl Shell {
             builder.with_environment(self.chrome.environment())
         };
         let view = builder.build_as_child(&self.window)?;
-        platform::install(&view, self.filter.clone(), self.proxy.clone(), id)?;
+        platform::install(&view, self.filter.clone(), route.clone(), id)?;
         Ok(Page {
+            frame: platform::Frame::new(&view)?,
+            #[cfg(target_os = "macos")]
+            route,
             view,
             ready: false,
+            revealed: false,
             dirty: false,
             playing: false,
             scroll: 0,
@@ -204,15 +261,16 @@ impl Shell {
 
     fn layout(&self) -> Result<()> {
         for (pane, id) in self.visible().iter().enumerate() {
-            if let Some(page) = id.and_then(|id| self.pages.get(&id)) {
-                page.view.set_bounds(self.bounds[pane].rect())?;
+            if let Some(page) = self.pages.get(id) {
+                page.frame
+                    .place(&page.view, self.bounds[pane], self.window.scale_factor())?;
             }
         }
         Ok(())
     }
 
     fn sleep_hidden(&mut self) -> bool {
-        let visible: Vec<_> = self.visible().into_iter().flatten().collect();
+        let visible = self.visible().to_vec();
         let live: Vec<_> = self.pages.keys().copied().collect();
         let protected: Vec<_> = self
             .pages
@@ -240,13 +298,18 @@ impl Shell {
     fn sync(&mut self) -> Result<()> {
         self.pages.retain(|id, _| self.model.tab(*id).is_some());
         self.snapshots.retain(|id, _| self.model.tab(*id).is_some());
-        let visible = self.visible();
+        let visible = self.visible().to_vec();
         for (id, page) in &self.pages {
-            page.view.set_visible(visible.contains(&Some(*id)))?;
+            page.frame.show(
+                &page.view,
+                page.revealed && !self.settings && visible.contains(id),
+            )?;
         }
         self.sleep_hidden();
         for (pane, id) in visible.into_iter().enumerate() {
-            let Some(id) = id else { continue };
+            if self.settings {
+                break;
+            }
             if !self.pages.contains_key(&id) && self.model.tab(id).is_some_and(|t| t.url != BLANK) {
                 let page = self.create(id, self.bounds[pane])?;
                 self.pages.insert(id, page);
@@ -261,6 +324,10 @@ impl Shell {
         let ws = self.model.current();
         json!({
             "current": ws.id, "active": ws.active, "panes": self.visible(),
+            "slots": layout::slots(self.visible().len()),
+            "settings": self.settings, "mode": self.mode,
+            "mac": cfg!(target_os="macos"),
+            "maximized": self.window.is_maximized(),
             "spaces": self.model.workspaces.iter().map(|s| json!([s.id, s.name])).collect::<Vec<_>>(),
             "tabs": ws.tabs.iter().map(|t| json!({
                 "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned,
@@ -282,9 +349,10 @@ impl Shell {
             .inner_size()
             .to_logical::<i32>(self.window.scale_factor());
         Bounds {
-            x: (size.width - 520) / 2,
+            x: (size.width - 520).max(0) / 2,
             y: (size.height - 292) / 2,
-            width: 520,
+            width: size.width.clamp(1, 520) as u32,
+            clip: 0,
             height: 292,
         }
         .rect()
@@ -292,7 +360,7 @@ impl Shell {
 
     fn open_palette(&mut self) -> Result<()> {
         // Page views are native siblings. A temporary child can float over
-        // both panes without hiding them or changing their scroll positions.
+        // all panes without hiding them or changing their scroll positions.
         if self.palette.is_none() {
             let builder = chrome_builder(self.proxy.clone(), true)
                 .with_bounds(self.palette_bounds())
@@ -311,6 +379,23 @@ impl Shell {
     }
 
     fn command(&mut self, command: Command) -> Result<()> {
+        if self.settings
+            && !matches!(
+                command,
+                Command::Layout(_)
+                    | Command::Init
+                    | Command::Go(_)
+                    | Command::SaveMode(_)
+                    | Command::CancelSettings
+                    | Command::Move
+                    | Command::Resize(_)
+                    | Command::Minimize
+                    | Command::Maximize
+                    | Command::CloseWindow
+            )
+        {
+            return Ok(());
+        }
         let active = self.model.current().active;
         if !matches!(
             command,
@@ -329,12 +414,63 @@ impl Shell {
             Command::Init => {
                 trace("chrome ready");
                 self.sync()?;
-                if let Some(url) = std::env::args()
-                    .nth(1)
-                    .and_then(|s| Url::parse(&s).ok())
-                    .filter(address::permitted)
-                {
-                    self.command(Command::Go(url.to_string()))?;
+                if let Some(url) = self.startup_url.take() {
+                    self.command(Command::Go(url))?;
+                }
+            }
+            Command::Settings => {
+                self.settings = true;
+                self.chrome.focus()?;
+                self.sync()?;
+            }
+            Command::CancelSettings if self.mode.is_some() => {
+                self.settings = false;
+                self.sync()?;
+            }
+            Command::SaveMode(mode) => {
+                let saved =
+                    preferences::path().is_some_and(|path| preferences::save(&path, mode).is_ok());
+                if !saved {
+                    self.chrome.evaluate_script(
+                        "window.notice('Could not save the sidebar preference.')",
+                    )?;
+                    return Ok(());
+                }
+                self.mode = Some(mode);
+                self.settings = false;
+                self.sync()?;
+            }
+            Command::Minimize => self.window.set_minimized(true),
+            Command::Maximize => self.window.set_maximized(!self.window.is_maximized()),
+            Command::Move => {
+                let _ = self.window.drag_window();
+            }
+            Command::Resize(edge) => {
+                use ResizeDirection::*;
+                let dir = match edge.as_str() {
+                    "n" => North,
+                    "ne" => NorthEast,
+                    "e" => East,
+                    "se" => SouthEast,
+                    "s" => South,
+                    "sw" => SouthWest,
+                    "w" => West,
+                    "nw" => NorthWest,
+                    _ => return Ok(()),
+                };
+                let _ = self.window.drag_resize_window(dir);
+            }
+            Command::CancelSettings | Command::CloseWindow => {}
+            Command::DropTab(id) => {
+                if self.model.split_tab(id) {
+                    self.sync()?;
+                } else {
+                    let notice = if self.visible().len() == MAX_PANES {
+                        "window.notice('Four panes are open. Close one to split again.')"
+                    } else {
+                        "window.notice('Open another tab to use Split View.')"
+                    };
+                    self.chrome.evaluate_script(notice)?;
                 }
             }
             Command::Palette => self.open_palette()?,
@@ -425,7 +561,7 @@ impl Shell {
             | Event::Title(id, _)
             | Event::Loaded(id, _) => id,
         };
-        let visible = self.visible().contains(&Some(id));
+        let visible = self.visible().contains(&id);
         let focused = self.model.current().active == id;
         let Some(page) = self.pages.get_mut(&id) else {
             return Ok(());
@@ -450,6 +586,9 @@ impl Shell {
                 self.model.select(id);
                 self.render()?;
             }
+            Event::Page(_, Observation::Interactive) if page.ready => {
+                page.reveal(visible && !self.settings)?;
+            }
             Event::Page(_, Observation::Dirty) => page.dirty = true,
             Event::Page(_, Observation::Playing(playing)) => page.playing = playing,
             Event::Page(_, Observation::Scroll(y)) => page.scroll = y,
@@ -467,6 +606,7 @@ impl Shell {
                 tab.url = url;
                 if finished {
                     trace("page load finished");
+                    page.reveal(visible && !self.settings)?;
                     if let Some(snapshot) = page.restore.take() {
                         page.view
                             .evaluate_script(&format!("scrollTo(0,{})", snapshot.scroll))?;
@@ -516,58 +656,196 @@ fn chrome_builder(commands: Proxy, palette: bool) -> WebViewBuilder<'static> {
         })
 }
 
-pub fn run() -> Result<()> {
-    let events = EventLoopBuilder::<Event>::with_user_event().build();
-    let proxy = events.create_proxy();
-    let window = WindowBuilder::new()
-        .with_title("Drift")
+fn new_shell(
+    target: &EventLoopWindowTarget<Message>,
+    sender: EventLoopProxy<Message>,
+    model: Browser,
+    startup_url: Option<String>,
+) -> Result<Shell> {
+    let builder = WindowBuilder::new()
+        .with_visible(false)
+        .with_title("")
         .with_inner_size(tao::dpi::LogicalSize::new(1220, 800))
-        .with_min_inner_size(tao::dpi::LogicalSize::new(760, 480))
-        .build(&events)?;
-    // Keep the Tao content view intact on macOS. All layers are siblings.
+        .with_min_inner_size(tao::dpi::LogicalSize::new(420, 320));
+    #[cfg(windows)]
+    let builder = builder.with_decorations(false);
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        builder
+            .with_min_inner_size(tao::dpi::LogicalSize::new(360, 320))
+            .with_title_hidden(true)
+            .with_titlebar_transparent(true)
+            .with_fullsize_content_view(true)
+            .with_traffic_light_inset(tao::dpi::LogicalPosition::new(14., 18.))
+    };
+    let window = builder.build(target)?;
+    let proxy = Proxy {
+        sender,
+        target: Rc::new(Cell::new(window.id())),
+    };
     let chrome = chrome_builder(proxy.clone(), false)
         .with_bounds(window_bounds(&window))
         .build_as_child(&window)?;
-    chrome.focus()?;
+    #[cfg(windows)]
     platform::shortcuts(&chrome, proxy.clone())?;
-    let mut app = Shell {
+    let mode = preferences::path().and_then(|path| preferences::load(&path));
+    Ok(Shell {
         palette: None,
         pages: HashMap::new(),
         snapshots: HashMap::new(),
         chrome,
         window,
         proxy,
-        model: Browser::default(),
+        model,
         filter: Rc::new(Filter::default()),
         idle: Idle::new(Duration::from_secs(120), 2),
-        bounds: [Bounds::default(); 2],
-    };
+        bounds: [Bounds::default(); MAX_PANES],
+        mode,
+        settings: mode.is_none(),
+        startup_url,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn detach(source: &mut Shell, id: TabId, target: &EventLoopWindowTarget<Message>) -> Result<Shell> {
+    let tab = source
+        .model
+        .current()
+        .tabs
+        .iter()
+        .find(|t| t.id == id)
+        .ok_or("Unknown tab")?
+        .clone();
+    let mut child = new_shell(
+        target,
+        source.proxy.sender.clone(),
+        Browser::from_tab(tab),
+        None,
+    )?;
+    // Move the live WKWebView itself, including unsaved form state and history.
+    if let Some(page) = source.pages.get(&id) {
+        page.frame.transfer(&child.chrome)?;
+        page.route.target.set(child.window.id());
+    }
+    if let Some(page) = source.pages.remove(&id) {
+        child.pages.insert(id, page);
+    }
+    if let Some(snapshot) = source.snapshots.remove(&id) {
+        child.snapshots.insert(id, snapshot);
+    }
+    source.model.close(id);
+    if let Err(e) = source.sync() {
+        eprintln!("Could not refresh source window: {e}");
+    }
+    trace("transferred tab to native window for Wield");
+    Ok(child)
+}
+
+pub fn run() -> Result<()> {
+    let events = EventLoopBuilder::<Message>::with_user_event().build();
+    let startup = std::env::args()
+        .nth(1)
+        .and_then(|s| Url::parse(&s).ok())
+        .filter(address::permitted)
+        .map(String::from);
+    let first = new_shell(&events, events.create_proxy(), Browser::default(), startup)?;
+    #[cfg(target_os = "macos")]
+    let shortcuts = first.proxy.for_window(first.window.id());
+    #[cfg(target_os = "macos")]
+    platform::shortcuts(&first.chrome, shortcuts.clone())?;
+    first.window.set_visible(true);
+    first.chrome.focus()?;
+    let mut shells = HashMap::from([(first.window.id(), first)]);
     let mut next = Instant::now() + TICK;
-    events.run(move |event, _, flow| {
+    events.run(move |event, _target, flow| {
         if Instant::now() >= next {
             next = Instant::now() + TICK;
-            if app.sleep_hidden() {
-                let _ = app.render();
+            for shell in shells.values_mut() {
+                // A long-running document or failed navigation may never signal
+                // DOMContentLoaded. Show the runtime's surface on the next tick.
+                if !shell.settings {
+                    for id in shell.model.panes() {
+                        if let Some(page) = shell.pages.get_mut(id) {
+                            let _ = page.reveal(true);
+                        }
+                    }
+                }
+                if shell.sleep_hidden() {
+                    let _ = shell.render();
+                }
             }
         }
         *flow = ControlFlow::WaitUntil(next);
         match event {
             TaoEvent::WindowEvent {
+                window_id,
+                event: WindowEvent::CloseRequested,
+                ..
+            }
+            | TaoEvent::UserEvent((window_id, Event::Command(Command::CloseWindow))) => {
+                shells.remove(&window_id);
+                if shells.is_empty() {
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            TaoEvent::WindowEvent {
+                window_id,
+                event: WindowEvent::Focused(true),
+                ..
+            } => shortcuts.target.set(window_id),
+            TaoEvent::WindowEvent {
+                window_id,
                 event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
                 ..
             } => {
-                let _ = app.chrome.set_bounds(window_bounds(&app.window));
+                if let Some(shell) = shells.get(&window_id) {
+                    let _ = shell.chrome.set_bounds(window_bounds(&shell.window));
+                    let script = format!("window.maximized?.({})", shell.window.is_maximized());
+                    let _ = shell.chrome.evaluate_script(&script);
+                }
             }
-            TaoEvent::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
-            } => *flow = ControlFlow::Exit,
-            TaoEvent::UserEvent(event) => {
-                if let Err(error) = app.handle(event) {
+            TaoEvent::UserEvent((window_id, event)) => {
+                #[cfg(target_os = "macos")]
+                let at_cap = shells.len() >= MAX_PANES;
+                let Some(shell) = shells.get_mut(&window_id) else {
+                    return;
+                };
+                #[cfg(target_os = "macos")]
+                if let Event::Command(Command::DropTab(id)) = event {
+                    if !shell.settings && drift_browser::wield::enabled() {
+                        if at_cap {
+                            let _ = shell.chrome.evaluate_script(
+                                "window.notice('Four windows are open. Close one to split again.')",
+                            );
+                            return;
+                        }
+                        match detach(shell, id, _target) {
+                            Ok(child) => {
+                                child.window.set_visible(true);
+                                let _ = child.chrome.focus();
+                                shells.insert(child.window.id(), child);
+                                return;
+                            }
+                            Err(error) => eprintln!("Drift: {error}. Using in-window split."),
+                        }
+                    }
+                }
+                let saved = matches!(event, Event::Command(Command::SaveMode(_)));
+                if let Err(error) = shell.handle(event) {
                     eprintln!("Drift: {error}");
-                    let _ = app
+                    let _ = shell
                         .chrome
                         .evaluate_script("window.notice('This action could not be completed.')");
+                } else if saved && !shell.settings {
+                    let mode = shell.mode;
+                    for (id, other) in shells.iter_mut() {
+                        if *id != window_id {
+                            other.mode = mode;
+                            let _ = other.render();
+                        }
+                    }
                 }
             }
             _ => {}

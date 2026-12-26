@@ -1,15 +1,25 @@
-# Drift v0 architecture
+# Drift v0.2 architecture
 
 Drift runs one Tao event loop. Rust owns tab identity, workspace selection, geometry, filtering, and the lifetime of native views. Wry calls WebView2 on Windows and WKWebView on macOS. The operating system supplies and updates the rendering engine. The app ships no Electron, Chromium or Firefox distribution. Extensions are out of scope for v1.
 
 ## Composition and trust
 
-The window has a local chrome view, zero to two visible page views, and a temporary command view. Blank tabs use the local view. The palette is a separate native child so it can appear above two native pages without changing either viewport. Dismissing it drops that handle. Local HTML, CSS and JavaScript compile into the executable. No front-end server or JavaScript package manager is required.
+Each window has a local chrome view, zero to four visible page views, and a temporary command view. Blank tabs use the local view. The palette is a separate native child so it can appear above all native pages without resizing them. Dismissing it drops that handle. Local HTML, CSS and JavaScript compile into the executable. No front-end server or JavaScript package manager is required.
 
 - The local document allows one initial navigation. WebView2 reports its in-memory HTML as a data URL. The local content security policy forbids network assets, frames, forms and base URL changes. Tab titles and labels go into text nodes. Only local documents can submit browser commands.
-- Native callbacks post events to Tao. A page can report only focus, scroll, media activity and possible edits. Treat these as untrusted hints. A report is scoped to its source tab. A hidden view cannot take focus. Remote documents never receive the local command handler.
-- Navigation accepts HTTP and HTTPS without embedded credentials. Explicit searches use DuckDuckGo. Drift sends no suggestions while typing. New windows and downloads are disabled in this scaffold. The engine owns certificates, site storage, process isolation and web compatibility. Workspaces share site data.
-- The library contains deterministic state and policy modules. A workspace always has a tab. A split retains its second page while a third tab replaces the focused page. Switching focus within a pair preserves the left-to-right order. Closing the last tab creates a fresh blank tab. Pins affect presentation within a workspace.
+- Native callbacks post events to Tao. A page can report only document readiness, focus, scroll, media activity and possible edits. Treat these as untrusted hints. A report is scoped to its source tab. A hidden view cannot take focus. Remote documents never receive the local command handler.
+- Navigation accepts HTTP and HTTPS without embedded credentials. Explicit searches use DuckDuckGo. Drift sends no suggestions while typing. Page-initiated pop-ups and downloads are disabled in this scaffold. The engine owns certificates, site storage, process isolation and web compatibility. Workspaces share site data.
+- The library contains deterministic state and policy modules. A workspace always has a tab. Each workspace owns one to four distinct visible tab IDs including the active tab. Selecting another visible pane preserves their order. Selecting a hidden tab replaces the focused pane. Closing the last tab creates a fresh blank tab. Pins affect presentation within a workspace.
+
+## Chrome and window layout
+
+Slate follows the system through the live CSS media query for preferred color scheme. The navigation row reserves an empty logo slot and a drag area. macOS keeps the traffic lights on a transparent title bar with full-size content. Windows uses a frameless Tao window with chrome buttons for native minimize, maximize, restore and close commands and resize targets along the edges.
+
+The first-run dialog and Sidebar settings share a preview. Saving replaces a single JSON file at `%LOCALAPPDATA%/Drift/preferences.json` or `~/Library/Application Support/Drift/preferences.json` and updates other open windows. Missing or invalid preferences reopen setup. The file stores only the sidebar behavior. Push narrows the native page while Overlay clips its left edge with a Windows region or a containing NSView. The page keeps its viewport width in Overlay.
+
+Rust supplies the occupied cells on a 2 × 2 grid. The first split bisects the window vertically. The third pane goes below the second and the fourth below the first. A fifth drop leaves the set unchanged. Pointer capture keeps the drag with the sidebar when it crosses native page bounds. The local view reports animated rectangles through ResizeObserver. Rust places the corresponding native children, leaving an eight-pixel gap for each accessible separator.
+
+On a Mac drag, Drift checks the Wield app bundle, the current user's running executable excluding the calculator worker, and the explicit `windowManagementEnabled` flag. Drift only reads Wield state. Missing or ambiguous evidence uses in-window splitting, as does Windows. With Wield active, Drift creates a real window, moves the WKWebView container and its callback route or sleeping snapshot, and closes the source tab. Native window creation failure falls back to splitting. The app caps these windows at four. Wield decides the layout. The flag is a proxy for automatic tiling, so a standalone window remains usable if Wield declines it. The minimum Mac window is 360 × 320 points.
 
 ## Memory policy
 
@@ -39,4 +49,4 @@ Use release builds on each machine with the same display size, idle period and f
 
 ## Design status
 
-The working direction is Slate, with a dark rail that expands on hover and a centered command palette. Keep the query anchored as results change, soften the scroll edge and show immediate press feedback. These choices draw on Sean Galt's [search study](https://x.com/seanaiux/status/2135861004319744284), Michael Nowak's [quiet control details](https://x.com/mnowakdesign/status/2131418498484375829) and Emil Kowalski's interaction guidance. Transitions use `cubic-bezier(0.65, 0, 0.35, 1)`. The split handle tracks the pointer directly and accepts arrow keys. Reduced motion disables transitions. The compact rail, divider styling and color preferences remain adjustable.
+The working direction is Slate, with a system-colored rail that expands on hover and a centered command palette. Keep the query anchored as results change, soften the scroll edge and show immediate press feedback. These choices draw on Sean Galt's [search study](https://x.com/seanaiux/status/2135861004319744284), Michael Nowak's [quiet control details](https://x.com/mnowakdesign/status/2131418498484375829) and Emil Kowalski's interaction guidance. Transitions use `cubic-bezier(0.65, 0, 0.35, 1)`. The split handle tracks the pointer directly and accepts arrow keys. Reduced motion disables transitions. The grip appears on hover, keyboard focus or an active drag.
