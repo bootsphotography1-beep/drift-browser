@@ -417,15 +417,26 @@ p {
   background: var(--selected);
 }
 .inks .opt {
-  padding: 13px 14px 12px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 9px 14px;
 }
+.sw {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  forced-color-adjust: none;
+}
+/* Room for two characters, so the swatches of one column line up. */
 .inks .k {
-  display: block;
-  font-size: 42px;
-  line-height: 46px;
-  color: var(--sw);
-  margin-bottom: 7px;
+  min-width: 2.04em;
+  font-size: 34px;
+  line-height: 42px;
   letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 .two {
   display: grid;
@@ -636,7 +647,6 @@ p {
   .inks .k {
     font-size: 32px;
     line-height: 34px;
-    margin-bottom: 3px;
   }
   .inks .opt {
     padding: 9px 12px;
@@ -758,21 +768,19 @@ kbd {
   color: var(--muted);
 }
 .sr .inks {
-  grid-template-columns: repeat(6, 1fr);
   gap: 6px;
 }
 .sr .inks .opt {
-  padding: 9px 4px 8px;
-  text-align: center;
+  gap: 10px;
+  padding: 6px 8px;
+}
+.sr .inks .sw {
+  width: 16px;
+  height: 16px;
 }
 .sr .inks .k {
-  font-size: 25px;
+  font-size: 23px;
   line-height: 30px;
-  margin: 0;
-}
-.sr .inks .opt small {
-  font-size: 12px;
-  line-height: 15px;
 }
 .seg {
   position: relative;
@@ -842,8 +850,5 @@ kbd {
   .sr {
     grid-template-columns: 1fr;
     gap: 10px;
-  }
-  .sr .inks {
-    grid-template-columns: repeat(3, 1fr);
   }
 }

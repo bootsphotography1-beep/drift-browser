@@ -25,7 +25,7 @@ const letterUI = (() => {
     other: "somewhere else",
   };
   const words = {
-    theme: () => THEMES[prefs.theme].name + " " + THEMES[prefs.theme].gloss,
+    theme: () => THEMES[prefs.theme].kanji,
     appearance: () =>
       ({ light: "daylight", dark: "lamplight" })[prefs.appearance] || "the sky outside",
     font: () => (FONTS[prefs.font] || FONTS.plain).word,
@@ -35,7 +35,7 @@ const letterUI = (() => {
     heard: () => HEARD_WORD[prefs.heard_from] || "somewhere",
   };
   const poem = () => [
-    `I write in ${words.theme()},`,
+    `I write in ${THEMES[prefs.theme].name} ${THEMES[prefs.theme].gloss},`,
     `in ${words.font()},`,
     `on ${words.glass()},`,
     `by ${words.appearance()}.`,
@@ -51,7 +51,7 @@ const letterUI = (() => {
   const PAGES = [
     {
       id: "ink",
-      say: `I write in ${w("theme")},<br>by ${w("appearance")}.`,
+      say: `I write in ${w("theme").replace("><", ' lang="ja"><')},<br>by ${w("appearance")}.`,
       note: "The ink colors the whole window.",
       pick: () =>
         group("inks", "Ink", ...inkTiles()) +

@@ -22,12 +22,13 @@ const radio = (k, v, body, cls = "opt", label = "") =>
   `<button class="${cls}" role="radio" data-k="${k}" data-v="${v}" aria-checked="false" tabindex="-1"${label ? ` aria-label="${label}"` : ""}>${body}</button>`;
 const group = (cls, label, ...r) =>
   `<div class="${cls}" role="radiogroup" aria-label="${label}" style="--n:${r.length}">${r.join("")}</div>`;
-const inkTiles = (small) =>
+// A swatch and its name in kanji. Screen readers get the reading and the color.
+const inkTiles = () =>
   Object.entries(THEMES).map(([k, t]) =>
     radio(
       "theme",
       k,
-      `<span class="k" lang="ja" style="--sw:light-dark(${t.light.mark},${t.dark.mark})">${t.kanji}</span><small>${small ? t.name : t.name + ", " + t.gloss}</small>`,
+      `<i class="sw" style="background:light-dark(${t.light.mark},${t.dark.mark})"></i><span class="k" lang="ja">${t.kanji}</span>`,
       "opt",
       `${t.name}, ${t.gloss}`,
     ),
@@ -179,7 +180,7 @@ function dropdown({ trigger, items: list, current, pick, room = () => 400, chev,
 const ENGINES = { google: "Google", bing: "Bing", duckduckgo: "DuckDuckGo", brave: "Brave" };
 const settings = el(`<div class="set"><div class="in"><header><h1>Settings</h1><span></span></header>
 <div class="sr"><div><b>Appearance</b></div>${group("seg", "Appearance", ...["system","light","dark"].map(v => radio("appearance", v, v[0].toUpperCase()+v.slice(1), "s")))}</div>
-<div class="sr"><div><b>Ink</b><small>Colors the whole window</small></div>${group("inks", "Ink", ...inkTiles(1))}</div>
+<div class="sr"><div><b>Ink</b><small>Colors the whole window</small></div>${group("inks", "Ink", ...inkTiles())}</div>
 <div class="sr"><div><b>Font</b><small>Tabs, menus and address bar</small></div>${group("seg faces", "Font", ...[["plain","Work Sans"],["book","Literata"],["pencil","Klee One"]].map(([v,t]) => radio("font", v, `<span data-face="${v}">${t}</span>`, "s", t)))}</div>
 <div class="sr"><div><b>Search engine</b><small>For words, not addresses</small></div>${group("seg", "Search engine", ...Object.entries(ENGINES).map(([v,t]) => radio("search", v, t, "s")))}</div>
 <div class="sr"><div><b>Tabs</b><small>Side list or top bar</small></div>${group("seg", "Tab position", radio("tabs", "side", "Side", "s"), radio("tabs", "top", "Top", "s"))}</div>

@@ -486,6 +486,13 @@ def setup(exe, url):
             )
 
             turn(app, lambda: click(app, "#letter .begin .btn"), 1)
+            named = (
+                "[...document.querySelectorAll('.inks .opt')].every(o=>!/[a-zō]/i.test(o.innerText)"
+                " && o.querySelector('.sw').offsetWidth>0 && /, /.test(o.ariaLabel))"
+            )
+            assert j(
+                "document.querySelectorAll('#letter .inks .opt').length===6 && " + named
+            )
             for choice, value, test in [
                 ("theme", "asagi", "prefs.theme==='asagi'"),
                 ("appearance", "light", "prefs.appearance==='light' && !isNight()"),
@@ -627,6 +634,10 @@ def ui(exe, url):
             )
             j("send('settings')")
             app.check("active().url==='floe:settings'")
+            assert j(
+                "document.querySelectorAll('.set .inks .opt').length===6 && "
+                "[...document.querySelectorAll('.set .inks .opt')].every(o=>!/[a-zō]/i.test(o.innerText) && !!o.ariaLabel)"
+            )
             j("""document.querySelector(".set [data-k=glass][data-v='1']").click()""")
             app.check("state.prefs.glass && glass")
             j('send("closeActive")')

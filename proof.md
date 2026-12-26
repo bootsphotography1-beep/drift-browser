@@ -313,3 +313,9 @@ PASS reduced floe: gust closing=true frames=16 elapsed_us=130163
 Live sites on Windows: Google results, GitHub, Hacker News, BBC, MDN, Reddit, Stack Overflow and Apple each showed their own icon. example.com, which has none, showed the globe. Words typed in the address bar opened `https://www.google.com/search?q=drift+ice+season`. On macOS a debug build saved GitHub's icon to `icons.json`.
 
 Not checked: how setup, fonts and icons look on a Mac, screens above 100% scaling, screen readers, real mouse and touch hardware, searches on the live Bing, DuckDuckGo and Brave sites, and a repeat of the 130 s memory soak.
+
+### Ink picker in kanji only
+
+Setup and Settings show a round swatch beside the kanji. The heading of the ink page names the ink in kanji too. The reading and the color, such as "Gunjō, ultramarine", stay in each button's `aria-label`. `perf.py --setup` and `--ui` assert six inks without Latin letters and with a label. All four UI runs, clippy and the 74 + 9 Windows tests passed again.
+
+Not checked: this picker on a Mac, with a screen reader or in a high-contrast theme.

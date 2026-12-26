@@ -77,6 +77,10 @@ body:not(.glass) #letter .sheet {
   font-family: var(--fu), var(--fd), serif;
   letter-spacing: -0.02em;
 }
+#letter .w[lang="ja"] {
+  font-family: var(--fk), var(--fi);
+  font-weight: 400;
+}
 #letter .w.none {
   color: var(--muted);
 }
@@ -108,23 +112,6 @@ body:not(.glass) #letter .sheet {
 }
 #letter .inks {
   gap: 10px;
-}
-#letter .inks .opt {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  gap: 14px;
-  padding: 9px 16px;
-}
-#letter .inks .k {
-  margin: 0;
-  font-size: 34px;
-  line-height: 42px;
-}
-#letter .inks small {
-  margin: 0;
-  font-size: 14px;
-  color: var(--ink);
 }
 #letter .seg {
   background: color-mix(in srgb, var(--sunken) 74%, transparent);
@@ -447,13 +434,6 @@ body:not(.glass) #letter .sheet {
   }
   #letter .blank {
     flex: 1 1 100%;
-  }
-  #letter .inks .opt {
-    gap: 10px;
-    padding-inline: 12px;
-  }
-  #letter .inks .k {
-    white-space: nowrap;
   }
   #letter .seg button {
     font-size: 13px;
