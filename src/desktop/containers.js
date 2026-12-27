@@ -19,7 +19,7 @@ function boxForm(item, close) {
     <div class="hues" role="radiogroup" aria-label="Color">${Object.keys(COLORS)
       .map((c) => `<button type="button" role="radio" data-hue="${c}" aria-label="${c}" title="${c}">${dab(`var(--box-${c})`)}${I.check}</button>`)
       .join("")}</div>
-    <p>Tabs and sign-ins stay separate.</p>
+    <p role="alert"></p>
     <div class="acts"><button type="button" class="erase">Delete</button><button type="button" class="cancel">Cancel</button><button class="save"></button></div></form>`);
   const one = (s) => form.querySelector(s),
     [who, input, hues, note, erase, save] = [".who .ic", "input", ".hues", "p", ".erase", ".save"].map(one);
@@ -487,6 +487,7 @@ function wheelEnd() {
   }
 }
 function onWheel(e) {
+  if (state.mac && (e.deltaX || e.deltaMode === 0)) return; // AppKit owns precise horizontal gestures.
   if (last() < 1 || drag) return;
   const upright = Math.abs(e.deltaY) > Math.abs(e.deltaX) && !e.shiftKey,
     d = upright ? 0 : e.deltaX || e.deltaY;
@@ -540,6 +541,19 @@ function onWheel(e) {
 }
 // Only the top bar swipes. The list at the side scrolls without waiting for this.
 const swipes = (on) => (on ? sidebar.addEventListener : sidebar.removeEventListener).call(sidebar, "wheel", onWheel, { passive: false });
+
+window.containerStep = (step) => {
+  if (!state || state.setup || state.detached || state.menu || containers.on || mode || drag || held || last() < 1) return;
+  const next = boxAt() + step;
+  if (next < 0 || next > last()) return;
+  if (!across() && !reduced()) {
+    $("scroll").animate(
+      [{ transform: `translateX(${12 * step}px)`, opacity: 0.55 }, { transform: "none", opacity: 1 }],
+      { duration: 240, easing: "cubic-bezier(0.65, 0, 0.35, 1)" },
+    );
+  }
+  goTo(next);
+};
 // With a mouse or a finger, the highlight itself can be dragged.
 let grab = null;
 dock.onpointerdown = (e) => {

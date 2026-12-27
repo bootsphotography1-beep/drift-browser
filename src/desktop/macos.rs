@@ -133,6 +133,7 @@ pub fn raise(view: &WebView) -> Result<()> {
 }
 
 pub fn shortcuts(_: &WebView, proxy: Proxy) -> Result<()> {
+    trackpad(proxy.clone())?;
     // The app-local monitor follows the focused Tao window.
     let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
         // AppKit provides a valid event for the duration of the callback.
@@ -157,6 +158,127 @@ pub fn shortcuts(_: &WebView, proxy: Proxy) -> Result<()> {
     }
     .ok_or("AppKit could not register keyboard shortcuts")?;
     Ok(())
+}
+
+#[derive(Default)]
+struct Stroke {
+    dx: f64,
+    dy: f64,
+}
+
+impl Stroke {
+    fn step(&self) -> Option<i8> {
+        (self.dx.abs() >= 48.0 && self.dx.abs() > self.dy * 1.8).then_some(if self.dx < 0.0 {
+            1
+        } else {
+            -1
+        })
+    }
+}
+
+fn trackpad(proxy: Proxy) -> Result<()> {
+    use objc2_app_kit::NSEventPhase as Phase;
+    let active = std::cell::RefCell::new(None);
+    let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
+        // Observe only. WebKit still receives the complete native sequence.
+        let e = unsafe { event.as_ref() };
+        let phase = e.phase();
+        let mut gesture = active.borrow_mut();
+        if !e.hasPreciseScrollingDeltas()
+            || !e.momentumPhase().is_empty()
+            || phase.contains(Phase::Cancelled)
+            || e.modifierFlags()
+                .intersects(Flags::Command | Flags::Shift | Flags::Option | Flags::Control)
+        {
+            *gesture = None;
+            return event.as_ptr();
+        }
+        if phase.contains(Phase::Began) {
+            *gesture = Some((e.locationInWindow(), proxy.target.get(), Stroke::default()));
+        }
+        if let Some((point, window, stroke)) = gesture.as_mut() {
+            stroke.dx += e.scrollingDeltaX();
+            stroke.dy += e.scrollingDeltaY().abs();
+            if phase.contains(Phase::Ended) {
+                if let Some(step) = stroke.step().filter(|_| *window == proxy.target.get()) {
+                    let _ = proxy.send_event(Event::Swipe(point.x, point.y, step));
+                }
+                *gesture = None;
+            }
+        }
+        event.as_ptr()
+    });
+    unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &handler)
+    }
+    .ok_or("AppKit could not observe trackpad gestures")?;
+    Ok(())
+}
+
+impl super::Shell {
+    pub(super) fn swipe(&self, x: f64, bottom: f64, step: i8) -> Result<()> {
+        if self.setup || self.detached || self.menu.is_some() || self.model.workspaces.len() < 2 {
+            return Ok(());
+        }
+        let y = f64::from(self.window.inner_size().height) / self.window.scale_factor() - bottom;
+        let space = self.model.current().id;
+        let hit = self.placed.iter().find(|p| {
+            let b = p.bounds;
+            let [l, t, r, d] = b.clip;
+            let (u, v) = (x - f64::from(b.x), y - f64::from(b.y));
+            u >= f64::from(l)
+                && v >= f64::from(t)
+                && u < f64::from(b.width.saturating_sub(r))
+                && v < f64::from(b.height.saturating_sub(d))
+        });
+        if let Some(p) = hit {
+            let Some(page) = self.pages.get(&p.id) else {
+                return Ok(());
+            };
+            let web = page.view.webview();
+            if unsafe {
+                if step < 0 {
+                    web.canGoBack()
+                } else {
+                    web.canGoForward()
+                }
+            } {
+                return Ok(());
+            }
+            let id = p.id;
+            let route = self.proxy.sender.clone();
+            let window = self.window.id();
+            let test = swipe_test(x - f64::from(p.bounds.x), y - f64::from(p.bounds.y));
+            page.view
+                .evaluate_script_with_callback(&test, move |answer| {
+                    if answer == "true" {
+                        let _ = route.send_event((window, Event::SwipeAllowed(space, id, step)));
+                    }
+                })?;
+        } else {
+            self.chrome.evaluate_script(&format!(
+                "if ({}) window.containerStep({step})",
+                swipe_test(x, y)
+            ))?;
+        }
+        Ok(())
+    }
+}
+
+fn swipe_test(x: f64, y: f64) -> String {
+    format!("({})({x},{y})", include_str!("swipe.js"))
+}
+
+#[test]
+fn deliberate_horizontal_strokes() {
+    for (dx, dy, step) in [
+        (-62., 3., Some(1)),
+        (52., 1., Some(-1)),
+        (40., 0., None),
+        (60., 58., None),
+    ] {
+        assert_eq!(Stroke { dx, dy }.step(), step);
+    }
 }
 
 pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> Result<()> {
@@ -325,6 +447,23 @@ impl Drop for Frame {
 
 pub fn containers(_: &WebView) -> bool {
     objc2::available!(macos = 14.0)
+}
+
+pub fn verify_store(view: &WebView, expected: Option<[u8; 16]>) -> Result<()> {
+    // Reject an unexpected fallback to the default store before loading any URL.
+    unsafe {
+        let store = view.webview().configuration().websiteDataStore();
+        if !store.isPersistent() {
+            return Err("WebKit selected a temporary store".into());
+        }
+        if objc2::available!(macos = 14.0) {
+            let actual = store.identifier().map(|uuid| uuid.as_bytes());
+            if actual != expected {
+                return Err("Unexpected WebKit container store".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn delete_store(

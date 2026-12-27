@@ -12,27 +12,47 @@
 .ice { z-index: -1; --tint: color-mix(in srgb, var(--canvas) 46%, transparent); --fog: 14px }
 .ice > i { opacity: var(--on) }
 .ice .fall { box-shadow: 0 1px 2px var(--shadow), 0 24px 48px -20px var(--fall), 0 8px 18px -10px var(--fall) }
-.ice .lens { backdrop-filter: var(--lens, blur(10px)) saturate(1.3); background: light-dark(#ffffff1f, color-mix(in srgb, var(--canvas) var(--clear, 30%), transparent)) }
+.ice .lens { -webkit-backdrop-filter: var(--lens, blur(10px)) saturate(1.3); backdrop-filter: var(--lens, blur(10px)) saturate(1.3); background: light-dark(#ffffff1f, color-mix(in srgb, var(--canvas) var(--clear, 30%), transparent)) }
 .ice .frost {
+  -webkit-backdrop-filter: blur(var(--fog)) saturate(1.45);
   backdrop-filter: blur(var(--fog)) saturate(1.45);
   background: var(--tint);
+  background-clip: padding-box;
   --edge: 12px;
+  -webkit-mask: linear-gradient(90deg, transparent, #000 var(--edge), #000 calc(100% - var(--edge)), transparent), linear-gradient(transparent, #000 var(--edge), #000 calc(100% - var(--edge)), transparent);
   mask: linear-gradient(90deg, transparent, #000 var(--edge), #000 calc(100% - var(--edge)), transparent), linear-gradient(transparent, #000 var(--edge), #000 calc(100% - var(--edge)), transparent);
+  -webkit-mask-composite: source-in;
   mask-composite: intersect;
 }
 /* One light, from above and to the left, and its answer in the opposite corner. */
-.ice .rim { box-shadow: inset 0 0 22px -8px var(--lift-low), inset 0 1.5px 1px -1px var(--lift) }
+.ice .rim { box-shadow: inset 0 0 22px -8px var(--lift-low), inset 0 1px 0 var(--lift) }
 .ice .rim::before, .ice .rim::after {
-  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.25px;
+  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px;
   background: linear-gradient(142deg, var(--lift), var(--lift-low) 22%, light-dark(#ffffff33, #ffffff12) 48%, var(--lift-low) 78%, var(--lift));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
 }
 .ice .rim::after {
-  padding: 1.75px; opacity: var(--lit, 0);
+  padding: 2px; opacity: var(--lit, 0);
   background: radial-gradient(140px circle at var(--mx, 24%) var(--my, 0%), light-dark(#fff, #ffffffd9), transparent);
 }
+/* On macOS WKWebView, stacking two backdrop-filters with mask-composite: intersect
+   and fractional rim padding leaks 1 px pink compositing seams from the sky behind.
+   Use a single unified frosted layer with clean integer inset highlights. */
+body.mac .ice .lens { display: none }
+body.mac .ice .frost {
+  inset: 0; border-radius: inherit;
+  -webkit-mask: none; mask: none;
+  -webkit-backdrop-filter: blur(var(--fog)) saturate(1.25);
+  backdrop-filter: blur(var(--fog)) saturate(1.25);
+  transform: translateZ(0);
+}
+body.mac .ice .rim { box-shadow: inset 0 0 22px -8px var(--lift-low), inset 0 1px 0 var(--lift), inset 0 0 0 1px var(--lift-low) }
+body.mac .ice .rim::before { display: none }
+body.mac .ice .rim::after { padding: 1px }
 body:not(.glass) .ice .lens { display: none }
-body:not(.glass) .ice .frost { backdrop-filter: none; background: var(--raised); mask: none }
+body:not(.glass) .ice .frost { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--raised); -webkit-mask: none; mask: none }
 
 /* ---------- drops of ink ---------- */
 /* Wet, round, and lit by the same sun as the glass. */
@@ -51,7 +71,42 @@ body:not(.glass) .ice .frost { backdrop-filter: none; background: var(--raised);
 #scenery.steady { transition: opacity 480ms var(--s), filter 1100ms var(--s) }
 /* Settings stand in front of the same evening, out of focus. */
 #scenery.on.calm { filter: blur(46px) saturate(1.35); transform: scale(1.14) }
+/* Subtle living evening: soft sun halo breath and slow cloud mist drift,
+   compositor-only, paused on webpages, Settings (.calm) and reduced motion. */
+#scenery .sky-glow, #scenery .sky-clouds {
+  position: absolute; inset: -10%; pointer-events: none; opacity: 0;
+  transition: opacity 480ms var(--s);
+}
+#scenery .sky-glow {
+  background: radial-gradient(38% 34% at 71.5% 60%, light-dark(#ffe6b838, #ffaa6e2e), transparent 72%);
+  transform-origin: 71.5% 60%;
+  animation: none;
+}
+#scenery .sky-clouds {
+  background:
+    radial-gradient(36% 6% at 24% 28%, light-dark(#fff2e633, #f3a68c1a), transparent 70%),
+    radial-gradient(42% 7% at 64% 40%, light-dark(#ffe8d22e, #ffb48a18), transparent 72%),
+    radial-gradient(28% 5% at 44% 52%, light-dark(#fff5ea29, #d99aa814), transparent 70%);
+  animation: none;
+}
+#scenery.living .sky-glow {
+  opacity: 1;
+  animation: sky-breathe 14s var(--s) infinite alternate;
+}
+#scenery.living .sky-clouds {
+  opacity: 1;
+  animation: sky-drift 42s var(--s) infinite alternate;
+}
+@keyframes sky-breathe {
+  from { opacity: .55; transform: scale(.96) }
+  to { opacity: 1; transform: scale(1.06) }
+}
+@keyframes sky-drift {
+  from { transform: translate3d(-2.2%, 0, 0) }
+  to { transform: translate3d(2.2%, -.6%, 0) }
+}
 #air { position: absolute; inset: 0; width: 100%; height: 100% }
 @media (prefers-reduced-motion: reduce) {
   #scenery { transition: opacity 160ms; transform: none !important }
+  #scenery :is(.sky-glow, .sky-clouds) { animation: none !important; opacity: 0 !important }
 }

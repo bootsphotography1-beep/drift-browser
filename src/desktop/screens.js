@@ -88,7 +88,9 @@ function choose(k, v, from) {
     applyPreferences();
     send({ preferences: prefs });
   };
-  if (!from || !["theme", "appearance"].includes(k) || !document.startViewTransition || reduced()) return act();
+  // A root snapshot captures every landscape canvas twice on Retina screens.
+  // The swatches and tint already animate without freezing the live scene.
+  if (state.setup || state.mac || !from || !["theme", "appearance"].includes(k) || !document.startViewTransition || reduced()) return act();
   const r = (from.querySelector(".sw") || from).getBoundingClientRect(),
     x = r.x + r.width / 2,
     y = r.y + r.height / 2,
@@ -117,7 +119,7 @@ function wireChoices(view) {
   });
 }
 function startPage(id) {
-  const page = el(`<div class="start"><div class="col"><h2 class="disp">take me to</h2><form><input aria-label="Search or enter address" placeholder="Search ${ENGINES[prefs.search]} or enter address" autocomplete="off" spellcheck="false"></form></div></div>`);
+  const page = el(`<div class="start"><div class="col"><h2 class="disp">take me to</h2><form><input aria-label="Search or enter address" placeholder="${ENGINES[prefs.search]} or address" autocomplete="off" spellcheck="false"></form></div></div>`);
   const input = page.querySelector("input");
   const form = page.querySelector("form");
   form.prepend(glyph("search"));

@@ -1,56 +1,164 @@
 //! Only the main window owns the durable session. No webview handle, cookie,
-//! or onboarding answer is serialized with tabs.
+//! or onboarding answer is serialized with tabs. Saved pins are also stored
+//! separately in `pins.json` so they survive close-all and restarts even when
+//! session restore is disabled.
 use super::{address, preferences, Browser, Url, BLANK, SETTINGS};
-use std::{fs, io, path::PathBuf};
+use floe::model::{ContainerPins, COLORS};
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 fn path() -> Option<PathBuf> {
     preferences::path().map(|p| p.with_file_name("session.json"))
 }
 
+fn allowed_url(url: &str) -> bool {
+    url == BLANK || url == SETTINGS || Url::parse(url).is_ok_and(|u| address::permitted(&u))
+}
+
 fn decode(bytes: &[u8]) -> Option<Browser> {
     let model: Browser = serde_json::from_slice(bytes).ok()?;
     if !model.valid()
-        || model.workspaces.iter().flat_map(|w| &w.tabs).any(|tab| {
-            tab.url != BLANK
-                && tab.url != SETTINGS
-                && !Url::parse(&tab.url).is_ok_and(|url| address::permitted(&url))
-        })
+        || model
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .any(|tab| !allowed_url(&tab.url))
     {
         return None;
     }
     Some(model)
 }
 
-pub fn load() -> io::Result<Browser> {
-    let Some(path) = path() else {
-        return Ok(Browser::first_run());
-    };
-    match fs::read(&path) {
+fn decode_pins(bytes: &[u8]) -> Option<Vec<ContainerPins>> {
+    let entries: Vec<ContainerPins> = serde_json::from_slice(bytes).ok()?;
+    let mut personal = 0usize;
+    let mut profiles = HashSet::new();
+    for entry in &entries {
+        if !COLORS.contains(&entry.color.as_str()) {
+            return None;
+        }
+        match entry.profile {
+            None => {
+                personal += 1;
+                if personal > 1 {
+                    return None;
+                }
+            }
+            Some(p) => {
+                if !profiles.insert(p) {
+                    return None;
+                }
+            }
+        }
+        if entry.pins.iter().any(|pin| !allowed_url(&pin.url)) {
+            return None;
+        }
+    }
+    Some(entries)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&tmp, bytes)?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
+fn load_pins_from(path: &Path) -> io::Result<Vec<ContainerPins>> {
+    match fs::read(path) {
         Ok(bytes) => {
-            if let Some(model) = decode(&bytes) {
-                return Ok(model);
+            if let Some(pins) = decode_pins(&bytes) {
+                return Ok(pins);
             }
             fs::rename(
-                &path,
+                path,
                 path.with_extension(format!("invalid-{}", uuid::Uuid::new_v4())),
             )?;
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
-    Ok(Browser::first_run())
+    Ok(Vec::new())
+}
+
+fn load_from(session_path: &Path, pins_path: &Path, restore_session: bool) -> io::Result<Browser> {
+    match fs::read(session_path) {
+        Ok(bytes) => {
+            if let Some(model) = decode(&bytes) {
+                // A crash after committing the session can leave an older pin
+                // backup. Never revive removed pins or deleted containers.
+                return Ok(if restore_session {
+                    model
+                } else {
+                    Browser::from_saved_pins(&model.saved_pins())
+                });
+            }
+            fs::rename(
+                session_path,
+                session_path.with_extension(format!("invalid-{}", uuid::Uuid::new_v4())),
+            )?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let saved_pins = load_pins_from(pins_path)?;
+    if !restore_session {
+        return Ok(Browser::from_saved_pins(&saved_pins));
+    }
+    let mut model = Browser::first_run();
+    model.merge_pins(&saved_pins);
+    Ok(model)
+}
+
+fn save_to(session_path: &Path, pins_path: &Path, model: &Browser) -> io::Result<()> {
+    write_atomic(session_path, &serde_json::to_vec(model)?)?;
+    write_atomic(pins_path, &serde_json::to_vec(&model.saved_pins())?)?;
+    Ok(())
+}
+
+pub fn load() -> io::Result<Browser> {
+    let Some(path) = path() else {
+        return Ok(Browser::first_run());
+    };
+    let pins_path = path.with_file_name("pins.json");
+    load_from(&path, &pins_path, true)
 }
 
 pub fn save(model: &Browser) -> io::Result<()> {
     if let Some(path) = path() {
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&tmp, serde_json::to_vec(model)?)?;
-        fs::rename(tmp, path)?;
+        let pins_path = path.with_file_name("pins.json");
+        save_to(&path, &pins_path, model)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+struct TestDir(PathBuf);
+
+#[cfg(test)]
+impl TestDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "floe-session-{name}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 #[test]
@@ -65,6 +173,116 @@ fn restores_pins_and_stable_profiles_and_rejects_local_paths() {
     assert_eq!(restored.current().profile, model.current().profile);
     model.tab_mut(active).unwrap().url = "file:///local".into();
     assert!(decode(&serde_json::to_vec(&model).unwrap()).is_none());
+}
+
+#[test]
+fn pins_survive_close_all_and_restart_even_when_restore_disabled() {
+    let dir = TestDir::new("persistent-pins");
+    let session_path = dir.0.join("session.json");
+    let pins_path = dir.0.join("pins.json");
+
+    let mut model = Browser::first_run();
+    let personal_pin = model.new_tab("https://docs.rs/".into());
+    model.tab_mut(personal_pin).unwrap().title = "Docs".into();
+    model.toggle_pin(personal_pin);
+    model.new_tab("https://throwaway.example/".into());
+
+    let work = model.add_workspace("Work".into());
+    model.switch(work);
+    let work_profile = model.current().profile;
+    let work_pin = model.new_tab("https://github.com/".into());
+    model.tab_mut(work_pin).unwrap().title = "GitHub".into();
+    model.toggle_pin(work_pin);
+    model.new_tab("https://temp.example/".into());
+
+    save_to(&session_path, &pins_path, &model).unwrap();
+
+    // Restart with session restore disabled: only pinned tabs per container return.
+    let restored = load_from(&session_path, &pins_path, false).unwrap();
+    assert!(restored.valid());
+    assert_eq!(restored.workspaces.len(), 2);
+    assert_eq!(restored.workspaces[0].profile, None);
+    assert_eq!(restored.workspaces[0].tabs.len(), 1);
+    assert_eq!(restored.workspaces[0].tabs[0].url, "https://docs.rs/");
+    assert!(restored.workspaces[0].tabs[0].pinned);
+    assert_eq!(
+        restored.workspaces[0].active,
+        restored.workspaces[0].tabs[0].id
+    );
+
+    assert_eq!(restored.workspaces[1].name, "Work");
+    assert_eq!(restored.workspaces[1].profile, work_profile);
+    assert_eq!(restored.workspaces[1].tabs.len(), 1);
+    assert_eq!(restored.workspaces[1].tabs[0].url, "https://github.com/");
+    assert!(restored.workspaces[1].tabs[0].pinned);
+    assert_eq!(
+        restored.workspaces[1].active,
+        restored.workspaces[1].tabs[0].id
+    );
+
+    // Unpinning removes it from pins.json on next save.
+    let mut updated = restored;
+    let p_id = updated.workspaces[0].tabs[0].id;
+    updated.toggle_pin(p_id);
+    write_atomic(&session_path, &serde_json::to_vec(&updated).unwrap()).unwrap();
+    assert!(
+        !load_from(&session_path, &pins_path, true)
+            .unwrap()
+            .tab(p_id)
+            .unwrap()
+            .pinned
+    );
+    save_to(&session_path, &pins_path, &updated).unwrap();
+    let after_unpin = load_from(&session_path, &pins_path, false).unwrap();
+    assert!(!after_unpin.workspaces[0].tabs.iter().any(|t| t.pinned));
+    assert_eq!(after_unpin.workspaces[1].tabs.len(), 1);
+    assert!(after_unpin.workspaces[1].tabs[0].pinned);
+}
+
+#[test]
+fn pins_recover_when_session_is_missing_or_corrupt_and_reject_bad_urls() {
+    let dir = TestDir::new("corrupt-session");
+    let session_path = dir.0.join("session.json");
+    let pins_path = dir.0.join("pins.json");
+
+    let mut model = Browser::default();
+    let p = model.new_tab("https://example.org/".into());
+    model.toggle_pin(p);
+    save_to(&session_path, &pins_path, &model).unwrap();
+
+    // Corrupt session.json while pins.json remains intact.
+    fs::write(&session_path, b"not valid json").unwrap();
+    let recovered = load_from(&session_path, &pins_path, true).unwrap();
+    assert!(recovered.workspaces[0]
+        .tabs
+        .iter()
+        .any(|t| t.pinned && t.url == "https://example.org/"));
+
+    // Missing pins.json still falls back to valid session.json pins when restore disabled.
+    fs::remove_file(&pins_path).unwrap();
+    save_to(&session_path, &dir.0.join("unused-pins.json"), &model).unwrap();
+    let upgraded = load_from(&session_path, &pins_path, false).unwrap();
+    assert_eq!(upgraded.workspaces[0].tabs.len(), 1);
+    assert_eq!(upgraded.workspaces[0].tabs[0].url, "https://example.org/");
+    assert!(upgraded.workspaces[0].tabs[0].pinned);
+
+    // Reject file:// URLs, unknown colors, and duplicate Personal entries in pins.json.
+    let bad_url = serde_json::json!([{
+        "name": "Personal", "color": "indigo", "profile": null,
+        "pins": [{"title": "Local", "url": "file:///etc/passwd"}]
+    }]);
+    assert!(decode_pins(&serde_json::to_vec(&bad_url).unwrap()).is_none());
+
+    let bad_color = serde_json::json!([{
+        "name": "Personal", "color": "chartreuse", "profile": null, "pins": []
+    }]);
+    assert!(decode_pins(&serde_json::to_vec(&bad_color).unwrap()).is_none());
+
+    let dup_personal = serde_json::json!([
+        {"name": "Personal", "color": "indigo", "profile": null, "pins": []},
+        {"name": "Other", "color": "sky", "profile": null, "pins": []}
+    ]);
+    assert!(decode_pins(&serde_json::to_vec(&dup_personal).unwrap()).is_none());
 }
 
 #[test]

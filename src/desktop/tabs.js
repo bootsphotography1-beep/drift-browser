@@ -88,11 +88,12 @@ const cells = new Map(),
   goners = new Set();
 const tabList = $("tabs"),
   newTab = $("new"),
+  pinnedHead = el('<div class="pinned-head" aria-hidden="true"><span>Pinned</span><span class="pinned-count"></span></div>'),
   pinnedGroup = el('<div class="pinned" role="group" aria-label="Pinned"></div>'),
   regularGroup = el('<div class="regular"></div>');
 const lit = { n: el('<i class="lit" aria-hidden="true"></i>') },
   rule = { n: el('<i class="rule" aria-hidden="true"></i>') };
-tabList.append(lit.n, rule.n, pinnedGroup, regularGroup);
+tabList.append(lit.n, rule.n, pinnedHead, pinnedGroup, regularGroup);
 for (const k of ["x", "y", "w"]) lit[k] = tabMotion(0);
 lit.o = tabMotion(0);
 lit.bottom = tabMotion(0);
@@ -143,12 +144,16 @@ function tabGeometry(tabs = state.tabs, space4 = room4tabs) {
   const full = wide - 24,
     tile = (full - 12) / 3,
     stack = Math.ceil(n / 3) * 50,
-    y0 = stack + 76;
+    pinTop = n ? 60 : 38,
+    newY = n ? pinTop + stack : 38,
+    y0 = newY + 38;
   g.stack = stack;
+  g.pinCount = n;
+  g.newY = newY;
   pins.forEach((id, i) =>
     g.set(id, {
       x: (i % 3) * (tile + 6),
-      y: Math.floor(i / 3) * 50,
+      y: pinTop + Math.floor(i / 3) * 50,
       w: mix(38, tile, p),
     }),
   );
@@ -186,7 +191,7 @@ function makeCell(id) {
     c.pin.click();
   };
   c.select.onauxclick = (e) => {
-    if (e.button === 1) c.close.click();
+    if (e.button === 1 && !c.pinned) c.close.click();
   };
   n.append(c.select, c.pin, c.close);
   return c;
@@ -336,7 +341,10 @@ function renderTabs() {
     }
   }
   if (held !== document.activeElement && tabList.contains(held)) held.focus({ preventScroll: true });
-  pinnedGroup.hidden = !state.tabs.some((t) => t.pinned);
+  const pinCount = state.tabs.filter((t) => t.pinned).length;
+  pinnedGroup.hidden = !pinCount;
+  pinnedHead.hidden = !pinCount || across();
+  pinnedHead.lastChild.textContent = pinCount || "";
   // 3. glide from there to here
   measureTabs();
   geometry = tabGeometry();
@@ -441,9 +449,13 @@ function drawTabs(p, wide, side) {
     });
   }
   put(rule.n, { opacity: rule.o.value });
-  put(space, { transform:top ? "" : at2(0,geometry.stack) });
+  put(pinnedHead, {
+    transform: at2(0, 38),
+    opacity: !top && geometry.pinCount ? say : 0,
+  });
+  put(space, { transform:top ? "" : at2(0,0) });
   const off = drawSwipe() || 0;
-  put(newTab, { transform:top ? at2(newShift.value+off,0) : at2(0,geometry.stack+38) });
+  put(newTab, { transform:top ? at2(newShift.value+off,0) : at2(0,geometry.newY) });
 }
 
 /* A picture of another container's tabs, for the swipe in the top bar. */

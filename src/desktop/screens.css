@@ -15,6 +15,10 @@
   color: var(--ink);
   font-synthesis: none;
 }
+body.mac {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
 * {
   box-sizing: border-box;
 }
@@ -201,8 +205,8 @@ svg {
   transition-duration: var(--spring-ink-ms);
   transition-timing-function: var(--spring-ink);
 }
-.inking * {
-  transition: transform var(--spring-press-ms) var(--spring-press) !important;
+:root.inking:has(body.setting-up) {
+  transition-duration: 0ms;
 }
 .wm {
   position: relative;

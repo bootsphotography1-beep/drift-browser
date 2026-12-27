@@ -128,7 +128,7 @@ const leaves = (() => {
     dir = back ? -1 : 1;
     unroll();
     wind.set(0);
-    const whole = await wind.to(1, MS);
+    const whole = await wind.to(1, state.mac ? 380 : MS);
     if (whole) rest();
     return whole;
   }

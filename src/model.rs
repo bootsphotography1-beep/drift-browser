@@ -61,6 +61,23 @@ pub struct Tab {
     pub pinned: bool,
 }
 
+/// Persistent record of a pinned tab inside a container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPin {
+    pub title: String,
+    pub url: String,
+}
+
+/// Persistent pins belonging to one container, keyed by its profile
+/// (`None` for Personal, `Some(profile)` for isolated containers).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerPins {
+    pub name: String,
+    pub color: String,
+    pub profile: Option<[u8; 16]>,
+    pub pins: Vec<SavedPin>,
+}
+
 /// A named group of tabs with one to four panes and a focused tab.
 ///
 /// In the interface this is a *container* (spec §6): a named, colored set
@@ -290,8 +307,9 @@ impl Browser {
         ws.focus(id);
     }
 
-    /// Remove one pane, keeping its neighbors in place. The last tab of
-    /// a workspace is always replaced with a blank tab.
+    /// Remove one pane, keeping its neighbors in place. Pinned tabs are
+    /// protected and remain in the saved section until unpinned. The last
+    /// unpinned tab of a workspace is replaced with a blank tab.
     pub fn close(&mut self, id: TabId) {
         let Some(wi) = self
             .workspaces
@@ -300,6 +318,13 @@ impl Browser {
         else {
             return;
         };
+        if self.workspaces[wi]
+            .tabs
+            .iter()
+            .any(|t| t.id == id && t.pinned)
+        {
+            return;
+        }
         let ws = &mut self.workspaces[wi];
         let ti = ws.tabs.iter().position(|t| t.id == id).unwrap();
         ws.tabs.remove(ti);
@@ -316,6 +341,173 @@ impl Browser {
             }
             ws.active = ws.panes[0];
         }
+    }
+
+    /// Close all unpinned tabs in `workspace`, keeping every pinned tab
+    /// intact. If the workspace has no pinned tabs, replaces the unpinned
+    /// tabs with a single fresh `about:blank` tab (leaving an already-sole
+    /// blank tab untouched). Returns the number of tabs removed.
+    pub fn close_all_unpinned(&mut self, workspace: WorkspaceId) -> usize {
+        let Some(wi) = self.workspaces.iter().position(|w| w.id == workspace) else {
+            return 0;
+        };
+        let ws = &self.workspaces[wi];
+        if ws.tabs.len() == 1 && !ws.tabs[0].pinned && ws.tabs[0].url == "about:blank" {
+            return 0;
+        }
+        let before = ws.tabs.len();
+        let ws = &mut self.workspaces[wi];
+        ws.tabs.retain(|t| t.pinned);
+        let removed = before - ws.tabs.len();
+        if removed == 0 {
+            return 0;
+        }
+        if ws.tabs.is_empty() {
+            let tab = self.fresh_blank_tab();
+            let ws = &mut self.workspaces[wi];
+            ws.active = tab.id;
+            ws.panes = vec![tab.id];
+            ws.tabs.push(tab);
+        } else {
+            ws.panes.retain(|id| ws.tabs.iter().any(|t| t.id == *id));
+            if ws.panes.is_empty() {
+                ws.panes.push(ws.tabs[0].id);
+            }
+            if !ws.panes.contains(&ws.active) {
+                ws.active = ws.panes[0];
+            }
+        }
+        removed
+    }
+
+    /// Snapshot every container's pinned tabs for separate persistence so
+    /// saved pins survive close-all and restarts even when session restore
+    /// is disabled.
+    pub fn saved_pins(&self) -> Vec<ContainerPins> {
+        self.workspaces
+            .iter()
+            .filter_map(|w| {
+                let pins: Vec<SavedPin> = w
+                    .tabs
+                    .iter()
+                    .filter(|t| t.pinned)
+                    .map(|t| SavedPin {
+                        title: t.title.clone(),
+                        url: t.url.clone(),
+                    })
+                    .collect();
+                if pins.is_empty() {
+                    return None;
+                }
+                Some(ContainerPins {
+                    name: w.name.clone(),
+                    color: w.color.clone(),
+                    profile: w.profile,
+                    pins,
+                })
+            })
+            .collect()
+    }
+
+    /// Merge persisted pins into this browser without duplicating URLs or
+    /// creating duplicate profiles. Missing isolated containers are
+    /// recreated with their original profile id, name, and valid color.
+    pub fn merge_pins(&mut self, saved: &[ContainerPins]) {
+        for entry in saved {
+            if entry.pins.is_empty() {
+                continue;
+            }
+            let wi = match self
+                .workspaces
+                .iter()
+                .position(|w| w.profile == entry.profile)
+            {
+                Some(i) => i,
+                None => {
+                    let Some(profile) = entry.profile else {
+                        continue;
+                    };
+                    let id = self.fresh_workspace_id();
+                    let blank = self.fresh_blank_tab();
+                    let active = blank.id;
+                    let color = if COLORS.contains(&entry.color.as_str()) {
+                        entry.color.clone()
+                    } else {
+                        self.next_color()
+                    };
+                    let name = if entry.name.trim().is_empty() {
+                        "Container".to_string()
+                    } else {
+                        entry.name.clone()
+                    };
+                    self.workspaces.push(Workspace {
+                        id,
+                        name,
+                        color,
+                        profile: Some(profile),
+                        tabs: vec![blank],
+                        active,
+                        panes: vec![active],
+                    });
+                    self.workspaces.len() - 1
+                }
+            };
+            for pin in &entry.pins {
+                if let Some(existing) = self.workspaces[wi]
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.pinned && t.url == pin.url)
+                {
+                    if !pin.title.is_empty() {
+                        existing.title = pin.title.clone();
+                    }
+                    continue;
+                }
+                if pin.url != "about:blank" {
+                    if let Some(existing) = self.workspaces[wi]
+                        .tabs
+                        .iter_mut()
+                        .find(|t| !t.pinned && t.url == pin.url)
+                    {
+                        existing.pinned = true;
+                        if !pin.title.is_empty() {
+                            existing.title = pin.title.clone();
+                        }
+                        continue;
+                    }
+                }
+                let id = self.fresh_tab_id();
+                let title = if pin.title.is_empty() {
+                    title_for(&pin.url)
+                } else {
+                    pin.title.clone()
+                };
+                self.workspaces[wi].tabs.push(Tab {
+                    id,
+                    title,
+                    url: pin.url.clone(),
+                    pinned: true,
+                });
+            }
+        }
+    }
+
+    /// Build a fresh browser containing only the persisted pinned tabs per
+    /// container (used when session restore is disabled). Containers with
+    /// pins activate their first pin so it auto-loads; Personal always
+    /// exists and gets a blank tab when it has no pins.
+    pub fn from_saved_pins(saved: &[ContainerPins]) -> Self {
+        let mut browser = Self::default();
+        browser.merge_pins(saved);
+        for ws in &mut browser.workspaces {
+            let first_pin = ws.tabs.iter().find(|t| t.pinned).map(|t| t.id);
+            if let Some(pin_id) = first_pin {
+                ws.tabs.retain(|t| t.pinned || t.url != "about:blank");
+                ws.active = pin_id;
+                ws.panes = vec![pin_id];
+            }
+        }
+        browser
     }
 
     /// Move tab `id` to workspace `destination`, reloading it there under a
@@ -1171,6 +1363,148 @@ mod tests {
         let before = b.clone();
         b.switch(u64::MAX);
         assert_eq!(b, before);
+    }
+
+    #[test]
+    fn close_protects_pinned_tabs_until_unpinned() {
+        let mut b = Browser::default();
+        let start = b.current().active;
+        let pin = b.new_tab("https://pinned.example/".to_string());
+        b.toggle_pin(pin);
+        let reg = b.new_tab("https://regular.example/".to_string());
+
+        let before = b.clone();
+        b.close(pin);
+        assert_eq!(b, before, "closing a pinned tab must be a no-op");
+
+        b.close(reg);
+        b.close(start);
+        assert_eq!(tab_ids(b.current()), vec![pin]);
+        assert_eq!(b.current().active, pin);
+        assert!(b.tab(pin).unwrap().pinned);
+
+        b.close(pin);
+        assert_eq!(tab_ids(b.current()), vec![pin]);
+        b.toggle_pin(pin);
+        b.close(pin);
+        assert_ne!(b.current().active, pin);
+        assert_eq!(b.current().tabs[0].url, "about:blank");
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn close_all_unpinned_preserves_pins_per_container() {
+        let mut b = Browser::default();
+        let personal = b.current().id;
+        let p1 = b.new_tab("https://p1.example/".to_string());
+        let p2 = b.new_tab("https://p2.example/".to_string());
+        b.toggle_pin(p1);
+        b.toggle_pin(p2);
+        let _r1 = b.new_tab("https://r1.example/".to_string());
+        let _r2 = b.new_tab("https://r2.example/".to_string());
+
+        let work = b.add_workspace("Work".to_string());
+        b.switch(work);
+        let wp = b.new_tab("https://work-pin.example/".to_string());
+        b.toggle_pin(wp);
+        let _wr = b.new_tab("https://work-reg.example/".to_string());
+
+        assert_eq!(b.close_all_unpinned(personal), 3); // blank + r1 + r2
+        assert_eq!(tab_ids(workspace(&b, personal)), vec![p1, p2]);
+        assert_eq!(workspace(&b, personal).active, p1);
+        assert_eq!(workspace(&b, personal).panes, vec![p1]);
+        assert_eq!(b.close_all_unpinned(personal), 0);
+
+        // Work container unaffected until explicitly closed.
+        assert_eq!(workspace(&b, work).tabs.len(), 3);
+        assert_eq!(b.close_all_unpinned(work), 2);
+        assert_eq!(tab_ids(workspace(&b, work)), vec![wp]);
+        assert_eq!(workspace(&b, work).active, wp);
+        assert_eq!(b.close_all_unpinned(u64::MAX), 0);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn close_all_unpinned_without_pins_leaves_one_blank_tab() {
+        let mut b = Browser::default();
+        let ws = b.current().id;
+        assert_eq!(b.close_all_unpinned(ws), 0, "sole blank tab stays put");
+        b.new_tab("https://a.example/".to_string());
+        b.new_tab("https://b.example/".to_string());
+        assert_eq!(b.close_all_unpinned(ws), 3);
+        assert_eq!(b.current().tabs.len(), 1);
+        assert_eq!(b.current().tabs[0].url, "about:blank");
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn saved_pins_merge_and_from_saved_pins_survive_restore_disabled() {
+        let mut b = Browser::first_run();
+        let google = b.current().tabs[1].id;
+        b.toggle_pin(google);
+        let custom = b.new_tab("https://docs.rs/".to_string());
+        b.tab_mut(custom).unwrap().title = "Docs".to_string();
+        b.toggle_pin(custom);
+
+        let work = b.add_workspace("Work".to_string());
+        b.switch(work);
+        let work_profile = b.current().profile;
+        let wp = b.new_tab("https://linear.app/".to_string());
+        b.tab_mut(wp).unwrap().title = "Linear".to_string();
+        b.toggle_pin(wp);
+        b.new_tab("https://ephemeral.example/".to_string());
+
+        let snapshot = b.saved_pins();
+        assert_eq!(snapshot.len(), 2);
+
+        // Fresh browser with restore disabled keeps only pinned tabs and profiles.
+        let fresh = Browser::from_saved_pins(&snapshot);
+        assert!(fresh.valid());
+        assert_eq!(fresh.workspaces.len(), 2);
+        let p_ws = &fresh.workspaces[0];
+        assert_eq!(p_ws.profile, None);
+        assert_eq!(
+            p_ws.tabs
+                .iter()
+                .map(|t| (t.url.as_str(), t.pinned))
+                .collect::<Vec<_>>(),
+            vec![
+                ("https://www.google.com/", true),
+                ("https://docs.rs/", true),
+            ]
+        );
+        assert_eq!(p_ws.active, p_ws.tabs[0].id, "first pin auto-loads");
+        let w_ws = &fresh.workspaces[1];
+        assert_eq!(w_ws.name, "Work");
+        assert_eq!(w_ws.profile, work_profile);
+        assert_eq!(w_ws.tabs.len(), 1);
+        assert_eq!(w_ws.tabs[0].url, "https://linear.app/");
+        assert!(w_ws.tabs[0].pinned);
+
+        // Merging into first_run promotes matching starter tab instead of duplicating.
+        let mut fallback = Browser::first_run();
+        fallback.merge_pins(&snapshot);
+        assert_eq!(
+            fallback.workspaces[0]
+                .tabs
+                .iter()
+                .filter(|t| t.url == "https://www.google.com/")
+                .count(),
+            1
+        );
+        assert!(
+            fallback.workspaces[0]
+                .tabs
+                .iter()
+                .find(|t| t.url == "https://www.google.com/")
+                .unwrap()
+                .pinned
+        );
+        // Merging again is idempotent.
+        let count_before = fallback.workspaces[0].tabs.len();
+        fallback.merge_pins(&snapshot);
+        assert_eq!(fallback.workspaces[0].tabs.len(), count_before);
+        assert_invariants(&fallback);
     }
 
     #[test]

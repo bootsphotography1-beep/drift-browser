@@ -39,13 +39,11 @@ const letterUI = (() => {
     {
       id: "ink",
       say: `I write in ${w("theme").replace("><", ' lang="ja"><')}.`,
-      note: "The ink colors the whole window.",
       pick: () => group("inks", "Ink", ...inkTiles()),
     },
     {
       id: "tabs",
       say: `My tabs sit ${w("tabs")}.`,
-      note: "Either way, the page gets the rest of the window.",
       pick: () =>
         group("two", "Tabs", tile("tabs", "side", shot("push"), "Side"), tile("tabs", "top", shot("top"), "Top")),
     },
@@ -82,7 +80,7 @@ const letterUI = (() => {
       ${PAGES.slice(0, -1)
         .map(
           (p) => `<section class="pg" data-page="${p.id}" role="group" aria-labelledby="say-${p.id}"><div class="in">
-        <h1 id="say-${p.id}">${p.say}</h1><p>${p.note}</p><div class="pick">${p.pick()}</div></div></section>`,
+        <h1 id="say-${p.id}">${p.say}</h1><div class="pick">${p.pick()}</div></div></section>`,
         )
         .join("")}
       <section class="pg go" data-page="go"><form class="in"><label class="disp"><span>take me to </span><span class="blank"><span class="size" aria-hidden="true"></span><input type="text" aria-label="Take me to" aria-describedby="go-hint" autocomplete="off" spellcheck="false" autocapitalize="off" enterkeyhint="go"></span></label><p id="go-hint" role="status"></p></form></section>
@@ -105,10 +103,19 @@ const letterUI = (() => {
     pages = [...node.querySelectorAll(".pg")];
     ice(sheet, { band: 30, bend: 54, soft: 1 });
     // The sheet lies under the pages, so the light on it is moved from here.
+    let gazeRaf = 0,
+      lastMove = null;
     node.addEventListener("pointermove", (e) => {
-      sheet.dispatchEvent(new PointerEvent("pointermove", { clientX: e.clientX, clientY: e.clientY }));
-      lean = [(e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1];
-      gaze();
+      lastMove = { clientX: e.clientX, clientY: e.clientY };
+      if (gazeRaf) return;
+      gazeRaf = requestAnimationFrame(() => {
+        gazeRaf = 0;
+        if (!shown || !sheet || !lastMove) return;
+        const { clientX, clientY } = lastMove;
+        sheet.dispatchEvent(new PointerEvent("pointermove", { clientX, clientY }));
+        lean = [(clientX / innerWidth) * 2 - 1, (clientY / innerHeight) * 2 - 1];
+        gaze();
+      });
     });
     wireChoices(node);
     back.onclick = () => turn(at - 1);
@@ -166,7 +173,7 @@ const letterUI = (() => {
   function recite(i) {
     clearTimeout(timer);
     const last = i === verse.length - 1,
-      calm = reduced(),
+      calm = reduced() || state.mac,
       time = { duration: calm ? 160 : 900, easing: calm ? "ease" : floeCurve.CSS, fill: "both" };
     for (const old of lines.children) {
       if (old.gone) continue;
@@ -174,9 +181,9 @@ const letterUI = (() => {
       old.gone = old.animate(
         [
           { opacity: now.opacity, filter: calm ? "none" : "blur(0)" },
-          { opacity: 0, filter: calm ? "none" : "blur(14px)" },
+          { opacity: 0, filter: calm ? "none" : "blur(4px)" },
         ],
-        { ...time, duration: calm ? 160 : 700 },
+        { ...time, duration: calm ? 160 : 520 },
       );
       old.setAttribute("aria-hidden", "true");
       old.gone.onfinish = () => old.remove();
@@ -186,19 +193,41 @@ const letterUI = (() => {
     lines.append(n);
     if (calm) n.animate({ opacity: [0, 1] }, time);
     else {
-      // Word by word, as wet ink settles into paper.
-      const parts = [...n.childNodes].flatMap((c) =>
-        c.lang
-          ? [c]
-          : c.textContent.split(/(?<= )/).map((t) => Object.assign(document.createElement(c.localName || "span"), { textContent: t })),
-      );
+      // Word by word, keeping spaces as real text nodes so WebKit kerns cleanly.
+      const parts = [],
+        wordsToInk = [];
+      for (const c of [...n.childNodes]) {
+        if (c.nodeType === 1 && c.lang) {
+          parts.push(c);
+          wordsToInk.push(c);
+          continue;
+        }
+        const tag = c.nodeType === 1 ? c.localName : "span";
+        for (const chunk of c.textContent.split(/( +)/)) {
+          if (!chunk) continue;
+          if (/^ +$/.test(chunk)) {
+            parts.push(document.createTextNode(chunk));
+            continue;
+          }
+          const span = Object.assign(document.createElement(tag), { textContent: chunk });
+          parts.push(span);
+          wordsToInk.push(span);
+        }
+      }
       n.replaceChildren(...parts);
       let k = -1;
-      parts.forEach((p) => {
+      wordsToInk.forEach((p) => {
         // A comma arrives with the word before it.
-        if (/[^,. ]/.test(p.textContent)) k++;
+        if (/[^,.]/.test(p.textContent)) k++;
         p.className = "ink";
-        p.animate([{ opacity: 0, filter: "blur(16px)" }, { opacity: 1, filter: "blur(0)" }], { ...time, duration: 820, delay: 120 + k * 75 });
+        const anim = p.animate(
+          [
+            { opacity: 0, transform: "translateY(5px)", filter: "blur(4px)" },
+            { opacity: 1, transform: "none", filter: "blur(0)" },
+          ],
+          { ...time, duration: 640, delay: 90 + k * 65 },
+        );
+        anim.onfinish = () => p.classList.remove("ink");
       });
     }
     gaze();
@@ -277,7 +306,7 @@ const letterUI = (() => {
   function place(i) {
     pages.forEach((p, k) => {
       p.style.visibility = k === i ? "visible" : "hidden";
-      p.style.maskImage = p.style.transform = "";
+      p.style.maskImage = p.style.transform = p.style.opacity = "";
       p.inert = k !== i;
     });
     sheet.style.setProperty("--on", paper(i));
@@ -312,7 +341,7 @@ const letterUI = (() => {
     film.veil.to(paper(to) ? 0 : 1, "brush");
     if (to === 0) recite(verse.length - 1);
     const angle = away ? 270 : 90;
-    if (!reduced()) {
+    if (!reduced() && !state.mac) {
       a.style.maskImage = `linear-gradient(${angle}deg,transparent 46%,#000 54%)`;
       b.style.maskImage = `linear-gradient(${angle}deg,${SOFT})`;
     }
@@ -323,12 +352,16 @@ const letterUI = (() => {
       const p = (1.5 - front) / 2,
         x = `${(100 * (away ? 1 - p : p)).toFixed(2)}% 0`,
         sign = away ? -1 : 1;
-      a.style.maskPosition = b.style.maskPosition = x;
-      a.style.transform = `translateX(${(26 * v * sign).toFixed(2)}px)`;
-      b.style.transform = `translateX(${(-26 * (1 - v) * sign).toFixed(2)}px)`;
-      sheet.style.setProperty("--on", mix(paper(from), paper(to), v).toFixed(4));
-      if (paper(from) !== paper(to)) sheet.style.transform = `translateY(${((1 - mix(paper(from), paper(to), v)) * 22).toFixed(2)}px)`; // a scale would grind the lens again for every frame
-      foot.style.opacity = mix(from ? 1 : 0, to ? 1 : 0, v);
+      if (state.mac) {
+        // WebKit rasterizes the entire page for each moving mask position.
+        a.style.opacity = clamp(1 - v * 2);
+        b.style.opacity = clamp(v * 2 - 1);
+      } else a.style.maskPosition = b.style.maskPosition = x;
+      a.style.transform = `translateX(${Math.round(26 * v * sign)}px)`;
+      b.style.transform = `translateX(${Math.round(-26 * (1 - v) * sign)}px)`;
+      sheet.style.setProperty("--on", mix(paper(from), paper(to), v).toFixed(3));
+      if (paper(from) !== paper(to)) sheet.style.transform = `translateY(${Math.round((1 - mix(paper(from), paper(to), v)) * 22)}px)`; // integer px prevents WebKit seam lines
+      foot.style.opacity = mix(from ? 1 : 0, to ? 1 : 0, v).toFixed(3);
     }, away);
     if (reduced()) b.animate({ opacity: [0, 1] }, FADE);
     if ((await done) && shown && at === to) place(to);
@@ -351,7 +384,7 @@ const letterUI = (() => {
     // One mark for each page, filled up to this one.
     [...step.children].forEach((d, i) => d.classList.toggle("on", i < at));
     hint.classList.toggle("bad", !!problem);
-    hint.textContent = problem || "An address, or anything you want to look up.";
+    hint.textContent = problem || "";
   }
 
   /* ---------- leaving ---------- */
@@ -384,11 +417,12 @@ const letterUI = (() => {
       footer = foot,
       stay = at === PAGES.length && !input.value.trim() && !reduced() && a.querySelector(".blank");
     // With nowhere to go yet, the line stays and becomes the new tab's.
-    if (!stay) a.style.maskImage = "linear-gradient(90deg,transparent 46%,#000 54%)";
+    if (!stay && !state.mac) a.style.maskImage = "linear-gradient(90deg,transparent 46%,#000 54%)";
     else hint.animate({ opacity: [1, 0] }, { duration: 300, easing: floeCurve.CSS, fill: "forwards" });
     leaves
       .blow((front, v) => {
-        a.style.maskPosition = `${((100 * (1.5 - front)) / 2).toFixed(2)}% 0`;
+        if (state.mac && !stay) a.style.opacity = 1 - v;
+        else if (!state.mac) a.style.maskPosition = `${((100 * (1.5 - front)) / 2).toFixed(2)}% 0`;
         footer.style.opacity = 1 - v;
         // Halfway, behind the thickest part of the wind.
         if (v >= 0.4 && !sent) {

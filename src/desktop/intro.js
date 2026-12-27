@@ -19,6 +19,7 @@ const film = (() => {
   const n = el('<div id="film" aria-hidden="true" hidden><canvas class="air"></canvas><div class="mist"></div></div>'),
     air = n.firstChild,
     haze = n.lastChild,
+    tintWash = el('<div class="tint-wash" aria-hidden="true"></div>'),
     c = air.getContext("2d"),
     gale = el('<canvas id="gale" aria-hidden="true" hidden></canvas>'),
     w2 = gale.getContext("2d"),
@@ -42,6 +43,8 @@ const film = (() => {
     lookX = ratio(0), // where the camera leans once it has arrived, in window widths
     lookY = ratio(0);
   haze.style.opacity = 0;
+  haze.style.visibility = "hidden";
+  air.before(tintWash);
   let land = null,
     old = null,
     draft = null, // still being painted
@@ -56,6 +59,8 @@ const film = (() => {
     size = [0, 0, 1],
     sway = [],
     painting = 0,
+    paintedNight = null,
+    toneNight = null,
     tone = "", // the ink it was painted from
     trial = 0, // draws the dive once, unseen, so its first real frame is not the slow one
     resized;
@@ -63,30 +68,47 @@ const film = (() => {
 
   /* ---------- the landscape ---------- */
   const nextFrame = () => new Promise((done) => requestAnimationFrame(done));
+  function dropLand(node) {
+    if (!node) return;
+    for (const canvas of node.querySelectorAll("canvas")) canvas.width = canvas.height = 0;
+    node.remove();
+  }
   async function paint() {
-    const id = ++painting;
-    tone = prefs.theme + isNight();
-    colors ||= inked(scene.palette(THEMES[prefs.theme], isNight()));
-    draft?.remove();
+    const id = ++painting,
+      dark = isNight(),
+      theme = prefs.theme;
+    tone = theme + dark;
+    toneNight = dark;
+    colors = inked(scene.palette(THEMES[theme], dark));
+    // Never pile up old + land + draft canvases at once during rapid ink swaps.
+    if (old) {
+      fresh.set(1);
+      dropLand(old);
+      old = null;
+    }
+    dropLand(draft);
+    draft = null;
+    // Let any active page-turn gust finish before painting offscreen layers.
+    while (id === painting && !n.hidden && typeof leaves !== "undefined" && leaves.blowing) await nextFrame();
+    if (id !== painting || n.hidden) return;
     const next = (draft = el('<div class="land draft"></div>'));
-    air.before(next);
+    tintWash.before(next);
     await scene.paint(
       next,
       innerWidth,
       innerHeight,
-      THEMES[prefs.theme],
-      isNight(),
+      THEMES[theme],
+      dark,
       () => (id === painting ? nextFrame() : new Promise(() => {})), // a newer painting has taken over
     );
-    // Let the one before finish soaking through.
-    while (id === painting && fresh.value < 1) await nextFrame();
     if (id !== painting || n.hidden) return;
     draft = null;
-    old?.remove();
+    dropLand(old);
     old = land;
     land = next;
-    colors = inked(next.p);
-    if (!reduced()) scatter();
+    paintedNight = dark;
+    if (theme === prefs.theme) colors = inked(next.p);
+    if (!reduced() && !sprites?.length) scatter();
     for (const d of playing && !light.value && !words.value ? [0.02, 0.3, 0.6] : []) {
       if (!playing) break; // skipped halfway, and now somebody would see it
       trial = d;
@@ -105,17 +127,31 @@ const film = (() => {
     ready = true;
     for (const a of sway) a.cancel();
     sway = reduced() ? [] : land.layers.flatMap((l) => (l.sway ? [breeze(l)] : []));
+    if (theme === prefs.theme) tintWash.style.opacity = "0";
     fresh.set(old ? 0 : 1);
     if (!old && !playing) land.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 420, easing: "ease" });
     fresh.to(1, "ink").then((ok) => {
       if (!ok) return;
-      old?.remove();
+      dropLand(old);
       old = null;
     });
     breathe();
   }
   function tint() {
-    if (!n.hidden && tone !== prefs.theme + isNight()) paint();
+    if (n.hidden) return;
+    const dark = isNight(),
+      now = prefs.theme + dark;
+    if (tone === now) return;
+    tone = now;
+    colors = inked(scene.palette(THEMES[prefs.theme], dark));
+    // Keep the painted landscape mounted across ink changes. Recolor only
+    // the wash and foreground, even after a burst of clicks.
+    if ((paintedNight === dark && land) || (draft && toneNight === dark)) {
+      tintWash.style.backgroundColor = THEMES[prefs.theme][dark ? "dark" : "light"].wave;
+      tintWash.style.opacity = dark ? "0.12" : "0.09";
+      return;
+    }
+    paint();
   }
   function breeze({ n, sway: [deg, ms] }) {
     return n.animate([{ rotate: -deg + "deg" }, { rotate: deg + "deg" }], {
@@ -152,12 +188,23 @@ const film = (() => {
       g.fillStyle = f;
       g.fill();
     };
+    // Soft layered stamp avoids canvas ctx.filter blur stalls on WKWebView.
     sprites = [1, 2, 3].flatMap((tone) =>
-      [0, 1.6].map((soft) =>
-        scene.stamp(40, dpr * (playing ? 2 : 1), (g) => {
-          if (soft) g.filter = `blur(${soft * dpr}px)`;
-          g.translate(0, 9);
-          one(g, tone, 18);
+      [0, 1].map((soft) =>
+        scene.stamp(40, dpr * (playing ? 1.5 : 1), (g) => {
+          if (soft) {
+            for (const [sc, a] of [[1.28, 0.24], [1.12, 0.38], [0.94, 0.56]]) {
+              g.save();
+              g.globalAlpha = a;
+              g.scale(sc, sc);
+              g.translate(0, 9);
+              one(g, tone, 18);
+              g.restore();
+            }
+          } else {
+            g.translate(0, 9);
+            one(g, tone, 18);
+          }
         }),
       ),
     );
@@ -478,7 +525,8 @@ const film = (() => {
       c.globalAlpha = 1;
     }
     if (petals && !trial) drawPetals(0.16, front || 9, vx, vy);
-    put(haze, { opacity: veil.value });
+    const v = veil.value;
+    put(haze, { opacity: v, visibility: v > 0.002 ? "visible" : "hidden" });
   }
 
   // Ink with one wet edge, drawn from the left up to t.
@@ -720,10 +768,14 @@ const film = (() => {
     playing = false;
     for (const a of sway) a.cancel();
     sway = [];
-    land?.remove();
-    old?.remove();
-    draft?.remove();
+    dropLand(land);
+    dropLand(old);
+    dropLand(draft);
+    scene.clearCache();
+    tintWash.style.opacity = "0";
     ready = false;
+    paintedNight = null;
+    toneNight = null;
     land = old = draft = petals = sprites = clumps = colors = null;
     done?.();
     n.hidden = title.hidden = gale.hidden = skip.hidden = true;

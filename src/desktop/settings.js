@@ -2,24 +2,24 @@
    a label and the current value. A row opens in place. Its choices stand on the
    same columns, and a drawn check marks the one in use. */
 const HEARD = [
-  ["friend", "A friend"],
+  ["friend", "Friend"],
   ["x", "X"],
   ["youtube", "YouTube"],
   ["reddit", "Reddit"],
-  ["search", "A search"],
-  ["other", "Somewhere else"],
+  ["search", "Search"],
+  ["other", "Other"],
 ];
 // The name of the face the system draws its own windows in.
-const SYSTEM = navigator.platform.includes("Mac") ? "System, SF Pro" : "System, Segoe UI";
+const SYSTEM = navigator.platform.includes("Mac") ? "SF Pro" : "Segoe UI";
 const PICKS = {
-  appearance: ["sun-moon", "Light and dark", [["system", "Like the system"], ["light", "Light"], ["dark", "Dark"]]],
+  appearance: ["sun-moon", "Appearance", [["system", "System"], ["light", "Light"], ["dark", "Dark"]]],
   theme: ["droplet", "Ink", null],
   font: ["type", "Font", [["plain", SYSTEM], ["work", "Work Sans"], ["book", "Literata"], ["pencil", "Klee One"]]],
-  glass: ["blend", "Material", [["1", "Frosted glass"], ["0", "Solid paper"]]],
-  tabs: ["panels-top-left", "Tabs", [["side", "At the side"], ["top", "Along the top"]]],
-  side: ["sidebar", "Sidebar", [["overlay", "Floats over the page"], ["push", "Makes room for itself"]]],
-  search: ["search", "Search engine", Object.entries(ENGINES)],
-  heard: ["message-circle", "Heard about floe", HEARD],
+  glass: ["blend", "Material", [["1", "Glass"], ["0", "Solid"]]],
+  tabs: ["panels-top-left", "Tabs", [["side", "Side"], ["top", "Top"]]],
+  side: ["sidebar", "Sidebar", [["overlay", "Overlay"], ["push", "Dock"]]],
+  search: ["search", "Search", Object.entries(ENGINES)],
+  heard: ["message-circle", "Heard from", HEARD],
 };
 const SECTIONS = [
   ["look", "Look", ["appearance", "theme", "font", "glass"]],
@@ -60,11 +60,13 @@ settings
   .querySelector("[data-section=setup]")
   .append(
     el(
-      `<div class="row" id="replay">${lineOf(glyph("rotate-ccw").outerHTML, "Replay setup", "Your choices are kept", false)}</div>`,
+      `<div class="row" id="replay">${lineOf(glyph("rotate-ccw").outerHTML, "Replay setup", "", false)}</div>`,
     ),
   );
 wireChoices(settings);
-settings.querySelector("#replay button").onclick = () => send("replay");
+const replayBtn = settings.querySelector("#replay button");
+replayBtn.setAttribute("aria-label", "Replay setup, keeps your choices");
+replayBtn.onclick = () => send("replay");
 
 /* ---------- rows that open in place ---------- */
 function openRow(row, open = !row.classList.contains("open")) {
@@ -156,7 +158,12 @@ function showValues(selected) {
       const t = THEMES[now];
       value.innerHTML = `${swatch(t)}<span class="k" lang="ja">${t.kanji}</span>`;
       value.setAttribute("aria-label", `${t.name}, ${t.gloss}`);
-    } else value.textContent = list.find(([v]) => v === now)?.[1] || "Not answered";
+    } else {
+      const found = list.find(([v]) => v === now)?.[1];
+      value.textContent = found || "—";
+      if (found) value.removeAttribute("aria-label");
+      else value.setAttribute("aria-label", "Not answered");
+    }
     if (!first) sharpen(value);
   }
   settings.querySelector("[data-row=side]").classList.toggle("shut", TOP());

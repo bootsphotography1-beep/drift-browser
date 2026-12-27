@@ -178,7 +178,8 @@ button svg:not(.dab),
   height: 34px;
   min-width: 0;
   border-radius: 10px;
-  background: var(--sunken);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  box-shadow: inset 0 0 0 0.75px var(--line);
   padding: 0 2px 0 12px;
   flex: 16;
   margin: 0 8px;

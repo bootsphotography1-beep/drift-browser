@@ -5,7 +5,7 @@
    with --on, which every sheet uses for its own opacity. */
 const ice = (() => {
   // WebKit draws no backdrop through an SVG filter. It keeps the plain blur.
-  const bends = !navigator.platform.includes("Mac"),
+  const bends = !/Mac/.test(navigator.platform) && !/Macintosh|Mac OS X/.test(navigator.userAgent),
     NS = "http://www.w3.org/2000/svg",
     held = new WeakMap();
   let shelf,
@@ -113,7 +113,9 @@ const ice = (() => {
         y = S(0, (v) => rim.style.setProperty("--my", (v * 100).toFixed(1) + "%"), "ratio"),
         lit = S(0, (v) => rim.style.setProperty("--lit", v.toFixed(3)), "ratio");
       node.addEventListener("pointermove", (e) => {
+        if (!node.isConnected) return;
         const r = node.getBoundingClientRect();
+        if (!r.width || !r.height) return;
         x.to((e.clientX - r.x) / r.width, "snap");
         y.to((e.clientY - r.y) / r.height, "snap");
         lit.to(1, "glass");

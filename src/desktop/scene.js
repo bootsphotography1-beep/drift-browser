@@ -21,6 +21,7 @@ const scene = (() => {
       .toString(16)
       .padStart(2, "0");
   // The same countryside every time.
+  const flowerCache = new Map();
   function dice(seed) {
     return () => {
       seed = (seed + 0x6d2b79f5) | 0;
@@ -409,6 +410,7 @@ const scene = (() => {
     wood(0.3, u * 0.85, 6);
     wood(0.1, u * 0.95, 9);
     wood(0.95, u * 0.95, 7);
+    await pause();
     house(c, W * 0.352, y + 1, u * 1.2, p, [-0.2, 0.08]);
     house(c, W * 0.4, y + 2, u * 0.88, p, [-0.05]);
     wood(0.435, u * 0.7, 3);
@@ -450,8 +452,11 @@ const scene = (() => {
     return n;
   }
   function flowers(p, dpr) {
-    // Three tones of open flowers and one bud.
-    return [1, 2, 3].map((k) =>
+    // Bloom colors are independent of the ink, so cache per mode and DPR.
+    const key = `${p.dark}:${dpr.toFixed(2)}`;
+    if (flowerCache.has(key)) return flowerCache.get(key);
+    // Three tones of open flowers.
+    const made = [1, 2, 3].map((k) =>
       stamp(26, dpr, (c) => {
         for (let i = 0; i < 5; i++) {
           c.save();
@@ -473,6 +478,9 @@ const scene = (() => {
         }
       }),
     );
+    if (flowerCache.size > 4) flowerCache.clear();
+    flowerCache.set(key, made);
+    return made;
   }
   async function tree(c, s, trunk) {
     const { p, rand, dpr, k, pause } = s,
@@ -508,6 +516,7 @@ const scene = (() => {
       }
     };
     for (const t of trunk) limb(...t);
+    await pause();
     const kinds = flowers(p, dpr);
     // Clouds of color first: shade below, light above. Then the open flowers.
     const some = async (draw) => {
@@ -624,7 +633,7 @@ const scene = (() => {
   // Painted into the page a little per frame, so nothing else has to wait for it.
   async function paint(n, W, H, ink, dark, pause) {
     const p = palette(ink, dark),
-      dpr = Math.min(devicePixelRatio || 1, 2, Math.sqrt(4e6 / (W * H)));
+      dpr = Math.min(devicePixelRatio || 1, 2, Math.sqrt(3.2e6 / (W * H)));
     n.p = p;
     n.layers = [];
     for (const [draw, depth, seed, [x, y, r, b], pivot = [SUN.x, SUN.y], sway] of LAYERS) {
@@ -647,5 +656,10 @@ const scene = (() => {
     }
     return n;
   }
-  return { SUN, OVER, palette, blend, fade, petal, stamp, paint, dice };
+  function clearCache() {
+    for (const list of flowerCache.values())
+      for (const c of list) c.width = c.height = 0;
+    flowerCache.clear();
+  }
+  return { SUN, OVER, palette, blend, fade, petal, stamp, paint, dice, clearCache };
 })();

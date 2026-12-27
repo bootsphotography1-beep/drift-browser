@@ -317,6 +317,38 @@ pub fn containers(chrome: &WebView) -> bool {
         .is_ok()
 }
 
+// Keep browser flags identical for every controller opening a given user-data folder.
+pub fn browser(context: &mut wry::WebContext) -> wry::WebViewBuilder<'_> {
+    use wry::WebViewBuilderExtWindows;
+    wry::WebViewBuilder::new_with_web_context(context).with_additional_browser_args(concat!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,SkiaGraphite",
+        " --autoplay-policy=no-user-gesture-required",
+    ))
+}
+
+fn container_directory(key: [u8; 16]) -> Result<std::path::PathBuf> {
+    let root = floe::preferences::path().ok_or("No persistent profile directory")?;
+    Ok(root.with_file_name("Containers").join(profile_name(key)))
+}
+
+pub fn container_context(key: [u8; 16]) -> Result<wry::WebContext> {
+    Ok(wry::WebContext::new(Some(container_directory(key)?)))
+}
+
+pub fn verify_store(view: &WebView, expected: Option<[u8; 16]>) -> Result<()> {
+    if let Some(key) = expected {
+        unsafe {
+            let profile = view.webview().cast::<ICoreWebView2_13>()?.Profile()?;
+            let mut actual = PWSTR::null();
+            profile.ProfileName(&mut actual)?;
+            if !take_pwstr(actual).eq_ignore_ascii_case(&profile_name(key)) {
+                return Err("Unexpected WebView2 profile".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn profile_name(id: [u8; 16]) -> String {
     format!("floe-{}", uuid::Uuid::from_bytes(id).simple())
 }
@@ -327,26 +359,22 @@ pub fn delete_store(
     id: [u8; 16],
     _: Proxy,
 ) -> Result<()> {
-    use wry::{WebViewBuilder, WebViewBuilderExtWindows};
+    use wry::WebViewBuilderExtWindows;
     if !containers(chrome) {
         return Err("Profiles unavailable".into());
     }
     // A sleeping container may have no controller. Open its named profile
     // without navigating and verify the name before requesting deletion.
     let name = profile_name(id);
-    let view = WebViewBuilder::new()
-        .with_environment(chrome.environment())
+    let mut context = container_context(id)?;
+    let view = browser(&mut context)
         .with_visible(false)
         .with_focused(false)
         .with_profile_name(&name)
         .build_as_child(window)?;
+    verify_store(&view, Some(id))?;
     unsafe {
         let profile = view.webview().cast::<ICoreWebView2_13>()?.Profile()?;
-        let mut actual = PWSTR::null();
-        profile.ProfileName(&mut actual)?;
-        if !take_pwstr(actual).eq_ignore_ascii_case(&name) {
-            return Err("Unexpected profile".into());
-        }
         profile.cast::<ICoreWebView2Profile8>()?.Delete()?;
     }
     Ok(())

@@ -158,6 +158,7 @@ enum Command {
     CloseActive,
     Select(TabId),
     Pin(TabId),
+    CloseAll,
     Split,
     Workspace(u64),
     AddWorkspace(String, Option<String>),
@@ -221,6 +222,10 @@ enum Observation {
 
 #[derive(Debug)]
 enum Event {
+    #[cfg(target_os = "macos")]
+    Swipe(f64, f64, i8),
+    #[cfg(target_os = "macos")]
+    SwipeAllowed(u64, TabId, i8),
     Command(Command),
     Ready(TabId, bool),
     Page(TabId, Observation),
@@ -323,6 +328,7 @@ struct Shell {
     window: Window,
     proxy: Proxy,
     model: Browser,
+    auto_load_pins: HashSet<TabId>,
     idle: Idle,
     icons: icons::Icons,
     filter: Rc<Filter>,
@@ -345,7 +351,32 @@ impl Shell {
         let title = route.clone();
         let load = route.clone();
         let page = route.clone();
-        let builder = WebViewBuilder::new()
+        let profile = self.model.current().profile;
+        if profile.is_some() && !platform::containers(&self.chrome) {
+            return Err("Isolated profiles unavailable".into());
+        }
+        #[cfg(windows)]
+        let mut context;
+        #[cfg(windows)]
+        let builder = {
+            use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
+            if let Some(key) = profile {
+                context = platform::container_context(key)?;
+                platform::browser(&mut context).with_profile_name(platform::profile_name(key))
+            } else {
+                WebViewBuilder::new().with_environment(self.chrome.environment())
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let builder = {
+            use wry::WebViewBuilderExtDarwin;
+            let builder = WebViewBuilder::new();
+            match profile {
+                Some(key) => builder.with_data_store_identifier(key),
+                None => builder,
+            }
+        };
+        let builder = builder
             .with_bounds(bounds.rect())
             .with_visible(false)
             .with_focused(false)
@@ -370,29 +401,8 @@ impl Shell {
                     }
                 }
             });
-        #[cfg(windows)]
-        let builder = {
-            use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
-            builder.with_environment(self.chrome.environment())
-        };
-        let builder = if let Some(profile) = self.model.current().profile {
-            if !platform::containers(&self.chrome) {
-                return Err("Isolated profiles unavailable".into());
-            }
-            #[cfg(windows)]
-            {
-                use wry::WebViewBuilderExtWindows;
-                builder.with_profile_name(platform::profile_name(profile))
-            }
-            #[cfg(target_os = "macos")]
-            {
-                use wry::WebViewBuilderExtDarwin;
-                builder.with_data_store_identifier(profile)
-            }
-        } else {
-            builder
-        };
         let view = builder.build_as_child(&self.window)?;
+        platform::verify_store(&view, profile)?;
         platform::install(&view, self.filter.clone(), route.clone(), id)?;
         Ok(Page {
             frame: platform::Frame::new(&view)?,
@@ -494,7 +504,25 @@ impl Shell {
             self.save_icons();
         }
         self.sleep_hidden();
-        for id in self.visible().to_vec() {
+        self.auto_load_pins
+            .retain(|id| self.model.tab(*id).is_some_and(|t| t.pinned));
+        let mut to_load = self.visible().to_vec();
+        if !self.setup {
+            let current_pins: Vec<TabId> = self
+                .model
+                .current()
+                .tabs
+                .iter()
+                .filter(|t| t.pinned && self.auto_load_pins.remove(&t.id))
+                .map(|t| t.id)
+                .collect();
+            for id in current_pins {
+                if !to_load.contains(&id) {
+                    to_load.push(id);
+                }
+            }
+        }
+        for id in to_load {
             if self.setup {
                 break;
             }
@@ -1066,6 +1094,12 @@ impl Shell {
                 }
             }
             Command::Close(id) => {
+                if self.model.tab(id).is_some_and(|t| t.pinned) {
+                    self.chrome.evaluate_script(
+                        "window.notice('Pinned tabs stay saved. Unpin to close.')",
+                    )?;
+                    return Ok(());
+                }
                 self.closed = self
                     .model
                     .current()
@@ -1077,12 +1111,24 @@ impl Shell {
                 self.model.close(id);
                 self.sync()?;
             }
+            Command::CloseAll => {
+                let ws_id = self.model.current().id;
+                if self.model.close_all_unpinned(ws_id) > 0 {
+                    if self.closed.as_ref().is_some_and(|(id, _)| *id == ws_id) {
+                        self.closed = None;
+                    }
+                    self.sync()?;
+                }
+            }
             Command::Select(id) => {
                 self.model.select(id);
                 self.sync()?;
             }
             Command::Pin(id) => {
                 self.model.toggle_pin(id);
+                if self.model.tab(id).is_none_or(|t| !t.pinned) {
+                    self.auto_load_pins.remove(&id);
+                }
                 self.persist()?;
                 self.render()?;
             }
@@ -1119,6 +1165,16 @@ impl Shell {
     fn handle(&mut self, event: Event) -> Result<()> {
         let id = match event {
             Event::Command(action) => return self.command(action),
+            #[cfg(target_os = "macos")]
+            Event::Swipe(x, y, step) => return self.swipe(x, y, step),
+            #[cfg(target_os = "macos")]
+            Event::SwipeAllowed(space, tab, step) => {
+                if self.model.current().id == space && self.on_screen(tab) {
+                    self.chrome
+                        .evaluate_script(&format!("window.containerStep({step})"))?;
+                }
+                return Ok(());
+            }
             #[cfg(windows)]
             Event::Sample(id, epoch, jpeg) => {
                 if epoch == self.peek && self.visible().contains(&id) && self.prefs.glass {
@@ -1302,18 +1358,7 @@ fn new_shell(
     #[cfg(windows)]
     let mut context = wry::WebContext::new(platform::profile_directory());
     #[cfg(windows)]
-    let builder = {
-        use wry::WebViewBuilderExtWindows;
-        // Every page shares this environment. The first line is what wry sets by
-        // default. SkiaGraphite compiles each GPU program the first time it is
-        // drawn, which froze first-run motion for 150 to 1300 ms; the renderer
-        // it replaces rarely passes 100 ms, and both hold every frame after that.
-        WebViewBuilder::new_with_web_context(&mut context).with_additional_browser_args(concat!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
-            ",SkiaGraphite",
-            " --autoplay-policy=no-user-gesture-required",
-        ))
-    };
+    let builder = platform::browser(&mut context);
     #[cfg(target_os = "macos")]
     let builder = WebViewBuilder::new();
     let chrome = chrome_builder(builder, proxy.clone(), false)
@@ -1332,6 +1377,13 @@ fn new_shell(
             model.switch(personal.id);
         }
     }
+    let auto_load_pins: HashSet<TabId> = model
+        .workspaces
+        .iter()
+        .flat_map(|w| w.tabs.iter())
+        .filter(|t| t.pinned && t.url != BLANK && t.url != SETTINGS)
+        .map(|t| t.id)
+        .collect();
     let material = platform::Material::new(&window, &chrome);
     Ok(Shell {
         transition: None,
@@ -1345,6 +1397,7 @@ fn new_shell(
         window,
         proxy,
         model,
+        auto_load_pins,
         filter: Rc::new(Filter::default()),
         icons: icons::Icons::load(),
         idle: Idle::new(Duration::from_secs(120), 2),

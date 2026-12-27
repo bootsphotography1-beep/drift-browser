@@ -23,6 +23,17 @@ ICON = Path(__file__).parent.parent / "assets/sites/youtube.png"
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path in ("/login/school", "/login/work", "/account"):
+            identity = self.headers.get("Cookie", "anonymous")
+            self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "text/html")
+            if self.path.startswith("/login/"):
+                name = self.path.split("/")[-1]
+                self.send_header("Set-Cookie", f"user={name}; Path=/; Max-Age=3600")
+            self.end_headers()
+            self.wfile.write(f"<title>{identity}</title>".encode())
+            return
         if self.path == "/icon.png":
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
@@ -73,10 +84,12 @@ class App:
         env = dict(
             os.environ,
             LOCALAPPDATA=str(root),
-            WEBVIEW2_USER_DATA_FOLDER=str(root / "wv"),
             WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={self.port}",
             FLOE_DIAGNOSTICS="1",
         )
+        # LOCALAPPDATA isolates this run. A process-wide WebView2 override
+        # would force every container back into a single environment.
+        env.pop("WEBVIEW2_USER_DATA_FOLDER", None)
         self.start = time.perf_counter()
         self.proc = subprocess.Popen(
             [exe] + ([url] if url else []), env=env, stderr=subprocess.PIPE
@@ -830,8 +843,10 @@ def craft(exe, url):
             app.attach()
             j("choose('appearance','dark')")
             j("send('settings')")
-            app.check("active().url==='floe:settings' && settings.isConnected")
-            time.sleep(0.5)
+            app.check(
+                "active().url==='floe:settings' && settings.isConnected && "
+                "settings.querySelector('.line').offsetHeight > 0 && floeCurve.resting"
+            )
             columns = """(()=>{const l=[...settings.querySelectorAll('.line')].filter(n=>n.offsetHeight&&!n.closest('.shut'));
               const x=(f)=>[...new Set(l.map(n=>Math.round(f(n)*4)/4))];
               return [l.length,x(n=>n.children[0].getBoundingClientRect().x),x(n=>n.children[1].getBoundingClientRect().x),
@@ -1111,6 +1126,56 @@ def lifecycle(exe, url):
                 app.cleanup()
 
 
+def stores(exe, url):
+    """One origin, two containers, persistent cookies and pinned pages."""
+    base = url.removesuffix("/fixture")
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        root = Path(folder)
+        accounts = {}
+        for restart in (False, True):
+            app = App(exe, root, None)
+            try:
+                app.attach()
+                for name in ("school", "work"):
+                    if not restart:
+                        app.js(f"send({{addWorkspace:['{name}',null]}})")
+                        app.check(
+                            f"state.spaces.at(-1)[1]==='{name}' && state.current===state.spaces.at(-1)[0]"
+                        )
+                        accounts[name] = app.js("state.current")
+                        app.js(f"send({{go:'{base}/login/{name}'}})")
+                        app.check("active().title==='anonymous' && !active().loading")
+                        app.js(f"send({{go:'{base}/account'}})")
+                        app.check(
+                            f"active().title==='user={name}' && !active().loading"
+                        )
+                        app.js("send({pin:state.active})")
+                        app.check("active().pinned")
+                        app.js("send('new')")
+                        app.check("!active().pinned && state.tabs.length===2")
+                        app.js("send('closeAll')")
+                    else:
+                        app.js(f"send({{workspace:{accounts[name]}}})")
+                    app.check(
+                        f"state.current==={accounts[name]} && state.tabs.length===1 && active().pinned && !active().asleep"
+                    )
+                    # Fetch again so a cached title cannot pass the restart check.
+                    app.js(f"send({{go:'{url}'}})")
+                    app.check("active().title==='Local fixture' && !active().loading")
+                    app.js(f"send({{go:'{base}/account'}})")
+                    app.check(f"active().title==='user={name}' && !active().loading")
+                app.close()
+            except Exception:
+                print(app.lines[-15:], app.errors[-1:])
+                raise
+            finally:
+                app.cleanup()
+        assert len(list((root / "floe" / "Containers").glob("floe-*"))) == 2
+        print(
+            "PASS two WebView2 folders, isolated same-origin cookies and pins after close-all and restart"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", default="target/release/floe.exe")
@@ -1125,6 +1190,7 @@ def main():
     parser.add_argument("--handoff", action="store_true")
     parser.add_argument("--icons", action="store_true")
     parser.add_argument("--craft", action="store_true")
+    parser.add_argument("--stores", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
@@ -1133,7 +1199,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores)
         if getattr(args, f.__name__)
     ]
     if chosen:

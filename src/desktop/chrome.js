@@ -169,6 +169,7 @@ function suggestions() {
     ...(state.canRestore ? [["Reopen closed tab", "restore"]] : []),
     [state.panes.length > 1 ? "Exit Split View" : "Open Split View", "split"],
     [active().pinned ? "Unpin this tab" : "Pin this tab", { pin: state.active }],
+    ...(state.tabs.some((t) => !t.pinned) ? [["Close all unpinned tabs", "closeAll"]] : []),
     ["Settings", "settings", primary + ","],
     ["Replay setup", "replay"],
     ...(state.containers ? [["New container", "createContainer"]] : []),
