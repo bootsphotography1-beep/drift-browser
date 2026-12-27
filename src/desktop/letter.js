@@ -1,6 +1,6 @@
 /* The setup, laid over the last frame of the film. A short poem, one line at a
    time, says how floe is already set up. Then only what is worth a question:
-   the ink, where the tabs go, and a blank that takes you somewhere. Everything
+   the ink, glass, where the tabs go, and a blank that takes you somewhere. Everything
    else has a good answer already and waits in Settings. */
 function showLetter() {
   letterUI.show();
@@ -47,6 +47,7 @@ const letterUI = (() => {
       pick: () =>
         group("two", "Tabs", tile("tabs", "side", shot("push"), "Side"), tile("tabs", "top", shot("top"), "Top")),
     },
+    { id: "clarity", say: "Glass clarity", pick: claritySlider },
     { id: "go" },
   ];
 
@@ -101,11 +102,12 @@ const letterUI = (() => {
     ].map(one);
     label = next.firstChild;
     pages = [...node.querySelectorAll(".pg")];
-    ice(sheet, { band: 30, bend: 54, soft: 1 });
+    ice(sheet, { lens: false });
     // The sheet lies under the pages, so the light on it is moved from here.
     let gazeRaf = 0,
       lastMove = null;
     node.addEventListener("pointermove", (e) => {
+      if (e.target.matches(".clarity input")) return;
       lastMove = { clientX: e.clientX, clientY: e.clientY };
       if (gazeRaf) return;
       gazeRaf = requestAnimationFrame(() => {
@@ -320,6 +322,8 @@ const letterUI = (() => {
     place(at);
   }
   async function turn(to) {
+    // Solid material and reduced transparency have no glass to preview.
+    if (!glass && PAGES[to - 1]?.id === "clarity") to += Math.sign(to - at);
     if (!shown || going || to < 0 || to > PAGES.length || to === at) return;
     land();
     clearTimeout(timer);
@@ -380,9 +384,13 @@ const letterUI = (() => {
     const last = at === PAGES.length;
     label.textContent = !last ? "Next" : input.value.trim() ? "Go" : "Open a new tab";
     back.style.visibility = at > 1 ? "visible" : "hidden";
-    step.setAttribute("aria-label", `Page ${at} of ${PAGES.length}`);
+    const count = PAGES.length - Number(!glass);
+    step.setAttribute("aria-label", `Page ${Math.min(at, count)} of ${count}`);
     // One mark for each page, filled up to this one.
-    [...step.children].forEach((d, i) => d.classList.toggle("on", i < at));
+    [...step.children].forEach((d, i) => {
+      d.hidden = i >= count;
+      d.classList.toggle("on", i < at);
+    });
     hint.classList.toggle("bad", !!problem);
     hint.textContent = problem || "";
   }
@@ -463,7 +471,7 @@ const letterUI = (() => {
     if (!node.isConnected) document.body.append(node);
     node.style.opacity = "";
     node.inert = false;
-    unseen = [[1], [2], [3]];
+    unseen = PAGES.map((_, i) => [i + 1]);
     place(0);
     foot.inert = true;
     updateChoices();

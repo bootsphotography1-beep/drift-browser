@@ -1,7 +1,11 @@
 /* Prototype C. A fixed-size rail moves as one layer. The pages have their own
    native clipping rectangles, so a peek never changes their viewport size. */
 .native-glass #surface,.native-glass #panes { visibility:hidden }
-.native-glass.glass.peek #mat-side { backdrop-filter:none; background:color-mix(in srgb,var(--canvas) 35%,transparent) }
+.native-glass.glass.peek #mat-side { backdrop-filter:none; background:color-mix(in srgb,var(--canvas) max(0%, 35% + var(--tint-shift)),transparent) }
+.mat, #surface {
+  --rail-tint: rgb(from var(--glass-tint) r g b / calc(alpha + var(--alpha-shift, 0)));
+  --overlay-tint: rgb(from var(--glass-tint-overlay) r g b / calc(alpha + var(--alpha-shift, 0)));
+}
 body { --s: cubic-bezier(.65,0,.35,1); font-variant-numeric: tabular-nums }
 .setting-up #bar, .setting-up aside, .setting-up .mat { display:none }
 #controls { z-index:72 }
@@ -11,7 +15,7 @@ body { --s: cubic-bezier(.65,0,.35,1); font-variant-numeric: tabular-nums }
 #samples { z-index:1 }
 #samples canvas { position:absolute }
 #surface { background:var(--canvas) }
-.glass #surface { background:linear-gradient(155deg, var(--glass-tint),var(--glass-tint-overlay)) }
+.glass #surface { background:linear-gradient(155deg, var(--rail-tint),var(--overlay-tint)) }
 .pane { border-radius:14px }
 /* A blank or web pane is the scenery or the page itself. A line around it would
    outline the whole window while the search has the keyboard. */
@@ -26,12 +30,12 @@ body { --s: cubic-bezier(.65,0,.35,1); font-variant-numeric: tabular-nums }
   position:relative; isolation:isolate; display:flex; align-items:center; gap:14px; width:min(620px,90cqw); height:62px; padding:0 22px;
   border-radius:20px; font:var(--fw) 17px/24px var(--fu); color:var(--ink)
 }
-.start form>.ice { --tint:light-dark(color-mix(in srgb,var(--canvas) 50%,transparent),color-mix(in srgb,var(--canvas) 46%,transparent)); --fog:12px }
+.start form>.ice { --tint:light-dark(color-mix(in srgb,var(--canvas) calc(50% + var(--tint-shift)),transparent),color-mix(in srgb,var(--canvas) calc(46% + var(--tint-shift)),transparent)); --fog:12px }
 .start form>.ice .frost { inset:3px; border-radius:17px; --edge:22px }
 body.mac .start form>.ice .frost { inset:0; border-radius:inherit }
 .start form>.ice .rim { transition:box-shadow .28s var(--s) }
 .start form>.ice .fall { box-shadow:0 1px 3px var(--shadow) }
-.start form:focus-within>.ice { --tint:light-dark(color-mix(in srgb,var(--canvas) 62%,transparent),color-mix(in srgb,var(--canvas) 56%,transparent)) }
+.start form:focus-within>.ice { --tint:light-dark(color-mix(in srgb,var(--canvas) calc(62% + var(--tint-shift)),transparent),color-mix(in srgb,var(--canvas) calc(56% + var(--tint-shift)),transparent)) }
 .start form input { flex:1; min-width:0; text-overflow:ellipsis; outline:0; user-select:text; height:100% }
 .start form input::placeholder { color:var(--glass-muted); opacity:1 }
 @container (max-width:380px) { .start form { gap:10px; padding:0 16px; font-size:15px } }
@@ -42,8 +46,8 @@ button svg[data-i], #field>svg[data-i] { stroke-width:2 }
 #mat-side, body:not(.top,.palette) aside { will-change:transform; contain:layout style }
 #mat-side i, #foot { display:none }
 .glass #mat-side {
-  background:linear-gradient(150deg,light-dark(#ffffff66,#ffffff12),transparent 46%),color-mix(in srgb,var(--sidebar) 64%,transparent);
-  backdrop-filter:blur(26px) saturate(1.7);
+  background:linear-gradient(150deg,light-dark(#ffffff66,#ffffff12),transparent 46%),color-mix(in srgb,var(--sidebar) calc(64% + var(--tint-shift)),transparent);
+  backdrop-filter:blur(calc(26px * var(--fog-scale))) saturate(1.7);
   box-shadow:inset 0 1px var(--glass-edge),inset -1px 0 var(--lift-low),6px 0 26px -12px var(--fall)
 }
 /* The container in use lights the foot of the rail in its own color. */
@@ -51,9 +55,9 @@ button svg[data-i], #field>svg[data-i] { stroke-width:2 }
   content:""; position:absolute; inset:auto -30% -14% -30%; height:46%; pointer-events:none;
   background:radial-gradient(50% 58% at 42% 100%,color-mix(in srgb,var(--container) 27%,transparent),transparent);
 }
-body:has(.remote) #mat-side { background:linear-gradient(150deg,light-dark(#ffffff66,#ffffff0f),transparent 46%),var(--glass-tint) }
+body:has(.remote) #mat-side { background:linear-gradient(150deg,light-dark(#ffffff66,#ffffff0f),transparent 46%),var(--rail-tint) }
 .peek #mat-side { border-radius:0 14px 14px 0; box-shadow:inset 0 0 0 1px var(--glass-edge), 4px 6px 26px var(--shadow) }
-.glass.peek #mat-side { background:var(--glass-tint-overlay); backdrop-filter:blur(38px) saturate(1.65) }
+.glass.peek #mat-side { background:var(--overlay-tint); backdrop-filter:blur(calc(38px * var(--fog-scale))) saturate(1.65) }
 .glass.peek #samples { will-change:transform; contain:strict }
 /* The page HWND covers exterior shadows. Keep the inset rim on the
    existing layer so the first hover needs no new shadow shader. */
@@ -120,7 +124,7 @@ body:not(.top) .pinned .tab { height:44px }
 .tab.active .mark { color:var(--ink) }
 #tabs .regular .tab:not(:hover,:focus-within) .act, #tabs .select > svg { display:none }
 #tabs .regular .tab:not(:hover,:focus-within) .select { padding-right:10px }
-.palette #bar,.palette #menu { background:color-mix(in srgb,var(--canvas) 93%,transparent); backdrop-filter:blur(24px) saturate(1.4) }
+.palette #bar,.palette #menu { background:color-mix(in srgb,var(--canvas) min(100%, 93% + var(--tint-shift)),transparent); backdrop-filter:blur(calc(24px * var(--fog-scale))) saturate(1.4) }
 .palette #field { background:none }
 .palette #results kbd.k { font:var(--fw) 13px/18px var(--fu) }
 .palette #results button { height:38px }
@@ -132,7 +136,8 @@ body:not(.top) .pinned .tab { height:44px }
 /* A page floats on the glass around it, Settings are a slab of it. */
 .pane.remote { box-shadow:0 0 0 .75px var(--line),0 2px 8px var(--shadow) }
 .glass .pane.sheet {
-  background:linear-gradient(168deg,light-dark(#ffffff73,#ffffff0f),transparent 38%),color-mix(in srgb,var(--raised) 78%,transparent); border:0;
+  --sheet-opacity: 78%;
+  background:linear-gradient(168deg,light-dark(#ffffff73,#ffffff0f),transparent 38%),color-mix(in srgb,var(--raised) calc(var(--sheet-opacity) + var(--tint-shift)),transparent); border:0;
   box-shadow:inset 0 1px var(--lift),inset 0 0 0 .75px var(--lift-low),0 12px 30px -14px var(--fall)
 }
 /* The bar and the strip on top are one piece of glass. */
@@ -142,10 +147,10 @@ body.top:not(.mac) { --inset:12px }
 .top #bar { padding-inline:12px }
 .glass.top #bar { background:none }
 .glass #mat-top {
-  background:linear-gradient(light-dark(#ffffff59,#ffffff12),transparent),color-mix(in srgb,var(--sidebar) 64%,transparent);
-  backdrop-filter:blur(26px) saturate(1.7); box-shadow:inset 0 1px var(--glass-edge),inset 0 -1px var(--lift-low),0 10px 26px -14px var(--fall)
+  background:linear-gradient(light-dark(#ffffff59,#ffffff12),transparent),color-mix(in srgb,var(--sidebar) calc(64% + var(--tint-shift)),transparent);
+  backdrop-filter:blur(calc(26px * var(--fog-scale))) saturate(1.7); box-shadow:inset 0 1px var(--glass-edge),inset 0 -1px var(--lift-low),0 10px 26px -14px var(--fall)
 }
-body.glass:has(.remote) #mat-top { background:linear-gradient(light-dark(#ffffff59,#ffffff0f),transparent),var(--glass-tint) }
+body.glass:has(.remote) #mat-top { background:linear-gradient(light-dark(#ffffff59,#ffffff0f),transparent),var(--rail-tint) }
 .top #bar #field { background:color-mix(in srgb,var(--raised) 60%,transparent); box-shadow:inset 0 1px 2px light-dark(#2a1c3a1f,#00000052),inset 0 0 0 .75px var(--line),0 1px var(--lift-low) }
 :is(aside,.top) #bar #field:focus-within { box-shadow:0 0 0 2px var(--focus) }
 /* ---------- typefaces ---------- */

@@ -15,6 +15,7 @@ const PICKS = {
   appearance: ["sun-moon", "Appearance", [["system", "System"], ["light", "Light"], ["dark", "Dark"]]],
   theme: ["droplet", "Ink", null],
   font: ["type", "Font", [["plain", SYSTEM], ["work", "Work Sans"], ["book", "Literata"], ["pencil", "Klee One"]]],
+  clarity: ["blend", "Glass clarity", null],
   glass: ["blend", "Material", [["1", "Glass"], ["0", "Solid"]]],
   tabs: ["panels-top-left", "Tabs", [["side", "Side"], ["top", "Top"]]],
   side: ["sidebar", "Sidebar", [["overlay", "Overlay"], ["push", "Dock"]]],
@@ -22,7 +23,7 @@ const PICKS = {
   heard: ["message-circle", "Heard from", HEARD],
 };
 const SECTIONS = [
-  ["look", "Look", ["appearance", "theme", "font", "glass"]],
+  ["look", "Look", ["appearance", "theme", "font", "glass", "clarity"]],
   ["browsing", "Browsing", ["tabs", "side", "search"]],
   ["boxes", "Containers", []],
   ["setup", "Setup", ["heard"]],
@@ -51,7 +52,7 @@ const settings = el(`<div class="set"><div class="in">
       return rowOf(
         k,
         lineOf(glyph(icon).outerHTML, label),
-        list ? choicesOf(k, label, list) : group("inks", label, ...inkTiles()),
+        k === "clarity" ? claritySlider() : list ? choicesOf(k, label, list) : group("inks", label, ...inkTiles()),
       );
     })
     .join("")}</section>`,
@@ -158,7 +159,9 @@ function showValues(selected) {
     if (value.dataset.now === now) continue;
     const first = value.dataset.now === undefined;
     value.dataset.now = now;
-    if (k === "theme") {
+    if (k === "clarity") {
+      value.textContent = clarityLabel(+now);
+    } else if (k === "theme") {
       const t = THEMES[now];
       value.innerHTML = `${swatch(t)}<span class="k" lang="ja">${t.kanji}</span>`;
       value.setAttribute("aria-label", `${t.name}, ${t.gloss}`);
@@ -170,6 +173,7 @@ function showValues(selected) {
     }
     if (!first) sharpen(value);
   }
+  settings.querySelector("[data-row=clarity]").hidden = !glass;
   settings.querySelector("[data-row=side]").classList.toggle("shut", TOP());
 }
 function showBoxes() {

@@ -49,8 +49,37 @@ async function setup(on) {
   film.veil.to(0,"brush");
   showLetter();
 }
+function claritySlider() {
+  return `<div class="clarity"><input type="range" min="0" max="100" aria-label="Glass clarity">
+    <span>Clear</span><span>Frosted</span></div>`;
+}
+function clarityLabel(value) {
+  return ({ 0: "Clear", 50: "Balanced", 100: "Frosted" })[value] || value + "% frosted";
+}
+// Keep pointer tracking local. Only commit to the host on change.
+let previewClarity = null;
+function paintClarity(value, surface = root) {
+  const amount = (value - 50) / 50;
+  const shift = amount * (amount < 0 ? .4 : .18);
+  // A non-inherited color leaves the settings rows out of style recalculation.
+  if (surface.classList.contains("pane")) {
+    surface.style.backgroundColor = value === null ? "" :
+      `color-mix(in srgb, var(--raised) calc(var(--sheet-opacity) + ${shift * 100}%), transparent)`;
+    return;
+  }
+  if (value === null) {
+    for (const name of ["--fog-scale", "--alpha-shift", "--tint-shift"]) surface.style.removeProperty(name);
+    return;
+  }
+  surface.style.setProperty("--fog-scale", 1 + amount * .85);
+  surface.style.setProperty("--alpha-shift", shift);
+  surface.style.setProperty("--tint-shift", shift * 100 + "%");
+}
 function updateChoices() {
+  const clarity = previewClarity ?? prefs.clarity;
+  paintClarity(glass ? prefs.clarity : 50);
   const selected = {
+    clarity,
     appearance: prefs.appearance,
     theme: prefs.theme,
     tabs: prefs.tab_position,
@@ -61,6 +90,12 @@ function updateChoices() {
     heard: prefs.heard_from,
   };
   for (const view of [settings, letterUI.node]) {
+    const slider = view?.querySelector(".clarity input");
+    if (slider) {
+      slider.value = clarity;
+      slider.disabled = !glass;
+      slider.setAttribute("aria-valuetext", clarityLabel(clarity));
+    }
     for (const g of view?.querySelectorAll("[role=radiogroup]:not(.hues)") || []) {
       const all = [...g.children],
         on = all.findIndex((r) => selected[r.dataset.k] === r.dataset.v);
@@ -101,6 +136,34 @@ function choose(k, v, from) {
   document.startViewTransition(act).finished.finally(() => wiping--);
 }
 function wireChoices(view) {
+  const slider = view.querySelector(".clarity input");
+  // Avoid invalidating the entire landscape and tab tree on every frame.
+  let surfaces;
+  function endPreview() {
+    for (const surface of surfaces || []) paintClarity(null, surface);
+    surfaces = null;
+    previewClarity = null;
+  }
+  slider.oninput = () => {
+    surfaces ??= state.setup
+      ? view.querySelectorAll(".sheet > .ice")
+      : document.querySelectorAll(".mat, #surface, .pane.sheet, .start .ice, .slab .ice");
+    previewClarity = slider.valueAsNumber;
+    slider.setAttribute("aria-valuetext", clarityLabel(previewClarity));
+    for (const surface of surfaces) paintClarity(previewClarity, surface);
+  };
+  // A drag returning to its initial value fires no change event.
+  slider.addEventListener("pointerup", () => {
+    if (slider.valueAsNumber === prefs.clarity) endPreview();
+  });
+  slider.onpointercancel = () => {
+    endPreview();
+    updateChoices();
+  };
+  slider.onchange = () => {
+    endPreview();
+    choose("clarity", slider.valueAsNumber);
+  };
   view.addEventListener("click", (e) => {
     const b = e.target.closest("[role=radio][data-k]");
     if (b && b.getAttribute("aria-checked") !== "true") choose(b.dataset.k, b.dataset.v, b);

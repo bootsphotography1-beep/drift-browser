@@ -389,7 +389,11 @@ window.render = (next) => {
   root.dataset.theme = prefs.theme;
   root.dataset.font = prefs.font;
   appearance();
+  document.body.classList.toggle("mac", state.mac);
   if (floating) {
+    const transparent = prefs.glass && !solid.matches;
+    document.body.classList.toggle("glass", transparent);
+    paintClarity(transparent ? prefs.clarity : 50);
     // This view is kept between uses, so start clean every time.
     exiting = false;
     mode = "";
@@ -408,7 +412,6 @@ window.render = (next) => {
     }
     return;
   }
-  document.body.classList.toggle("mac", state.mac);
   maximized(state.maximized);
   if (prev?.setup !== state.setup) setup(state.setup);
   if (!mode || prev?.active !== state.active || prev?.current !== state.current) dismiss();

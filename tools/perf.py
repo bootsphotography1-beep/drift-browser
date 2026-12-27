@@ -485,7 +485,7 @@ def click(app, selector):
 
 
 def setup(exe, url):
-    """The poem, the wind between the pages, both choices, and the last page."""
+    """The poem, the wind between the pages, three choices, and the last page."""
     turns = []
 
     def turn(app, act, to):
@@ -550,7 +550,7 @@ def setup(exe, url):
             marks = (
                 "[...document.querySelectorAll('#letter .steps i')].map(i=>i.className)"
             )
-            assert j(marks) == ["on", "", ""], j(marks)
+            assert j(marks) == ["on", "", "", ""], j(marks)
             turn(app, lambda: key(app, "Enter", 13, "\r"), 2)
             for value, test in [("top", "TOP()"), ("side", "!TOP()")]:
                 click(app, f"#letter [data-k=tabs][data-v={value}]")
@@ -558,7 +558,13 @@ def setup(exe, url):
             turn(app, lambda: click(app, "#letter .back"), 1)
             turn(app, lambda: click(app, "#letter .next"), 2)
             turn(app, lambda: click(app, "#letter .next"), 3)
-            assert j(marks) == ["on", "on", "on"], j(marks)
+            app.check("document.activeElement.matches('#letter .clarity input')")
+            key(app, "ArrowRight", 39)
+            app.check(
+                "state.prefs.clarity===51 && settings.querySelector('.clarity input').value==='51'"
+            )
+            turn(app, lambda: click(app, "#letter .next"), 4)
+            assert j(marks) == ["on", "on", "on", "on"], j(marks)
             assert j(
                 "[...new Set([...document.querySelectorAll('#letter [data-k]')].map(n=>n.dataset.k))].join()==='theme,tabs'"
             )
@@ -567,7 +573,7 @@ def setup(exe, url):
                 "document.querySelector('#letter .go label').innerText.startsWith('take me to')"
             )
             print(
-                "PASS only ink and tabs are asked, three steps, Back; wind on all 5 turns"
+                "PASS ink, tabs and glass clarity, four steps, Back; wind on all 6 turns"
             )
             print("page turn ms", summary(turns))
 
@@ -599,11 +605,11 @@ def handoff(exe, url):
         try:
             reach_setup(app)
             app.check("!document.querySelector('#letter .begin').inert")
-            for page, selector in enumerate((".begin .btn", ".next", ".next"), 1):
+            for page, selector in enumerate((".begin .btn", ".next", ".next", ".next"), 1):
                 click(app, "#letter " + selector)
                 app.check(f"letterUI.at==={page} && !leaves.blowing")
             app.check(
-                "letterUI.at===3 && document.activeElement.matches('.blank input')"
+                "letterUI.at===4 && document.activeElement.matches('.blank input')"
             )
             frames = app.js("""new Promise(done=>{
               const frames=[],start=performance.now();
@@ -678,8 +684,8 @@ def ui(exe, url):
                 "choose('appearance','light');choose('glass','0');choose('sidebar_mode','push')"
             )
             app.check("prefs.appearance==='light' && !prefs.glass && !glass")
-            j("letterUI.turn(3)")
-            app.check("letterUI.at===3 && !leaves.blowing")
+            j("letterUI.turn(4)")
+            app.check("letterUI.at===4 && !leaves.blowing")
             j('document.querySelector("#letter .next").click()')
             app.check(
                 '!state.setup && scenic && document.activeElement.matches(".start input") && drawer.value===1'
@@ -869,10 +875,18 @@ def craft(exe, url):
               return [l.length,x(n=>n.children[0].getBoundingClientRect().x),x(n=>n.children[1].getBoundingClientRect().x),
                 x(n=>n.children[2].getBoundingClientRect().right),x(n=>n.offsetHeight)]})()"""
             rows = j(columns)
-            assert rows[0] == 11 and all(len(v) == 1 for v in rows[1:]), rows
+            assert rows[0] == 12 and all(len(v) == 1 for v in rows[1:]), rows
             title = """(()=>{const h=settings.querySelector('h1').getBoundingClientRect(),p=settings.getBoundingClientRect();
               return h.top-p.top>=20 && document.elementFromPoint(h.x+20,h.y+h.height/2)===settings.querySelector('h1')})()"""
             assert j(title)
+            click(app, ".set [data-row=clarity] .line")
+            app.check("document.activeElement.matches('.set .clarity input')")
+            key(app, "End", 35)
+            app.check("state.prefs.clarity===100")
+            key(app, "Home", 36)
+            app.check("state.prefs.clarity===0")
+            assert j("getComputedStyle($('mat-side')).backdropFilter.includes('3.9px')")
+            print("PASS Look slider endpoints and live sidebar blur")
             click(app, ".set [data-row=theme] .line")
             ink = ".set [data-row=theme].open [data-v=bengara]"
             app.check("!!settings.querySelector('[data-row=theme].open')")
@@ -897,7 +911,7 @@ def craft(exe, url):
                 "state.spaces.length===2 && state.spaces[1][1]==='Work' && state.spaces[1][2]==='moss'"
             )
             print(
-                "PASS settings: 11 rows on three columns, title never cut, ink wipe, container made in its own row"
+                "PASS settings: 12 rows on three columns, title never cut, ink wipe, container made in its own row"
             )
 
             time.sleep(0.5)
@@ -1074,8 +1088,8 @@ def lifecycle(exe, url):
                         ),
                         40,
                     )
-                    app.js("letterUI.turn(3)")
-                    app.check("letterUI.at===3 && !leaves.blowing")
+                    app.js("letterUI.turn(4)")
+                    app.check("letterUI.at===4 && !leaves.blowing")
                     app.js('document.querySelector("#letter .next").click()')
                     app.check("!state.setup && !film.on && scenic")
                     print("PASS uninterrupted film to interactive letter and new tab")

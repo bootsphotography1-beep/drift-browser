@@ -1,4 +1,5 @@
 /* ---------- ice ---------- */
+:root { --fog-scale: 1; --tint-shift: 0% }
 /* See glass.js. --on brings a slab in, --tint is the paper in it, --fog how much
    its middle frosts. */
 @property --on { syntax: "<number>"; inherits: true; initial-value: 1 }
@@ -9,13 +10,13 @@
   --fall: light-dark(#2a1c3a3d, #00000080); /* the shade a slab throws on the evening */
 }
 .ice, .ice > i { position: absolute; inset: 0; border-radius: inherit; pointer-events: none }
-.ice { z-index: -1; --tint: color-mix(in srgb, var(--canvas) 46%, transparent); --fog: 14px }
+.ice { z-index: -1; --tint: color-mix(in srgb, var(--canvas) calc(46% + var(--tint-shift)), transparent); --fog: 14px }
 .ice > i { opacity: var(--on) }
 .ice .fall { box-shadow: 0 1px 2px var(--shadow), 0 24px 48px -20px var(--fall), 0 8px 18px -10px var(--fall) }
 .ice .lens { -webkit-backdrop-filter: var(--lens, blur(10px)) saturate(1.3); backdrop-filter: var(--lens, blur(10px)) saturate(1.3); background: light-dark(#ffffff1f, color-mix(in srgb, var(--canvas) var(--clear, 30%), transparent)) }
 .ice .frost {
-  -webkit-backdrop-filter: blur(var(--fog)) saturate(1.45);
-  backdrop-filter: blur(var(--fog)) saturate(1.45);
+  -webkit-backdrop-filter: blur(calc(var(--fog) * var(--fog-scale))) saturate(1.45);
+  backdrop-filter: blur(calc(var(--fog) * var(--fog-scale))) saturate(1.45);
   background: var(--tint);
   background-clip: padding-box;
   --edge: 12px;
@@ -44,8 +45,8 @@ body.mac .ice .lens { display: none }
 body.mac .ice .frost {
   inset: 0; border-radius: inherit;
   -webkit-mask: none; mask: none;
-  -webkit-backdrop-filter: blur(var(--fog)) saturate(1.25);
-  backdrop-filter: blur(var(--fog)) saturate(1.25);
+  -webkit-backdrop-filter: blur(calc(var(--fog) * var(--fog-scale))) saturate(1.25);
+  backdrop-filter: blur(calc(var(--fog) * var(--fog-scale))) saturate(1.25);
   transform: translateZ(0);
 }
 body.mac .ice .rim { box-shadow: inset 0 0 22px -8px var(--lift-low), inset 0 1px 0 var(--lift), inset 0 0 0 1px var(--lift-low) }

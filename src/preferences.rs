@@ -126,6 +126,18 @@ impl Search {
     }
 }
 
+fn balanced() -> u8 {
+    50
+}
+
+fn clarity(value: i64) -> u8 {
+    value.clamp(0, 100) as u8
+}
+
+fn deserialize_clarity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    i64::deserialize(d).map(clarity)
+}
+
 /// Saved preferences, format version 1.
 ///
 /// Every field has its own default so a single missing or invalid value
@@ -140,6 +152,9 @@ pub struct Preferences {
     pub appearance: Appearance,
     pub tab_position: TabPosition,
     pub glass: bool,
+    /// Frost amount from clear (0) through balanced (50) to frosted (100).
+    #[serde(default = "balanced", deserialize_with = "deserialize_clarity")]
+    pub clarity: u8,
     pub sidebar_mode: SidebarMode,
     #[serde(default)]
     pub font: Font,
@@ -157,6 +172,7 @@ impl Default for Preferences {
             appearance: Appearance::System,
             tab_position: TabPosition::Side,
             glass: true,
+            clarity: balanced(),
             sidebar_mode: SidebarMode::Push,
             font: Font::Plain,
             search: Search::Google,
@@ -185,6 +201,7 @@ fn preferences_from_value(value: &serde_json::Value) -> Preferences {
         appearance: field(value, "appearance", defaults.appearance),
         tab_position: field(value, "tab_position", defaults.tab_position),
         glass: field(value, "glass", defaults.glass),
+        clarity: clarity(field(value, "clarity", i64::from(defaults.clarity))),
         sidebar_mode: field(value, "sidebar_mode", defaults.sidebar_mode),
         font: field(value, "font", defaults.font),
         search: field(value, "search", defaults.search),
@@ -327,6 +344,19 @@ mod tests {
     }
 
     #[test]
+    fn clarity_defaults_and_clamps() {
+        for (raw, expected) in [
+            ("{}", 50),
+            (r#"{"clarity":null}"#, 50),
+            (r#"{"clarity":-2}"#, 0),
+            (r#"{"clarity":110}"#, 100),
+        ] {
+            let value = serde_json::from_str(raw).unwrap();
+            assert_eq!(preferences_from_value(&value).clarity, expected);
+        }
+    }
+
+    #[test]
     fn roundtrip_preserves_all_fields() {
         let dir = TestDir::new();
         let file = dir.file();
@@ -338,6 +368,7 @@ mod tests {
             appearance: Appearance::Dark,
             tab_position: TabPosition::Top,
             glass: false,
+            clarity: 83,
             sidebar_mode: SidebarMode::Push,
             font: Font::Pencil,
             search: Search::Duckduckgo,
