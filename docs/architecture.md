@@ -1,0 +1,102 @@
+# floe v0.2 architecture
+
+floe runs one Tao event loop. Rust owns tab identity, workspace selection, geometry, filtering, and the lifetime of native views. Wry calls WebView2 on Windows and WKWebView on macOS. The operating system supplies and updates the rendering engine. The app ships no Electron, Chromium or Firefox distribution. Extensions are out of scope for v1.
+
+## Composition and trust
+
+Each window has a local chrome view, zero to four visible page views, and one optional command view. Blank tabs use the local view. The palette is a separate native child so it can appear above all native pages without resizing them. Dismissing it hides the view. The host releases it on the first five-second idle tick after 30 seconds hidden. Local HTML, CSS and JavaScript compile into the executable. No front-end server or JavaScript package manager is required.
+
+- The local document allows one initial navigation. WebView2 reports its in-memory HTML as a data URL. The local content security policy forbids network assets, frames, forms and base URL changes. Tab titles and labels go into text nodes. Only local documents can submit browser commands.
+- Native callbacks post events to Tao. A page can report only document readiness, focus, scroll, media activity and possible edits. Treat these as untrusted hints. A report is scoped to its source tab. A hidden view cannot take focus. Remote documents never receive the local command handler.
+- Navigation accepts HTTP and HTTPS without embedded credentials. Explicit searches use Google unless Settings names Bing, DuckDuckGo or Brave. floe sends no suggestions while typing. Page-initiated pop-ups and downloads are disabled in this scaffold. The engine owns certificates, site storage, process isolation and web compatibility. Each container has a dedicated persistent profile.
+- The library contains state and policy modules. A workspace always has a tab. Each workspace owns one to four distinct visible tab IDs including the active tab. Selecting another visible pane preserves their order. Selecting a hidden tab replaces the focused pane. Closing the last tab creates a fresh blank tab. Pins affect presentation within a workspace.
+
+## Chrome and window layout
+
+The six inks in `tokens.css` follow the saved light, dark or system appearance. The transparent chrome exposes an AppKit sidebar material or the Windows 11 transient backdrop under the tab strip alone. Solid paper takes over when requested, on unsupported systems, or when reduced transparency, additional contrast or forced colors are active. The OS still owns traffic lights on macOS. Windows uses Tao window controls. The build assembles the local document and embeds the setup's typefaces, Lucide outlines and a small letter preview. Only a blank pane requests the light or dark landscape from Rust. A 480 ms fade clears the background and releases its image when the last blank pane leaves. With glass on, Settings stand in front of the same picture, out of focus.
+
+Setup writes each choice to `%LOCALAPPDATA%/floe/preferences.json` or `~/Library/Application Support/floe/preferences.json`. The optional referral answer stays local. The setup pages and Settings update the same preferences. Setup asks only for the ink and the tab bar. The palette and top container menu share one native view that sits above pages. The first request creates the view on demand. Each opening raises it above newer pages and dismissing it returns the keyboard to the page. With side tabs the same menu grows out of the container's name inside the rail.
+
+Rust supplies the occupied cells on a 2 × 2 grid. The first split bisects the window vertically. The third pane goes below the second and the fourth below the first. A fifth drop leaves the set unchanged. Pointer capture keeps the drag with the sidebar when it crosses native page bounds. The local view reports every page on screen by tab id, with its rectangle and four clip distances. Rust applies position, size, clip and visibility from that one message, so a page never shows at an old place. During transitions the backing viewport covers both dimensions until landing. A window region on Windows or a containing NSView on macOS clips the excess. Overlay keeps the viewport fixed. Push commits the new size at rest. Rust places the corresponding native children, leaving an eight-pixel gap for each accessible separator.
+
+On a Mac drag, floe checks the Wield app bundle, the current user's running executable excluding the calculator worker, and the explicit `windowManagementEnabled` flag. floe only reads Wield state. Missing or ambiguous evidence uses in-window splitting, as does Windows. With Wield active, floe creates a real window, moves the WKWebView container and its callback route or sleeping snapshot, and closes the source tab. Native window creation failure falls back to splitting. The app caps these windows at four. Wield decides the layout. The flag is a proxy for automatic tiling, so a standalone window remains usable if Wield declines it. The minimum Mac window is 360 × 320 points.
+
+## Sessions and containers
+
+The primary window writes `session.json` beside preferences by renaming a completed temporary file. The file contains URLs (including query strings), page titles, pins, pane membership, container names, colors and profile identifiers in plain text. It carries no cookie jar or renderer state. Invalid models are set aside for recovery. First launch creates one Start page and three dormant tabs. Replaying setup never seeds them again. `icons.json` keeps the last icon of each open tab with its host name, so a restored tab has its icon before it loads. Detached windows are temporary. Pinned source entries survive a Wield transfer.
+
+Personal uses the existing default profile. Added containers use random UUIDs, independent of the visible names. WebView2 selects a named profile within the shared environment. WebKit selects a persistent identifier on macOS 14 and newer. Unsupported hosts cannot create secondary profiles. Waking a tab uses the owning container’s store. Moving a tab discards its old view and creates a new identity so callbacks from its previous profile cannot reach it. The destination loads the URL on demand. Deletion requires explicit confirmation, drops the affected views and requests native profile removal. Close detached windows from that container first.
+
+## Upgrades
+
+The floe sidebar setting takes precedence. When the current preferences file is absent, the app reads the previous installation’s preference, saves a copy to the current location and leaves the old file intact. A read-only destination still permits loading the old setting.
+
+New Windows profiles use `%LOCALAPPDATA%/floe/WebView2`. When the previous executable’s WebView2 directory exists beside the new binary, the browser continues using it in place. On macOS the packaged app uses `org.floe.browser` and the command-line executable uses `floe`. Before creating a view, the Mac host copies the matching prior WebKit website data and HTTP storage into a new profile once, preferring the latest bundle when multiple earlier bundles exist. Existing profiles stay separate. Quit older versions before upgrading to avoid copying data during a write. The runtime may require a new sign-in for credentials tied to a particular application identity.
+
+## Memory policy
+
+The **20–40 MB** goal applies to the idle release host process. Measure the entire process tree separately, including the OS browser, GPU, networking and renderer processes. A lightweight host does not guarantee a particular system footprint.
+
+1. Keep native handles out of the durable tab model. Create a content view only for a visible nonblank page. Windows views share the WebView2 environment. WebKit shares a website data store within each container.
+2. On switching, hide inactive views. Reconcile on state transitions and every five seconds. Drop eligible views hidden for two minutes or longer, then the oldest excess over two hidden views. Visible panes, views awaiting rule installation, pages reporting active media and pages with possible unsaved edits are protected. Protected views count toward the limit and can exceed it. Pinning alone never protects a renderer.
+3. Sleep retains a URL, title, workspace, pin state and a four-byte vertical scroll snapshot. No screenshot, page DOM or JavaScript heap is retained by floe. Dropping the view releases its native controller. The runtime can keep caches and pooled processes alive. The target is near-zero incremental renderer cost per sleeping tab.
+4. Waking creates a fresh filtered view, reloads the URL and attempts to restore the scroll offset after load. Back/forward history, POST bodies, form values, media state and app state are lost. Main-frame edit and media detection is best effort. A site can suppress or spoof hints. Closing tabs or quitting can still lose work. Scroll snapshots live in memory until wake or exit.
+
+## Request filtering
+
+The embedded original starter list supports `||host^` and `@@||host^`. Matching is case-insensitive on DNS boundaries, with exceptions winning. The parser ignores unsupported syntax. There are no remote list updates, cosmetic rules, scriptlets or third-party classification.
+
+- **Windows** installs WebResourceRequested on each page before loading its first URL. It checks all resource contexts and uses all request-source kinds when the runtime supports them. Matching requests receive a local 403 with no-store.
+- **macOS** compiles the same list as ordered WKContentRuleList rules. The completion block attaches the result to the page's user content controller before Rust starts navigation. A compilation failure leaves the page paused.
+- Filters can break sites. The list is deliberately small and the adapters depend on which requests the OS exposes. **30–50% page RAM savings** is a hypothesis to test on ad-heavy pages. No such savings are claimed for the current list.
+
+## Verification plan
+
+Use release builds on each machine with the same display size, idle period and fresh profile. Record OS, runtime, host private bytes and process-tree private bytes or physical footprint. Do not sum shared working sets as if every page were private.
+
+1. Measure a blank window after 30 seconds. Open one static page, then a second pane. Compare with the palette visible and after dismissal.
+2. Open 20 deterministic fixture pages. Record live views, memory and request counts at peak and after 130 seconds. Repeat with an edited form, playing media and split view. Wake the oldest unloaded tab and check the restored offset.
+3. Replay identical fixtures with the starter list and a locally built empty-list control. Compare page-process memory and actual requests at the same load milestone. Repeat cold and warm runs, report medians and variability, and count broken pages.
+4. Check high DPI, narrow windows, increased contrast, reduced motion, keyboard navigation, macOS VoiceOver and Windows Narrator. Verify the address display across redirects and same-document navigation before relying on the browser for sensitive work.
+
+## Site icons
+
+WebView2 reports a page's icon through `FaviconChanged` and hands over the decoded PNG. On macOS a script lists the page's icon links after each load and an ephemeral `NSURLSession`, without cookies, downloads the first that works, ending with `/favicon.ico`. `icons.rs` accepts up to 256 KB of a recognized picture format and sends each picture to the chrome once. A tab uses its own icon while it stays on that host, then one from another tab on the same host, then a bundled starter icon. The chrome draws a globe otherwise. Dark icons at night and white icons by day get a plate behind them.
+
+The outermost pixel of an undecorated Windows window belongs to DWM. `Material::edge` paints it in the canvas color of the current ink, because removing the border lets the gray backdrop through.
+
+## Motion
+
+`src/desktop/floe-motion.js` and `motion.css` provide the shared spring tokens. `curve.js` drives drawer and page offset with an interruptible cubic-bezier(.65, 0, .35, 1). Pane geometry and dividers use springs. A change of mind therefore continues from the current place and speed.
+
+- `motion.js` owns the frame batching, style cache, entry and exit fades and the floe / 流氷 wash.
+- `screens.js` owns Start, the ink swatches and the wipe that spreads a new ink from the control that was used (a view transition, or a plain color fade without one). `letter.js` holds the setup: the poem, the ink, the tab bar and the last blank. `leaves.js` is the wind that turns those pages.
+- `settings.js` owns Settings: a section list that stays put and rows on three columns that open in place.
+- `containers.js` owns the container menu, its form (the name travels between the label and its row, so it is never there twice), and the switcher and swipe in the top bar. One spring counts containers in thousandths. The strips, the highlight and the labels are all drawn from it, so fingers, clicks and arrow keys share one motion. Rust sends the tabs of the other containers only while tabs are on top.
+- `glass.js` lays a slab of ice under anything that floats: a lens, a frost that stops before the rim, and the light on the edge, which leans towards the pointer. The lens is an SVG displacement filter on the backdrop. WebKit does not draw one there, so the Mac keeps a plain blur. The browser decodes the displacement map for every frame, so a large slab uses a small map that is stretched. An ancestor with an opacity, filter, mask or clip hides the backdrop, so a slab is faded with `--on` and never through its parent.
+- `sky.js` moves the evening behind a new tab: petals on two planes of focus, glints on the water, and a slight lean against the pointer. It stops when no blank tab is visible, behind Settings, in a hidden window and under reduced motion.
+- `scene.js` paints the evening landscape from the chosen ink. `intro.js` directs the opening film over it.
+- `tabs.js` keeps one element per tab and glides it between rail, list, pinned grid and top bar. A new tab shows a skeleton for its icon and name until they are known, for 12 seconds at most. A closed row fades before the gap closes.
+- `layout.js` turns the springs into geometry, clips the pages and handles dragging. It also lays a skeleton where a page that has never been shown will be.
+
+A hidden sidebar leaves an eight-pixel target. Hovering changes the visible clip without resizing the page. On macOS, a clipped chrome view and an NSGlassEffectView (macOS 26) or within-window NSVisualEffectView sit above WebKit during a peek. On Windows, WebView2 supplies an in-memory JPEG preview of each intersecting page. The local document blurs a downsampled strip and bends the outer 20 pixels. Scroll observations refresh samples at most every 125 ms. Epoch and visibility checks discard late results, and leaving the peek drops the canvases.
+
+Every window gets a short native opening transition. Tao owns the deadline and returns to its event loop between updates. A click-through layered window on Windows or Core Animation layers on macOS draw 22 petals and leaves above the page. Close requests and Ctrl/Cmd+Q start a 380 ms sweep. A repeated request immediately drops the window. Reduced motion uses a plain 130 ms fade. The film remains a separate first-run and replay experience.
+
+A page keeps the larger of its old and new sizes while anything moves and is resized once, at rest. After a slow frame the springs carry on from where they were instead of jumping ahead.
+
+Reduced motion settles geometry immediately and stops the loops. Dividers accept keyboard changes as well as direct dragging.
+
+On Windows the shared WebView2 environment turns off the SkiaGraphite renderer. It compiles GPU programs the first time each is drawn, which froze first-run motion for 150 to 1300 ms on the test PC. The renderer it replaces rarely passes 100 ms, and both hold every frame once warm. WebView2 requires the same browser arguments from every process that shares a profile, so quit an older floe before starting a build with different ones.
+
+### The opening film
+
+First run and **Replay setup** in Settings play the same film. "Welcome to floe" is written on paper, a gust of cherry blossom covers it and leaves 流氷 behind, and the camera flies through a stroke of 氷 to a sunset. It ships no images, video or sound.
+
+- The landscape is seven canvases, painted once in small steps while the paper hides them. After that they only move, each by its own depth. A new ink, appearance or window size paints a fresh set and fades it in.
+- One canvas on top draws the paper, the ink and the petals. The kanji is cut out of nine sheets placed one behind the other, and a single `dive` spring carries the camera through all of them.
+- The gust is one `gust` spring moving about a thousand small pictures across a canvas of its own: handfuls of petals packed until nothing shows between them, loose ones at the edges and single ones ahead and behind. The words change at the halfway point, when the middle of the gust hides them completely. No other petal passes in front of the paper.
+- Setup sits over the same evening. About ninety petals and leaves on one canvas cross the window in 900 ms on the sidebar's curve, and a soft mask changes the page along their thickest part. The canvas is hidden between turns and released afterwards. While a line of the poem rests, the pages are drawn once at 0.5% opacity, which keeps shader compilation out of the turns. The last line of setup becomes the headline of the first new tab and its blank thickens into the search field, while the painted evening fades into the picture behind them. Then the film canvases are released.
+- Skip, Escape, Enter or Space ends the film from any moment. Before the light comes through, the paper dissolves. After that, the camera finishes its flight faster.
+- Graphics drivers compile a program the first time each kind of drawing is used. The film draws three unseen frames of the flight and one wash of the wordmark, and shows the gust almost transparent, while the page is still blank, so those pauses happen before it starts.
+- Under reduced motion there is no film and nothing loops. Setup appears over a still evening and its pages fade.

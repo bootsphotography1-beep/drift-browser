@@ -1,0 +1,86 @@
+use base64::prelude::*;
+use std::{env, fs, path::PathBuf};
+
+fn main() {
+    // Compile a single offline chrome document. No file:// access or
+    // runtime font service is needed by the trusted command surface.
+    let mut html = include_str!("src/desktop/chrome.html").to_owned();
+    println!("cargo:rerun-if-changed=src/desktop/chrome.html");
+    let mut embed = |file: &str, mime: &str| {
+        println!("cargo:rerun-if-changed={file}");
+        let data = BASE64_STANDARD.encode(fs::read(file).expect("missing chrome asset"));
+        html = html.replace(file, &format!("data:{mime};base64,{data}"));
+    };
+    for face in ["junicode", "junicode-italic", "mincho"] {
+        embed(&format!("assets/fonts/{face}.woff2"), "font/woff2");
+    }
+    // Assemble the trusted document once, not at every window creation.
+    let styles = concat!(
+        include_str!("src/desktop/tokens.css"),
+        include_str!("src/desktop/motion.css"),
+        include_str!("src/desktop/screens.css"),
+        include_str!("src/desktop/chrome.css"),
+        include_str!("src/desktop/quiet.css"),
+        include_str!("src/desktop/glass.css"),
+        include_str!("src/desktop/settings.css"),
+        include_str!("src/desktop/containers.css"),
+        include_str!("src/desktop/letter.css")
+    );
+    let scripts = concat!(
+        "const THEMES=",
+        include_str!("src/desktop/tokens.json"),
+        ";const P=",
+        include_str!("assets/logo-paths.json"),
+        ";const COLORS=",
+        include_str!("src/desktop/containers.json"),
+        ";\n",
+        include_str!("src/desktop/floe-motion.js"),
+        "\n",
+        include_str!("src/desktop/motion.js"),
+        "\n",
+        include_str!("src/desktop/scene.js"),
+        "\n",
+        include_str!("src/desktop/icons.js"),
+        "\n",
+        include_str!("src/desktop/screens.js"),
+        "\n",
+        include_str!("src/desktop/glass.js"),
+        "\n",
+        include_str!("src/desktop/sky.js"),
+        "\n",
+        include_str!("src/desktop/intro.js"),
+        "\n",
+        include_str!("src/desktop/curve.js"),
+        "\n",
+        include_str!("src/desktop/lens.js"),
+        "\n",
+        include_str!("src/desktop/chrome.js"),
+        "\n",
+        include_str!("src/desktop/containers.js"),
+        "\n",
+        include_str!("src/desktop/settings.js"),
+        "\n",
+        include_str!("src/desktop/leaves.js"),
+        "\n",
+        include_str!("src/desktop/letter.js"),
+        "\n",
+        include_str!("src/desktop/tabs.js"),
+        "\n",
+        include_str!("src/desktop/layout.js")
+    );
+    html = html
+        .replace("/*STYLE*/", styles)
+        .replace("/*SCRIPT*/", scripts);
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("chrome.html"), html).unwrap();
+
+    #[cfg(windows)]
+    {
+        println!("cargo:rerun-if-changed=assets/floe.rc");
+        println!("cargo:rerun-if-changed=assets/icons/floe.ico");
+        println!("cargo:rerun-if-changed=assets/icons/floe-dark.ico");
+        embed_resource::compile("assets/floe.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("could not compile floe window icons");
+    }
+}

@@ -1,0 +1,459 @@
+# floe Prototype C verification
+
+26 December 2026 · local branch `feat/floe-prototype-c-impl-2026-12-26` · parent `e4fdbbbd8203913f6443e2692b9f54038f0a0bec` (origin/staging)
+
+## What changed
+
+The Rust/Tao browser uses the original first-run film and an editable onboarding letter. Ordinary tabs and the address bar use Work Sans. Ctrl/Cmd+K opens a focused 664 × 276 maximum palette. The letter and Settings share saved ink, appearance, material, tab position and sidebar behavior. The referral stays local. New profiles start docked. Existing saved choices take precedence.
+
+The 256 px sidebar gives the page 248 px back when hidden. An 8 px target remains. A peek leaves the viewport at its expanded width. The sidebar uses cubic-bezier(.65,0,.35,1) and keeps the current position on reversal. Blank tabs request just the selected WebP from the host. The CSS background fades for 480 ms and releases its image. A native sibling page can cover that fade as soon as it is ready.
+
+The local icon table matches the approved Prototype C file byte-for-byte. SHA-256 was `4CD606CB6344661B6E895B97950579796EBC82BFA0261B213BE56956BA3E1443`. The supplied reference credits Laris Lite by Thestudios, Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), for 15 Lucide icons and the measurements. The split and maximize outlines are Lucide columns-2 and square. See [license](assets/LUCIDE-LICENSE.txt).
+
+## Windows release results
+
+WebView2 with a loopback page, fresh per-process profiles, 1220 × 800 window, 144 Hz display, RTX 4070 SUPER. The baseline executable was built before editing and retained in the ignored target directory. Both runs used the same GNU toolchain and harness. Startup includes process launch with diagnostics and remote debugging enabled. Native ready records receipt of the chrome init trace. CDP ready requires attached DevTools and populated chrome state. The OS file cache was left alone.
+
+| Measurement | Staging | Prototype C |
+| --- | ---: | ---: |
+| Release executable, bytes | 2,155,520 | 2,298,368 |
+| Fresh processes | 5 | 12 |
+| Median native ready, ms | 774.77 | 776.16 |
+| Median CDP ready, ms | 867.97 | 926.25 |
+| Initial host RSS / private, MiB | 24.71 / 5.34 | 24.52 / 4.84 |
+| Initial tree private / summed RSS, MiB | 337.24 / 535.38 | 284.71 / 501.37 |
+| First hide to first changed value, ms | 4.4 | 6.9 |
+| First hide worst interval, ms | 10.5 | 21.7 |
+| First hide completion, ms | 280.7 | 322.7 |
+| Hide median / p95 / max, ms | 6.9 / 9.6 / 17.3 | 6.9 / 9.0 / 21.7 |
+| Show median / p95 / max, ms | 6.9 / 8.4 / 20.6 | 6.9 / 8.3 / 16.7 |
+| Glass hover median / p95 / max, ms | no equivalent | 6.9 / 8.6 / 29.5 |
+| Host CPU during motion, % of one core | 34.02 | 34.87 |
+| Median close through process exit, ms | 74.53 | 487.81 |
+
+The old compact rail and the new hidden rail have different endpoints and timings. The baseline cycled five times. The new run cycled 25 times and included floating glass. CPU covers the Rust host only. First hide was included without a warm-up toggle. Neither release run reproduced the prototype's 100 ms pause. First response and the worst first-hide interval increased against staging. Hiding now takes a deliberate 320 ms. Frame intervals use the chrome animation clock. The p95 convention is sorted index floor(0.95 × (n − 1)). Neither that clock nor host animation updates measure scanout or guarantee locked 120 fps.
+
+### Optimization pass
+
+- Build-time assembly removes per-window document substitution. Three compressed assets total 235,554 bytes. The executable grew 142,848 bytes (6.63%) over staging and fell 19,968 bytes from the earlier 2,318,336-byte implementation.
+- The sidebar moves as a dedicated transform layer. The host coalesces pending placements, caches view bounds and updates clips separately. The native page covers external shadows, so the new rim avoids compiling those effects on the first hover.
+- An earlier release with SVG refraction recorded 14.4 / 21.0 / 160.5 ms median / p95 / max over 89 hover intervals. The final 1,641 intervals measured 6.9 / 8.6 / 29.5 ms. The tests have different sample counts. A downsampled strip and a displaced 20 px rim now move on the compositor. On Windows, previews are in memory, refreshed on entry and observed scrolling, and dropped on exit. Video and other continuously changing content can look stale. macOS uses live NSGlassEffectView on 26 and NSVisualEffectView on older systems.
+- Each window gets 22 petals and leaves. A single temporary click-through DIB replaces per-sprite Windows surfaces. Core Animation layers cover WKWebView on Mac. No new renderer is needed for petals. A second close skips the remaining animation. The UI test measured 173.47 ms through complete process teardown on double close.
+
+## Stress run
+
+- 25 hide/show pairs (1,178 hide and 1,174 show intervals) and 25 glass enter/leave pairs. Each peek checked that a sample arrived and the page width stayed fixed.
+- 10 rounds in 39.57 s. Each opened 16 blank tabs in a burst, closed all 16, loaded three fresh native pages, verified 2, 3 and 4 settled panes with host layout acknowledgements, returned to one pane, and closed the three pages. Total 160 blank and 30 native tabs opened and closed, 30 split additions and 10 collapses. Median / p95 / max for each 32-operation blank burst measured 615.89 / 669.90 / 673.38 ms.
+- Peak sampled host RSS / private 24.74 / 4.70 MiB. Peak sampled tree private / summed RSS 707.56 / 795.04 MiB. Samples were taken at checkpoints. Summed working sets can count shared pages repeatedly.
+- After 130 s (27 samples), host RSS / private went from 24.69 / 4.67 to 24.67 / 4.61 MiB. Tree private / summed RSS fell from 595.24 / 629.88 to 295.98 / 529.38 MiB. The final tree private value was still 11.27 MiB above the initial reading. No sustained growth was detected in this window. The harness flags growth of 10 MiB host RSS, 5 MiB host private or 32 MiB tree private between the first and last five sample medians. These are regression thresholds chosen for this test.
+- All 12 processes logged opening and closing updates and exited successfully. Counts measure native animation updates, including the initial frame. Close timing stops before WebView teardown.
+
+| Gust | Duration ms, min / median / max | Updates, min / median / max | Updates per second, min / median / max |
+| --- | ---: | ---: | ---: |
+| Open | 1100 / 1100.115 / 1100.999 | 108 / 110 / 112 | 98.164 / 100 / 101.818 |
+| Close | 380.001 / 380.001 / 381.758 | 29 / 33 / 44 | 76.316 / 86.62 / 115.789 |
+
+## Commands and outputs
+
+PowerShell, Windows GNU Rust 1.101.0, with w64devkit on PATH. The release loader copy is for standalone execution. The baseline is the saved release of the parent revision. Test logs below omit the individual first-hide intervals, which are summarized above.
+
+```powershell
+$env:RUSTFLAGS = "-C link-self-contained=yes"
+cargo fmt --check
+cargo check --locked
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked
+cargo build --release --locked
+Copy-Item (Get-ChildItem target/release/build/webview2-com-sys/*/out/x64/WebView2Loader.dll | Select-Object -First 1).FullName target/release/
+uvx ruff format --check tools/perf.py
+uvx ruff check tools/perf.py
+uv run --with psutil --with websocket-client python -u tools/perf.py --ui
+uv run --with psutil --with websocket-client python -u tools/perf.py --exe target/release/base.exe --cycles 5
+uv run --with psutil --with websocket-client python -u tools/perf.py --stress --loops 25 --rounds 10 --soak 130 --cycles 12
+uv run --with psutil --with websocket-client python -u tools/perf.py --lifecycle
+git diff --check
+git diff --cached --check
+```
+
+Windows commands exited 0. Rust results follow. The final strict Clippy check passed after naming the cached viewport type.
+
+```text
+$ cargo fmt --check
+exit 0
+$ cargo check --locked
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.98s
+exit 0
+$ cargo test --locked
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.83s
+test result: ok. 73 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit 0
+$ cargo clippy --locked --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.19s
+exit 0
+$ cargo build --locked
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.13s
+exit 0
+$ cargo build --release --locked
+    Finished `release` profile [optimized] target(s) in 56.68s
+exit 0
+```
+
+macOS used a temporary source archive with no app launch or simulator. The code compiled natively and the temporary build directory was removed. The only later Rust edit was a Windows-only tuple alias.
+
+```sh
+cargo check --locked && cargo test --locked --quiet && cargo build --locked
+```
+
+```text
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.61s
+test result: ok. 72 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.68s
+```
+
+### UI and lifecycle checks
+
+```text
+bytes 2298368
+PASS intro skip, six letter controls, tab position, solid material, appearance, referral, blank focus
+PASS settings glass, 3 pinned tiles, 480 ms CSS fade, real edge hover and page reclaim
+PASS compact focused search palette
+PASS continuous reversal, instant reduced motion layout
+second close press to exit ms 173.47
+bytes 2298368
+PASS uninterrupted film to interactive letter and new tab
+PASS window floe: gust closing=true frames=43 elapsed_us=380001
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS quit floe: gust closing=true frames=44 elapsed_us=380001
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS reduced floe: gust closing=true frames=16 elapsed_us=130000
+```
+
+### Staging baseline
+
+```text
+bytes 2155520
+idle MiB (host RSS/private, tree private/summed RSS) [24.71, 5.34, 337.24, 535.38]
+host motion CPU % of one core 34.02
+show ms {'n': 250, 'median': 6.9, 'p95': 8.4, 'max': 20.6}
+hide ms {'n': 201, 'median': 6.9, 'p95': 9.6, 'max': 17.3}
+after motion [24.72, 5.34, 376.99, 575.21]
+cycle 1 894.14 136.64 []
+cycle 2 916.14 84.71 []
+cycle 3 830.74 74.53 []
+cycle 4 867.97 71.81 []
+cycle 5 833.96 71.93 []
+fresh process to native chrome ready ms {'n': 5, 'median': 774.77, 'p95': 816.26, 'max': 865.23}
+fresh process to CDP chrome ready ms {'n': 5, 'median': 867.97, 'p95': 894.14, 'max': 916.14}
+close to exit ms {'n': 5, 'median': 74.53, 'p95': 84.71, 'max': 136.64}
+```
+
+### Release stress output
+
+Memory columns are host RSS, host private, process tree private and summed tree RSS, all in MiB. Cycle columns are process number, CDP-ready time in ms, close-to-exit time in ms, then native transition logs. The run used loopback fixture pages, the bundled chrome and real WebView2 children. Tab operations used chrome IPC. Split checks waited for the layout acknowledgement and settled pane edges. The separate UI run used a pointer event for edge hover.
+
+```text
+bytes 2298368
+idle MiB (host RSS/private, tree private/summed RSS) [24.52, 4.84, 284.71, 501.37]
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+host motion CPU % of one core 34.87
+show ms {'n': 1174, 'median': 6.9, 'p95': 8.3, 'max': 16.7}
+hide ms {'n': 1178, 'median': 6.9, 'p95': 9, 'max': 21.7}
+hover ms {'n': 1641, 'median': 6.9, 'p95': 8.6, 'max': 29.5}
+after motion [23.97, 3.85, 402.53, 578.14]
+round 1 MiB [24.45, 4.69, 588.55, 618.5]
+round 2 MiB [24.45, 4.14, 598.82, 624.82]
+round 3 MiB [24.54, 4.7, 593.12, 625.87]
+round 4 MiB [24.57, 4.7, 590.13, 625.39]
+round 5 MiB [24.71, 4.7, 605.29, 627.8]
+round 6 MiB [24.72, 4.7, 605.11, 633.7]
+round 7 MiB [24.71, 4.7, 620.46, 637.27]
+round 8 MiB [24.68, 4.67, 602.13, 629.57]
+round 9 MiB [24.68, 4.66, 591.44, 628.11]
+round 10 MiB [24.69, 4.67, 595.24, 629.88]
+stress duration s 39.57 16+16 burst ms {'n': 10, 'median': 615.89, 'p95': 669.9, 'max': 673.38}
+peak sampled MiB [24.74, 4.7, 707.56, 795.04]
+closed 160 blank tabs and 30 native tabs
+idle 0 s MiB [24.69, 4.67, 595.24, 629.88]
+idle 5 s MiB [24.69, 4.67, 514.79, 602.4]
+idle 10 s MiB [24.69, 4.67, 449.61, 537.84]
+idle 15 s MiB [24.69, 4.67, 449.69, 537.94]
+idle 20 s MiB [24.68, 4.67, 449.32, 537.57]
+idle 25 s MiB [24.68, 4.67, 446.09, 536.84]
+idle 30 s MiB [24.68, 4.67, 445.96, 536.77]
+idle 35 s MiB [24.68, 4.67, 445.96, 536.77]
+idle 40 s MiB [24.68, 4.67, 446.26, 537.06]
+idle 45 s MiB [24.68, 4.67, 446.02, 536.9]
+idle 50 s MiB [24.68, 4.67, 445.97, 537.42]
+idle 55 s MiB [24.68, 4.67, 294.25, 527.06]
+idle 60 s MiB [24.68, 4.67, 294.28, 527.09]
+idle 65 s MiB [24.68, 4.64, 294.24, 527.15]
+idle 70 s MiB [24.68, 4.64, 294.14, 527.06]
+idle 75 s MiB [24.68, 4.64, 294.15, 527.08]
+idle 80 s MiB [24.68, 4.64, 294.15, 527.07]
+idle 85 s MiB [24.68, 4.64, 294.11, 527.06]
+idle 90 s MiB [24.68, 4.64, 294.25, 527.2]
+idle 95 s MiB [24.68, 4.64, 295.92, 528.91]
+idle 100 s MiB [24.68, 4.64, 295.92, 528.91]
+idle 105 s MiB [24.68, 4.64, 295.92, 528.91]
+idle 110 s MiB [24.68, 4.64, 295.08, 528.17]
+idle 115 s MiB [24.68, 4.64, 295.08, 528.17]
+idle 120 s MiB [24.68, 4.64, 295.08, 528.16]
+idle 125 s MiB [24.68, 4.64, 293.79, 526.87]
+idle 130 s MiB [24.67, 4.61, 295.98, 529.38]
+idle delta MiB [-0.02, -0.06, -299.26, -100.5]
+idle last-five minus first-five medians MiB [-0.01, -0.03, -154.61, -9.77]
+PASS stress
+cycle 1 874.19 499.11 ['floe: gust closing=false frames=111 elapsed_us=1100030', 'floe: gust closing=true frames=44 elapsed_us=380001']
+cycle 2 995.55 495.51 ['floe: gust closing=false frames=108 elapsed_us=1100205', 'floe: gust closing=true frames=29 elapsed_us=380001']
+cycle 3 946.51 484.54 ['floe: gust closing=false frames=112 elapsed_us=1100001', 'floe: gust closing=true frames=32 elapsed_us=380428']
+cycle 4 899.12 489.44 ['floe: gust closing=false frames=111 elapsed_us=1100999', 'floe: gust closing=true frames=32 elapsed_us=380001']
+cycle 5 921.95 491.6 ['floe: gust closing=false frames=110 elapsed_us=1100000', 'floe: gust closing=true frames=33 elapsed_us=380001']
+cycle 6 970.69 481.5 ['floe: gust closing=false frames=110 elapsed_us=1100207', 'floe: gust closing=true frames=33 elapsed_us=381758']
+cycle 7 888.44 500.83 ['floe: gust closing=false frames=112 elapsed_us=1100085', 'floe: gust closing=true frames=32 elapsed_us=380001']
+cycle 8 928.49 486.19 ['floe: gust closing=false frames=110 elapsed_us=1100146', 'floe: gust closing=true frames=33 elapsed_us=380001']
+cycle 9 933.0 496.53 ['floe: gust closing=false frames=110 elapsed_us=1100001', 'floe: gust closing=true frames=32 elapsed_us=380001']
+cycle 10 924.01 485.83 ['floe: gust closing=false frames=110 elapsed_us=1100904', 'floe: gust closing=true frames=33 elapsed_us=380196']
+cycle 11 914.59 483.01 ['floe: gust closing=false frames=110 elapsed_us=1100001', 'floe: gust closing=true frames=33 elapsed_us=380001']
+cycle 12 934.81 485.96 ['floe: gust closing=false frames=109 elapsed_us=1100457', 'floe: gust closing=true frames=33 elapsed_us=380034']
+fresh process to native chrome ready ms {'n': 12, 'median': 776.16, 'p95': 831.11, 'max': 834.95}
+fresh process to CDP chrome ready ms {'n': 12, 'median': 926.25, 'p95': 970.69, 'max': 995.55}
+close to exit ms {'n': 12, 'median': 487.81, 'p95': 499.11, 'max': 500.83}
+```
+
+Not checked: macOS runtime visuals, windowShouldClose and Cmd+Q on a live Mac, Dock or system termination, physical display presentation timing, GPU utilization, disk-cold startup, long-running real-world sites, assistive technologies, touch and multi-day leak behavior.
+
+# Setup, site icons and search
+
+26 December 2026 · on top of `8e4f19f3`
+
+- The poem shows one line at a time with a 900 ms cross-fade. Six pages follow, one at a time: ink and light, font, material, tabs, where you heard about floe, and "take me to ____". Petals and leaves cross the window on cubic-bezier(.65,0,.35,1) at every change of page, and the other way for Back.
+- The fonts are Work Sans, Literata and Klee One. Literata and Klee One leave the host the first time they are shown.
+- Tabs show real site icons and keep them across a restart. Google is the default search engine, with Bing, DuckDuckGo and Brave in Settings.
+- The start page had a 1 px outline around the whole viewport (`.pane.empty`). It is gone. The 1 px DWM frame now has floe's canvas color.
+
+### Compared with 8e4f19f3
+
+Two alternating runs per build of `tools/perf.py --cycles 4 --loops 6`, same PC as above, nothing else running from this task on it.
+
+| Measurement | 8e4f19f3 | This build |
+| --- | ---: | ---: |
+| Release executable, bytes | 2,298,368 | 2,420,736 |
+| Median native ready, ms | 824.39 / 772.56 | 796.61 / 779.52 |
+| Median CDP ready, ms | 978.93 / 920.61 | 944.71 / 941.25 |
+| Initial host private, MiB | 4.74 / 4.89 | 4.98 / 5.03 |
+| Initial tree private, MiB | 287.18 / 285.99 | 288.10 / 290.83 |
+| Hide p95 / max, ms | 9.9 / 23.7, 9.5 / 20.8 | 9.1 / 15.0, 9.1 / 14.0 |
+| Show p95 / max, ms | 8.8 / 14.6, 8.0 / 20.8 | 8.0 / 11.9, 7.9 / 10.6 |
+| Glass hover p95 / max, ms | 9.3 / 24.4, 8.4 / 23.7 | 9.3 / 21.5, 8.8 / 21.9 |
+| Median close to exit, ms | 487.52 / 495.17 | 487.15 / 493.12 |
+
+The executable grew 122,368 bytes (5.3%), mostly two fonts and three icons.
+
+### Outer pixel, read from the screen in dark mode
+
+| | Left | Top |
+| --- | --- | --- |
+| 8e4f19f3 | 49, 54, 62 | 49, 54, 64 |
+| Border removed (rejected) | 84, 84, 84 | 84, 84, 84 |
+| This build, canvas `#040F22` | 4, 15, 34 | 4, 15, 34 |
+
+### Checks
+
+`cargo fmt --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (74 + 9 on Windows, 73 + 10 on macOS 27), debug and release builds, `ruff check`, `ruff format --check` and `git diff --check` pass. The four UI runs below ran at the same time on the release build, so their frame times include each other.
+
+```text
+$ python tools/perf.py --setup
+bytes 2420736
+PASS poem, one line at a time with a cross-fade: ['I write in Gunjō ultramarine,', 'in a plain hand,', 'on frosted glass,', 'by the sky outside.', 'It is already true. Change any word.']
+  to page 1 slowest frames ms [20, 20, 22]
+  to page 2 slowest frames ms [36, 40, 58]
+  to page 3 slowest frames ms [20, 21, 71]
+  to page 4 slowest frames ms [12, 15, 17]
+  to page 3 slowest frames ms [19, 19, 20]
+  to page 4 slowest frames ms [9, 10, 11]
+  to page 5 slowest frames ms [8, 8, 8]
+  to page 6 slowest frames ms [23, 24, 25]
+PASS three fonts, ink, light, glass, tabs, Back; wind on all 8 turns
+page turn ms {'n': 856, 'median': 7.0, 'p95': 17.1, 'max': 70.7}
+PASS take me to: wrong address stays, right address opens
+
+$ python tools/perf.py --icons
+bytes 2420736
+first {'Local fixture|fe9b0afa6c85009f': 16, 'Google|e086956e63e74884': 32, 'Wikipedia|788c04d711c8c3de': 32, 'YouTube|113d4da87d66f923': 32, 'Local fixture|none': 'svg'}
+restored {'Local fixture|fe9b0afa6c85009f': 16, 'Google|e086956e63e74884': 32, 'Wikipedia|788c04d711c8c3de': 32, 'YouTube|113d4da87d66f923': 32, 'Local fixture|none': 'svg'}
+PASS own icon, globe without one, and both after a restart
+
+$ python tools/perf.py --ui
+bytes 2420736
+PASS intro skip, setup, solid material, appearance, blank focus, no outline around the window
+PASS settings glass, 3 pinned tiles, 480 ms CSS fade, real edge hover and page reclaim
+PASS compact focused search palette
+PASS continuous reversal, instant reduced motion layout
+second close press to exit ms 197.89
+
+$ python tools/perf.py --lifecycle
+bytes 2420736
+PASS uninterrupted film to interactive letter and new tab
+PASS window floe: gust closing=true frames=44 elapsed_us=380001
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS quit floe: gust closing=true frames=44 elapsed_us=380001
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS sidebar 24 dimensions, 17 icons and scenery cleared [256, 8, 14, 12, 232, 36, 38, 8, 10, 16, 10, 14, 20, 12, 16, 10, 16, 6, 16, 36, 12, 32, 40, 8]
+PASS reduced floe: gust closing=true frames=16 elapsed_us=130163
+```
+
+Live sites on Windows: Google results, GitHub, Hacker News, BBC, MDN, Reddit, Stack Overflow and Apple each showed their own icon. example.com, which has none, showed the globe. Words typed in the address bar opened `https://www.google.com/search?q=drift+ice+season`. On macOS a debug build saved GitHub's icon to `icons.json`.
+
+Not checked: how setup, fonts and icons look on a Mac, screens above 100% scaling, screen readers, real mouse and touch hardware, searches on the live Bing, DuckDuckGo and Brave sites, and a repeat of the 130 s memory soak.
+
+### Ink picker in kanji only
+
+Setup and Settings show a round swatch beside the kanji. The heading of the ink page names the ink in kanji too. The reading and the color, such as "Gunjō, ultramarine", stay in each button's `aria-label`. `perf.py --setup` and `--ui` assert six inks without Latin letters and with a label. All four UI runs, clippy and the 74 + 9 Windows tests passed again.
+
+Not checked: this picker on a Mac, with a screen reader or in a high-contrast theme.
+
+# Craft overhaul: setup, Settings, containers and loading
+
+26 December 2026 · on top of `178cdb16`
+
+- Setup asks for the ink and the tab bar only, between the poem and "take me to ____". Font, sidebar, material, appearance and "Heard about floe" are in Settings.
+- With tabs on top the sidebar button is not in the document. Containers sit at the left of the strip and change by click, arrow keys, drag or a sideways swipe.
+- Settings is a list of sections and rows on three columns: icon, label, current value. Rows open in place. The dropdown and the dialog are gone.
+- The container menu grows out of its label, and "New container" grows into its form.
+- New tabs show skeletons for the icon, the name and the page, then swap to the real ones through a blur. A closed row fades before the gap closes.
+
+### Compared with 8e4f19f3
+
+Alternating runs of `tools/perf.py --cycles 4 --loops 6`, same PC, nothing else running from this task. The old build has one different sidebar offset, so its runs skip that one assertion.
+
+| Measurement | 8e4f19f3 | This build |
+| --- | ---: | ---: |
+| Release executable, bytes | 2,298,368 | 2,432,000 |
+| Median native ready, ms | 808.94 / 763.56 | 802.94 / 780.06 |
+| Median CDP ready, ms | 963.39 / 915.66 | 958.26 / 936.20 |
+| Initial host RSS, MiB | 24.52 / 24.54 | 24.40 / 24.43 |
+| Initial host private, MiB | 4.88 / 4.87 | 4.35 / 4.58 |
+| Initial tree private, MiB | 289.27 / 281.21 | 312.49 / 305.84 |
+| Tree private after motion, MiB | 385.95 / 388.48 | 386.64 / 384.19 |
+| Hide p95 / max, ms | 8.2 / 14.4, 8.4 / 18.5 | 7.9 / 13.6, 8.2 / 11.2 |
+| Show p95 / max, ms | 8.3 / 10.6, 7.3 / 8.5 | 7.2 / 7.6, 8.1 / 9.9 |
+| Glass hover p95 / max, ms | 7.6 / 24.5, 7.8 / 19.8 | 7.9 / 25.1, 8.4 / 24.2 |
+| Median close to exit, ms | 500.88 / 491.30 | 487.84 / 491.94 |
+
+The idle process tree is about 24 MiB larger. Most of it is GPU memory from the blur that brings a new page into focus. With one build and only that script changed, the GPU process held 109–111 MiB without it, 112–114 MiB with a plain fade and 127–129 MiB with the blur. The difference was 11 MiB after 21 seconds and 18 MiB with four pages. A smaller radius costs the same.
+
+### Checks
+
+`cargo fmt --check`, clippy with `-D warnings`, tests (74 + 9 on Windows, 73 + 10 on macOS), `ruff check` and `git diff --check` pass. `--setup`, `--icons`, `--ui`, `--lifecycle` and the new `--craft` pass on the release build.
+
+```text
+$ python tools/perf.py --craft
+bytes 2432000
+PASS settings: 11 rows on three columns, title never cut, ink wipe, container made in its own row
+PASS menu grows out of its label [38, 38, 131] and its row into the form
+PASS skeletons for icon, name and page, all gone when the page is there
+PASS closing: the row fades, then the gap closes
+PASS an address that cannot be opened shakes its field
+PASS swipe follows the fingers [2134, 1660] and rubber-bands past the end
+swipe frame ms {'n': 90, 'median': 6.95, 'p95': 9.6, 'max': 15.5}
+PASS click, arrow keys and a flick with momentum move exactly one container
+PASS the menu in the top bar makes a container too
+```
+
+`tools/perf.py --stress --rounds 5 --soak 130` closed 80 blank tabs and 15 real ones. Host RSS peaked at 25.08 MiB and was 24.65 MiB after 130 idle seconds. The process tree went from 582 to 381 MiB private and stayed there.
+
+The real page was also drawn by WebKit on a Mac at 1220 × 800 and 700 × 520, with side tabs, a hidden sidebar and top tabs: no script errors, the whole "Settings" title visible in each, a row that opens, and support for view transitions. That view had no window, so nothing moved.
+
+Not checked: motion, the swipe on a real trackpad and the ink wipe on a Mac, a real Mac window, pages that fail to load on a Mac (their skeletons stop after 12 seconds), screen readers and screens above 100% scaling.
+
+## Visual direction B: liquid glass and motion
+
+26 December 2026 · local branch `feat/floe-a1gallery-opus-b-2026-12-26` · parent `07c1fa6`
+
+Looks came first in this pass, and an optimization pass follows if it is chosen. Setup's sheet, the search field, the container menu, Settings and the top bar are slabs of glass. The first two bend what lies behind their rim. The landscape behind a new tab moves. Setup's last line becomes the first new tab's headline and field. The container name travels between its label and its row. A new ink runs out from its drop with an uneven edge.
+
+Same PC, release builds, one run each, 1220 × 800 at 144 Hz.
+
+| Measurement | 07c1fa6 | This build |
+| --- | ---: | ---: |
+| Release executable, bytes | 2,434,560 | 2,462,208 |
+| Median native ready, ms (2 starts) | 843.63 | 827.56 |
+| Initial host RSS / private, MiB | 24.37 / 4.34 | 25.14 / 5.06 |
+| Initial tree private, MiB | 314.80 | 330.40 |
+| Tree private after motion, MiB | 357.17 | 381.18 |
+| Hide p95 / max, ms | 8.9 / 14.2 | 8.6 / 10.2 |
+| Glass hover p95 / max, ms | 8.1 / 22.6 | 7.3 / 62.8 |
+| Setup page turn median / p95 / max, ms | 8.2 / 29.2 / 72.8 | 14.95 / 26.7 / 119.4 |
+
+- Every resting screen measured holds a 7 ms frame: setup's pages, a new tab and Settings. The first version of the lens took 49 ms a frame, because the browser decodes the displacement map three times per frame. A map of about 28,000 pixels, stretched, looks the same and brought it back to 7 ms.
+- Setup's page turns run at about 65 frames per second, half the rate of the parent.
+- On a new profile the graphics driver compiles each effect the first time it is drawn. The change from setup to the first new tab then has one pause of about 350 ms (208 ms in the parent, 70 ms the second time).
+
+`cargo fmt --check`, clippy with `-D warnings`, 74 + 9 tests, `ruff check` and `ruff format --check` pass. `--setup`, `--craft`, `--icons`, `--ui` and `--lifecycle` pass on the release build. The poem check in `tools/perf.py` now records lines from inside the page, because the landscape can take longer to paint than the first line rests.
+
+With reduced motion on, setup, the container form, Settings and a new tab were checked in pictures: nothing runs once each has settled, and the petals stand still.
+
+Not checked: anything on a Mac, where the lens falls back to a plain blur, screen readers, screens above 100% scaling and a real trackpad.
+
+## Liquid glass with Direction A's setup, and new typefaces
+
+26 December 2026 · local branch `feat/floe-b-plus-a-onboarding-2026-12-26` · parent `9896c64`
+
+Direction B's glass, landscape, container menu and ink wipe stay. Setup takes its content from Direction A (`f711084`): the poem, ink slips in kanji only, Side or Top tabs, then "take me to ____", which still becomes the first new tab. Direction A's fix for skipping the film early came along. The parent left the film's kanji behind the first line of the poem and showed two Skip buttons.
+
+**Browser text** uses the system typeface: SF Pro on a Mac, Segoe UI on Windows. SF Pro is not bundled, because Apple's license does not allow it. `"Segoe UI Variable Text"` is in the list because the plain name `"Segoe UI Variable"` did not resolve on this PC. Work Sans, Literata and Klee One remain choices in Settings. A profile saved with the old default follows the new one.
+
+**Setup and the new tab's headline** use Junicode 2.003, bundled under the [SIL Open Font License](assets/fonts/OFL-Junicode.txt) and cut to 344 characters. Its forms come from 17th-century Oxford type, its italics mark the words that can be changed, and its strokes are about as heavy as the kanji in Shippori Mincho.
+
+Same PC, release builds, one run each, one after the other, 1220 × 800 at 144 Hz.
+
+| Measurement | 9896c64 | This build |
+| --- | ---: | ---: |
+| Release executable, bytes | 2,468,352 | 2,400,256 |
+| Median native ready, ms (5 starts) | 815.21 | 816.45 |
+| Median CDP ready, ms (5 starts) | 969.44 | 1037.64 |
+| Idle host RSS / private, MiB | 25.19 / 5.13 | 23.85 / 3.89 |
+| Idle tree private, MiB | 348.99 | 332.78 |
+| Tree private after motion, MiB | 425.80 | 416.44 |
+| Hide p95 / max, ms | 7.8 / 11.7 | 7.7 / 50.2 |
+| Show p95 / max, ms | 7.2 / 9.1 | 7.2 / 7.9 |
+| Glass hover p95 / max, ms | 8.1 / 56.1 | 7.4 / 39.8 |
+| Setup page turn median / p95 / max, ms | 14.8 / 25.5 / 124.7 | 20.3 / 27.4 / 118.6 |
+
+Setup's page turns are slower than the parent's, about 49 frames per second against 68 by the median. One hide had a single 50 ms frame. Nothing was optimized in this pass.
+
+`cargo fmt --check`, clippy with `-D warnings`, 74 + 9 tests, `ruff check` and `ruff format --check` on `tools/perf.py` pass. `--setup`, `--craft`, `--icons`, `--ui` and `--lifecycle` pass on the release build. `--setup` now checks that the film has left before the first line and that the poem is drawn in Junicode. `--ui` checks the typeface really drawn in tabs and Settings, and that each other choice loads.
+
+`--craft` timed out once at the ink wipe in Settings while five suites ran at the same time. It passed on every run after that, and the parent passed too. The cause is not known.
+
+Not checked: anything on a Mac, including SF Pro, a real trackpad, screen readers, screens above 100% scaling, and the long memory soak.
+
+
+## Step 2 performance pass, 26 December 2026
+
+Branch `feat/floe-b-plus-a-onboarding-2026-12-26` started at `616aa0e74d531a22e4a0448d32d5f8c159554b0a`. The setup content gets a compositor layer under its moving mask. WebView2 draws a first field behind the landscape while the poem rests. The final frame reuses the evening image. Rust requests reduced memory for hidden WebView2 pages, releases the palette after 30 seconds hidden, and drops favicon data from the chrome when the last listed reference leaves. The first palette request pays for creating its native view.
+
+Windows GNU release, fresh WebView2 profiles, 1220 by 800, loopback fixture. Times are requestAnimationFrame callback intervals in milliseconds. The blank handoff covers 2.1 seconds from the last button press. The table uses the first complete frame samples on each binary. Each sidebar run includes 15 hides. Concurrent desktop rendering increased during the final measurements, so this comparison includes machine load.
+
+| Metric | 616aa0e | Step 2 |
+| --- | ---: | ---: |
+| Release EXE bytes | 2,400,256 | 2,379,776 |
+| Five setup turns, median / p95 / max | 22.15 / 32.8 / 122.1 | 11.25 / 28.8 / 482.7 |
+| First blank handoff, median / p95 / max | 7.0 / 17.5 / 475.8 | 7.0 / 10.0 / 186.7 |
+| Hide, median / p95 / max | 6.9 / 7.7 / 15.5 | 6.9 / 7.2 / 14.0 |
+| Hover, median / p95 / max | 6.9 / 7.6 / 69.6 | 6.9 / 9.0 / 72.5 |
+| Idle host RSS / private MiB | 25.95 / 4.97 | 23.93 / 4.48 |
+| Idle tree summed RSS / private MiB | 512.25 / 315.34 | 433.16 / 259.01 |
+| Post-motion tree summed RSS / private MiB | 627.30 / 418.88 | 554.11 / 376.20 |
+
+Summed RSS double-counts shared pages. A second run recorded setup 12.55 / 39.4 / 342.2 and a 125.3 ms handoff maximum. Large spikes remain. An earlier candidate measured setup 7.0 / 8.4 / 31.2. The baseline completed ten stress rounds with peak sampled host / tree RSS 26.27 / 880.58 MiB. The final build closed 96 blank and 18 native tabs through round six, with host / tree RSS 25.06 / 596.11 MiB at that checkpoint. The seventh round timed out waiting for a local page. No long-soak or leak-free claim.
+
+Formatting, Clippy with warnings denied, 74 library and 9 binary tests, and Ruff passed. Five concurrent suites passed together before the last setup refinements. The final release passed standalone setup and handoff. Parallel reruns under heavy load had startup, navigation, film and swipe failures. The ink check passed in both parallel reruns. It now waits for expansion and verifies the exact Bengara hit target and persisted choice. Further Windows testing stopped at Fin's request. Mac installation evidence is recorded separately.

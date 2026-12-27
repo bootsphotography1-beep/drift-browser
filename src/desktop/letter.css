@@ -1,0 +1,630 @@
+/* The setup over the film's evening: a poem, two pages on one sheet of glass,
+   and a last page without any. Sheet, pages and buttons share one box, so
+   nothing but the words changes place when a page turns. */
+.preparing-tab > .pane {
+  width: 80%;
+  height: 90%;
+  pointer-events: none;
+}
+.preparing-tab #mat-side {
+  display: block;
+  visibility: visible !important;
+  transform: translateX(-2px) !important;
+}
+.preparing-tab #scenery {
+  background-image: var(--sky);
+  animation: prepare-evening .8s var(--s);
+  transform: scale(1.025);
+}
+/* At this endpoint the outgoing mask is completely opaque. Compile both
+   directions while the poem is at rest, before the first page moves. */
+.preparing-tab #letter .poem {
+  mask-image: linear-gradient(90deg, transparent 46%, #000 54%);
+  mask-position: 100% 0;
+}
+@keyframes prepare-evening {
+  from { opacity: .1; filter: blur(26px) saturate(1.2) }
+  to { opacity: .9; filter: blur(0) saturate(1) }
+}
+#letter {
+  --w: min(880px, calc(100vw - 32px));
+  --h: min(520px, calc(100vh - 104px));
+  --row: 92px; /* the buttons below, which never cover a choice */
+  --px: clamp(22px, 5vw, 56px);
+  --py: clamp(20px, 6vh, 48px);
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: clip;
+  outline: 0;
+  color: var(--ink);
+}
+#letter :is(.sheet, .foot) {
+  position: absolute;
+  left: calc(50% - var(--w) / 2);
+  width: var(--w);
+}
+#letter .sheet {
+  will-change: transform;
+  top: calc(50% - var(--h) / 2);
+  height: var(--h);
+  border-radius: 34px;
+  pointer-events: none;
+  isolation: isolate;
+}
+#letter .sheet .ice > i, #letter .foot {
+  will-change: opacity;
+}
+#letter .sheet > .ice {
+  --tint: color-mix(in srgb, var(--canvas) 66%, transparent);
+  --fog: 20px;
+  --clear: 6%; /* the rim is wide here, and lets the sunset through */
+}
+#letter .sheet .frost {
+  inset: 12px;
+  --edge: 26px;
+}
+#letter .sheet .fall {
+  box-shadow: 0 2px 4px var(--shadow), 0 50px 90px -40px var(--fall), 0 20px 44px -22px var(--fall);
+}
+
+/* A page is as wide as the window, so the wind can cross all of it. */
+#letter .pg {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  visibility: hidden;
+  mask-size: 300% 100%;
+  mask-repeat: no-repeat;
+}
+#letter .ready {
+  visibility: visible !important;
+  opacity: 0.005 !important;
+  --on: 1 !important;
+  mask-image: linear-gradient(90deg, #000 46%, transparent 54%);
+  mask-position: 35% 0;
+  transform: translateX(12.5px);
+}
+/* Glass under a faint parent sees nothing and is skipped, so it is faint itself. */
+#letter .sheet.ready {
+  opacity: 1 !important;
+  transform: translateY(10.5px);
+  --on: 0.006 !important;
+  mask-image: none;
+}
+#letter .pg > .in {
+  /* Keep the paper grain and text rasterized while the parent mask moves. */
+  will-change: transform;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: var(--w);
+  height: calc(var(--h) - var(--row));
+  margin-bottom: var(--row);
+  padding: var(--py) var(--px) 6px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+#letter h1 {
+  margin: 0;
+  font-size: clamp(26px, min(5vw, 7.2vh), 50px);
+  line-height: 1.12;
+  text-wrap: pretty;
+  color: var(--ink);
+}
+/* The words that can change are set in italics, as in a printed poem. */
+#letter .w {
+  display: inline-block;
+  color: var(--accent);
+}
+#letter :is(.w:not([lang]), em) {
+  font-style: italic;
+}
+/* Kanji fill their whole square. A little smaller, they stand as tall as the
+   capitals beside them, and they never move the line. */
+#letter [lang="ja"] {
+  font-size: 0.9em;
+  line-height: 0;
+  letter-spacing: 0.02em;
+  font-family: var(--fk), var(--fi);
+  font-weight: 400;
+}
+#letter .in > p {
+  margin-top: 10px;
+  color: var(--muted);
+}
+#letter .pick {
+  display: grid;
+  gap: 14px;
+  margin-top: auto;
+  padding-top: 20px;
+}
+
+/* The page puts the keyboard on the choice in use, which already shows it. A
+   ring appears once the keyboard moves. */
+#letter:not(.keys) :focus-visible {
+  outline: 0;
+}
+
+/* ---------- choices ---------- */
+#letter .opt {
+  position: relative;
+  padding: 0;
+  background: none;
+  color: var(--muted);
+}
+#letter .opt[aria-checked="true"] {
+  color: var(--ink);
+}
+/* Six slips of dyed paper on the ice, each with its name written down it. The
+   one in use is pulled up, and throws its color on the ice below. */
+#letter .inks {
+  --rise: 16px;
+  /* Dye never takes evenly on washi: soft pools, and a little tooth. */
+  --washi: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='320'%3E%3Cfilter id='f' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.014 .02' numOctaves='2' seed='11' stitchTiles='stitch' result='p'/%3E%3CfeColorMatrix in='p' values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 1.7 0 0 -.62' result='a'/%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.34 .5' numOctaves='3' seed='4' stitchTiles='stitch' result='q'/%3E%3CfeColorMatrix in='q' values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 1.1 0 0 -.44' result='b'/%3E%3CfeMerge%3E%3CfeMergeNode in='a'/%3E%3CfeMergeNode in='b'/%3E%3C/feMerge%3E%3C/filter%3E%3Crect width='320' height='320' filter='url(%23f)'/%3E%3C/svg%3E");
+  grid-template-columns: repeat(6, minmax(0, 104px));
+  justify-content: space-between;
+  gap: 12px;
+}
+#letter .inks .opt {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  justify-items: center;
+  height: clamp(104px, 29vh, 212px);
+  border-radius: 5px;
+  transition: transform 0.36s var(--s), scale 0.14s var(--s);
+}
+#letter .inks .opt > * {
+  grid-area: 1/1;
+}
+#letter .inks .opt:active {
+  scale: 0.985;
+}
+#letter .inks .sw {
+  width: 100%;
+  height: 100%;
+  border-radius: 5px;
+  background: var(--c);
+  transform: none;
+  box-shadow: 0 1px 2px var(--shadow), 0 8px 14px -10px var(--fall);
+  transition: box-shadow 0.36s var(--s);
+}
+#letter .inks .sw::before {
+  background: var(--washi);
+  opacity: 0.3;
+}
+#letter .inks .sw::after {
+  background: linear-gradient(#ffffff2e, transparent 34%, transparent 66%, #0000001f);
+  box-shadow: inset 0 1px #ffffff47, inset 0 0 0 0.5px #0000001f;
+}
+#letter .inks .k {
+  position: relative;
+  margin-top: clamp(14px, 3vh, 24px);
+  font-size: clamp(20px, 3.3vw, 32px);
+  line-height: 1.2;
+  letter-spacing: 0.14em;
+  writing-mode: vertical-rl;
+  white-space: nowrap;
+  color: light-dark(#fffdf7, #0c1421);
+}
+#letter .inks .ck {
+  align-self: end;
+  width: 16px;
+  height: 16px;
+  margin-bottom: var(--ck, 16px);
+}
+#letter .inks .opt[aria-checked="true"] {
+  transform: translateY(calc(-1 * var(--rise)));
+}
+#letter .inks [aria-checked="true"] .sw {
+  box-shadow: 0 1px 2px var(--shadow), 0 26px 28px -16px color-mix(in srgb, var(--c) 72%, transparent), 0 8px 12px -6px color-mix(in srgb, var(--c) 38%, transparent);
+}
+#letter.keys .inks .opt:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+}
+#letter .two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 28px;
+}
+#letter .two .opt {
+  gap: 14px;
+}
+/* The picture carries the focus ring, outside the mark of the choice. */
+#letter .two .opt:focus-visible {
+  outline: 0;
+}
+#letter.keys .two .opt:focus-visible .shot {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+}
+#letter .name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  font-size: 15px;
+  font-weight: var(--fw-on);
+  line-height: 20px;
+}
+
+/* The window in small, drawn to its own rules: icons in one column, a line for
+   each name, the tab in use on a slab, and the evening behind the glass. */
+#letter .shot {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: clamp(72px, 27vh, 200px);
+  border-radius: 13px;
+  overflow: hidden;
+  background: var(--sky, var(--sidebar)) 50% 62% / cover;
+  box-shadow: 0 0 0 0.75px var(--line), 0 1px 2px var(--shadow), 0 10px 22px -16px var(--fall);
+  transition: transform 0.36s var(--s), box-shadow 0.36s var(--s), opacity 0.36s var(--s);
+}
+#letter .opt:not([aria-checked="true"]) .shot {
+  opacity: 0.66;
+}
+#letter .opt[aria-checked="true"] .shot {
+  transform: translateY(-4px);
+  box-shadow: 0 0 0 1.5px var(--ink), 0 1px 2px var(--shadow), 0 26px 34px -22px var(--fall), 0 8px 14px -8px var(--fall);
+}
+#letter .shot i {
+  position: absolute;
+  display: block;
+}
+#letter .rail {
+  inset: 0;
+  padding: 12px 7px;
+  background: color-mix(in srgb, var(--sidebar) 62%, transparent);
+  backdrop-filter: blur(9px) saturate(1.5);
+}
+#letter .rail b {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: calc(32% - 12px);
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 5px;
+}
+#letter .rail b::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--ink);
+  opacity: 0.42;
+}
+#letter .rail b::after {
+  content: "";
+  width: var(--long, 70%);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ink);
+  opacity: 0.32;
+}
+#letter .rail b:nth-child(1) {
+  --long: 44%;
+}
+#letter .rail b:nth-child(3) {
+  --long: 52%;
+}
+#letter .rail b:nth-child(2) {
+  background: linear-gradient(light-dark(#fffffff0, #ffffff33), light-dark(#ffffffb8, #ffffff1c));
+  box-shadow: inset 0 0.75px var(--lift), 0 2px 5px -2px var(--shadow);
+}
+#letter .rail b:nth-child(2)::before {
+  background: var(--accent);
+  opacity: 1;
+}
+#letter .rail b:nth-child(2)::after {
+  opacity: 0.8;
+}
+#letter .web {
+  z-index: 1;
+  inset: 6px 6px 6px 32%;
+  padding: 9% 12%;
+  border-radius: 7px; /* 13 px outside, 6 px of padding */
+  background: var(--raised);
+  box-shadow: 0 0 0 0.5px var(--line), 0 6px 14px -10px var(--fall);
+}
+#letter .web b {
+  display: block;
+  height: 2px;
+  margin-bottom: 9px;
+  border-radius: 1px;
+  background: var(--ink);
+  opacity: 0.2;
+}
+#letter .web b:first-child {
+  width: 46%;
+  height: 5px;
+  margin-bottom: 15px;
+  opacity: 0.5;
+}
+#letter .web b:last-child {
+  width: 64%;
+}
+#letter .top .web {
+  inset: 32px 6px 6px;
+}
+#letter .top .rail {
+  display: flex;
+  gap: 4px;
+  padding: 6.5px 6px;
+}
+#letter .top .rail b {
+  width: 21%;
+}
+
+/* ---------- the row at the bottom ---------- */
+#letter .foot {
+  bottom: calc(50% - var(--h) / 2);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 12px;
+  padding: 0 var(--px) 26px;
+}
+#letter .back {
+  justify-self: start;
+  margin-left: -10px;
+  color: var(--ink);
+}
+#letter .next {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 18px 0 20px;
+  white-space: nowrap;
+}
+#letter .next kbd {
+  margin: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  opacity: 0.66;
+}
+/* One dark action. Everything beside it is only a word. */
+#letter .btn {
+  height: 42px;
+  background: var(--ink);
+  box-shadow: inset 0 1px #ffffff2e, 0 10px 18px -12px var(--ink);
+  color: var(--canvas);
+}
+#letter .steps {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+#letter .steps i {
+  position: relative;
+  width: 26px;
+  height: 2px;
+  border-radius: 1px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+}
+#letter .steps i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--ink);
+  transform: translateX(-101%);
+  transition: transform 0.42s var(--s) 0.2s;
+}
+#letter .steps .on::after {
+  transform: none;
+}
+
+/* ---------- the poem ---------- */
+#letter .poem .in {
+  align-items: center;
+  justify-content: center;
+  height: var(--h);
+  margin: 0;
+  width: min(1120px, calc(100vw - 32px));
+  padding: 0;
+}
+#letter .lines {
+  display: grid;
+  width: 100%;
+  font-size: clamp(30px, min(5.7vw, 10vh), 72px);
+  font-weight: 380;
+  line-height: 1.12;
+  text-align: center;
+}
+#letter .lines p {
+  grid-area: 1/1;
+  align-self: center;
+  font: inherit;
+  letter-spacing: inherit;
+  color: var(--ink);
+  text-wrap: balance;
+}
+#letter .begin {
+  position: absolute;
+  top: calc(50% + clamp(56px, 11.5vh, 98px));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 12px;
+  opacity: 0;
+}
+#letter .begin .txt {
+  padding: 0 16px;
+  color: var(--ink);
+}
+#letter .skip {
+  position: absolute;
+  right: 22px;
+  bottom: 18px;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 12px;
+  color: #fbf4ea; /* it stands in the dark grass at the foot, by day and by night */
+  transition: background-color 0.2s var(--s);
+}
+@media (hover: hover) and (pointer: fine) {
+  #letter .skip:hover {
+    background: #ffffff24;
+  }
+}
+
+#letter .lines .ink {
+  display: inline-block;
+  white-space: pre;
+}
+
+/* ---------- take me to ---------- */
+#letter .go .in {
+  justify-content: center;
+  height: var(--h);
+  margin: 0;
+  width: min(1120px, calc(100vw - 48px));
+  padding-inline: 0;
+  padding-top: 0;
+  overflow: visible;
+}
+#letter .go label {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.26em;
+  font-size: clamp(32px, min(6.4vw, 10.8vh), 72px);
+  font-weight: 400;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: var(--ink);
+}
+/* The blank is as long as an empty line on paper and grows with the words. */
+#letter .blank {
+  position: relative;
+  display: inline-grid;
+  flex: 0 1 auto;
+  min-width: 5.9em;
+  max-width: 100%;
+}
+#letter .blank > * {
+  grid-area: 1/1;
+  min-width: 0;
+  font: inherit;
+  font-style: italic;
+  letter-spacing: inherit;
+}
+#letter .size {
+  padding-right: 0.16em;
+  overflow: hidden;
+  visibility: hidden;
+  white-space: pre;
+}
+/* An empty line still has a baseline. */
+#letter .size::before {
+  content: "\200b";
+}
+#letter .blank input {
+  /* Only the words decide how long the line is. */
+  width: 0;
+  min-width: 100%;
+  outline: 0;
+  color: var(--accent);
+  caret-color: var(--accent);
+  user-select: text;
+}
+#letter .blank::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0.15em;
+  left: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ink);
+  transition: background-color 0.24s var(--s);
+}
+#letter .blank:focus-within::after {
+  background: var(--accent);
+}
+#letter .go p {
+  margin-top: 22px;
+  text-align: center;
+  color: var(--ink);
+}
+#letter .go .bad {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+#leaves {
+  position: fixed;
+  inset: 0;
+  z-index: 61;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+@media (max-width: 700px) {
+  #letter .go label {
+    flex-wrap: wrap;
+  }
+  #letter .blank {
+    flex: 1 1 100%;
+  }
+  #letter .foot {
+    grid-template-columns: auto 1fr auto;
+  }
+  #letter .steps {
+    justify-content: center;
+  }
+  #letter .next kbd {
+    display: none;
+  }
+  #letter .next {
+    padding: 0 20px;
+  }
+}
+@media (max-width: 520px) {
+  #letter .inks {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  #letter .inks {
+    justify-content: center;
+  }
+  #letter .inks .opt {
+    height: 92px;
+  }
+}
+@media (max-height: 560px) {
+  #letter {
+    --h: calc(100vh - 56px);
+    --row: 68px;
+  }
+  #letter .foot {
+    padding-bottom: 16px;
+  }
+  #letter .inks {
+    --rise: 8px;
+    --ck: 8px;
+  }
+  #letter .inks .k {
+    margin-top: 10px;
+    font-size: 20px;
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  #letter .inks .opt:not([aria-checked="true"]):hover {
+    transform: translateY(calc(var(--rise) * -0.35));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #letter .steps i::after,
+  #letter .inks :is(.opt, .sw),
+  #letter .shot,
+  #letter .blank::after {
+    transition: none;
+  }
+}

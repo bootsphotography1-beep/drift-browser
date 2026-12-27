@@ -1,0 +1,546 @@
+//! Per-user saved preferences for floe v2.
+//!
+//! Stores ten settings as JSON in a per-user directory:
+//! `%LOCALAPPDATA%/floe` on Windows and
+//! `~/Library/Application Support/floe` on macOS. Both `load_current` and
+//! `save` take an explicit path so tests and callers never have to touch
+//! the real preferences file.
+//!
+//! Each field has its own default, so one missing or invalid value never
+//! resets the rest. A v0.2 file (only `sidebar_mode`, no `onboarded`)
+//! keeps that mode and shows setup. When no `floe` file exists, the
+//! pre-rename `Drift` folder is read once for `sidebar_mode` and left
+//! untouched.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// File name of the preferences file inside the per-user floe directory.
+const FILE_NAME: &str = "preferences.json";
+
+/// Current preferences file format version.
+const CURRENT_VERSION: u8 = 1;
+
+/// How the sidebar presents itself next to the web content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarMode {
+    /// Sidebar floats over the content.
+    #[default]
+    Overlay,
+    /// Sidebar takes its own column and pushes content aside.
+    Push,
+}
+
+/// Where tabs live in the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabPosition {
+    /// Tabs in a sidebar on the left.
+    #[default]
+    Side,
+    /// Tabs in a bar above the header.
+    Top,
+}
+
+/// The six Japanese ink themes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// 群青 ultramarine (default).
+    #[default]
+    Gunjo,
+    /// 浅葱 blue-green.
+    Asagi,
+    /// 緑青 malachite.
+    Rokusho,
+    /// 弁柄 iron red.
+    Bengara,
+    /// 紫根 deep purple.
+    Shikon,
+    /// 墨 ink black.
+    Sumi,
+}
+
+/// How the user heard about floe. Stored locally, never sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HeardFrom {
+    Friend,
+    X,
+    Youtube,
+    Reddit,
+    Search,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// The typeface of tabs, menus and the address bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Font {
+    /// The system's own: SF Pro on macOS, Segoe UI on Windows. This name used to
+    /// mean Work Sans, the old default, so files saved then follow the new one.
+    #[default]
+    Plain,
+    /// Work Sans.
+    Work,
+    /// Literata.
+    Book,
+    /// Klee One.
+    Pencil,
+}
+
+/// Where words typed into the address bar are looked up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Search {
+    #[default]
+    Google,
+    Bing,
+    Duckduckgo,
+    Brave,
+}
+
+impl Search {
+    /// The results page of this engine, ready for a `q` parameter.
+    pub fn page(self) -> &'static str {
+        match self {
+            Self::Google => "https://www.google.com/search",
+            Self::Bing => "https://www.bing.com/search",
+            Self::Duckduckgo => "https://duckduckgo.com/",
+            Self::Brave => "https://search.brave.com/search",
+        }
+    }
+}
+
+/// Saved preferences, format version 1.
+///
+/// Every field has its own default so a single missing or invalid value
+/// in the file never resets the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preferences {
+    pub version: u8,
+    pub onboarded: bool,
+    pub heard_from: Option<HeardFrom>,
+    pub theme: Theme,
+    #[serde(default)]
+    pub appearance: Appearance,
+    pub tab_position: TabPosition,
+    pub glass: bool,
+    pub sidebar_mode: SidebarMode,
+    #[serde(default)]
+    pub font: Font,
+    #[serde(default)]
+    pub search: Search,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            version: CURRENT_VERSION,
+            onboarded: false,
+            heard_from: None,
+            theme: Theme::Gunjo,
+            appearance: Appearance::System,
+            tab_position: TabPosition::Side,
+            glass: true,
+            sidebar_mode: SidebarMode::Push,
+            font: Font::Plain,
+            search: Search::Google,
+        }
+    }
+}
+
+/// Extracts a field from a JSON value, falling back to `default` when the
+/// field is missing or fails to deserialize.
+fn field<T: serde::de::DeserializeOwned>(value: &serde_json::Value, key: &str, default: T) -> T {
+    value
+        .get(key)
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or(default)
+}
+
+/// Builds a `Preferences` from a parsed JSON value, applying per-field
+/// defaults for missing or invalid fields.
+fn preferences_from_value(value: &serde_json::Value) -> Preferences {
+    let defaults = Preferences::default();
+    Preferences {
+        version: field(value, "version", defaults.version),
+        onboarded: field(value, "onboarded", defaults.onboarded),
+        heard_from: field(value, "heard_from", defaults.heard_from),
+        theme: field(value, "theme", defaults.theme),
+        appearance: field(value, "appearance", defaults.appearance),
+        tab_position: field(value, "tab_position", defaults.tab_position),
+        glass: field(value, "glass", defaults.glass),
+        sidebar_mode: field(value, "sidebar_mode", defaults.sidebar_mode),
+        font: field(value, "font", defaults.font),
+        search: field(value, "search", defaults.search),
+    }
+}
+
+/// Returns the legacy pre-rename preferences path (`Drift` folder) for a
+/// given current `floe` path, if it can be derived.
+fn legacy_path(path: &Path) -> Option<PathBuf> {
+    Some(path.parent()?.parent()?.join("Drift").join(FILE_NAME))
+}
+
+/// Loads preferences from `path`, falling back to the legacy `Drift`
+/// folder and then to defaults. Never fails: a missing, unreadable, or
+/// malformed file means first-run defaults.
+///
+/// When the current file is absent but a legacy `Drift` file exists, its
+/// `sidebar_mode` is read once, saved to `path`, and the `Drift` folder is
+/// left untouched.
+pub fn load_current(path: &Path) -> Preferences {
+    if let Ok(bytes) = fs::read(path) {
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            return preferences_from_value(&value);
+        }
+    }
+    if path.exists() {
+        return Preferences::default();
+    }
+    if let Some(legacy) = legacy_path(path) {
+        if let Ok(bytes) = fs::read(&legacy) {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                let prefs = Preferences {
+                    sidebar_mode: field(&value, "sidebar_mode", SidebarMode::Overlay),
+                    ..Preferences::default()
+                };
+                let _ = save(path, prefs);
+                return prefs;
+            }
+        }
+    }
+    Preferences::default()
+}
+
+/// Saves preferences, replacing any existing preferences file.
+///
+/// Publishes the completed file in one rename, preserving the old file on
+/// failure.
+pub fn save(path: &Path, prefs: Preferences) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(&prefs).map_err(io::Error::other)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, &bytes)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Returns the per-user preferences file location.
+///
+/// Windows: `%LOCALAPPDATA%/floe/preferences.json`.
+/// macOS: `~/Library/Application Support/floe/preferences.json`.
+/// Other platforms have no per-user location yet and return `None`.
+/// Returns `None` if the required environment variable is unset.
+#[cfg(target_os = "windows")]
+pub fn path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| join(base, &["floe", FILE_NAME]))
+}
+
+/// Returns the per-user preferences file location.
+///
+/// Windows: `%LOCALAPPDATA%/floe/preferences.json`.
+/// macOS: `~/Library/Application Support/floe/preferences.json`.
+/// Other platforms have no per-user location yet and return `None`.
+/// Returns `None` if the required environment variable is unset.
+#[cfg(target_os = "macos")]
+pub fn path() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(|base| join(base, &["Library", "Application Support", "floe", FILE_NAME]))
+}
+
+/// Returns the per-user preferences file location.
+///
+/// Windows: `%LOCALAPPDATA%/floe/preferences.json`.
+/// macOS: `~/Library/Application Support/floe/preferences.json`.
+/// Other platforms have no per-user location yet and return `None`.
+/// Returns `None` if the required environment variable is unset.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn path() -> Option<PathBuf> {
+    None
+}
+
+/// Joins path components onto a base directory. Kept pure so the per-user
+/// path layout is testable without reading the real environment.
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
+fn join(base: OsString, components: &[&str]) -> PathBuf {
+    components
+        .iter()
+        .fold(PathBuf::from(base), |acc, c| acc.join(c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    /// A unique temporary directory that removes itself on drop. Tests never
+    /// touch the real per-user preferences location.
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "floe-preferences-test-{}-{}",
+                std::process::id(),
+                n
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            TestDir(dir)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("floe").join(FILE_NAME)
+        }
+
+        fn legacy_file(&self) -> PathBuf {
+            self.0.join("Drift").join(FILE_NAME)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn roundtrip_preserves_all_fields() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        let prefs = Preferences {
+            version: 1,
+            onboarded: true,
+            heard_from: Some(HeardFrom::Reddit),
+            theme: Theme::Asagi,
+            appearance: Appearance::Dark,
+            tab_position: TabPosition::Top,
+            glass: false,
+            sidebar_mode: SidebarMode::Push,
+            font: Font::Pencil,
+            search: Search::Duckduckgo,
+        };
+        save(&file, prefs).unwrap();
+        assert_eq!(load_current(&file), prefs);
+    }
+
+    #[test]
+    fn missing_file_returns_defaults() {
+        let dir = TestDir::new();
+        let prefs = load_current(&dir.file());
+        assert_eq!(prefs, Preferences::default());
+        assert!(!prefs.onboarded);
+    }
+
+    #[test]
+    fn one_bad_field_does_not_reset_the_rest() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            &file,
+            br#"{
+                "version": 1,
+                "onboarded": true,
+                "heard_from": "reddit",
+                "theme": "not_a_theme",
+                "tab_position": "top",
+                "glass": false,
+                "sidebar_mode": "push"
+            }"#,
+        )
+        .unwrap();
+        let prefs = load_current(&file);
+        assert_eq!(prefs.theme, Theme::Gunjo, "bad theme falls back to default");
+        assert!(prefs.onboarded, "onboarded preserved");
+        assert_eq!(
+            prefs.heard_from,
+            Some(HeardFrom::Reddit),
+            "heard_from preserved"
+        );
+        assert_eq!(
+            prefs.tab_position,
+            TabPosition::Top,
+            "tab_position preserved"
+        );
+        assert!(!prefs.glass, "glass preserved");
+        // Written before these two choices existed.
+        assert_eq!(prefs.search, Search::Google);
+        assert_eq!(prefs.font, Font::Plain);
+        assert_eq!(
+            prefs.sidebar_mode,
+            SidebarMode::Push,
+            "sidebar_mode preserved"
+        );
+    }
+
+    #[test]
+    fn v0_2_file_keeps_sidebar_mode_and_shows_setup() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, br#"{"sidebar_mode": "push"}"#).unwrap();
+        let prefs = load_current(&file);
+        assert!(!prefs.onboarded, "v0.2 file means setup not yet done");
+        assert_eq!(prefs.sidebar_mode, SidebarMode::Push, "v0.2 mode kept");
+        assert_eq!(prefs.theme, Theme::Gunjo);
+        assert_eq!(prefs.tab_position, TabPosition::Side);
+        assert!(prefs.glass);
+        assert_eq!(prefs.heard_from, None);
+    }
+
+    #[test]
+    fn pre_rename_drift_folder_is_read_once_and_left_alone() {
+        let dir = TestDir::new();
+        let legacy = dir.legacy_file();
+        let current = dir.file();
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, br#"{"sidebar_mode": "push"}"#).unwrap();
+
+        // First load: reads from Drift, saves to floe.
+        let prefs = load_current(&current);
+        assert_eq!(prefs.sidebar_mode, SidebarMode::Push);
+        assert!(!prefs.onboarded);
+
+        // Current file now exists with the migrated value.
+        assert!(current.exists());
+        let saved = load_current(&current);
+        assert_eq!(saved.sidebar_mode, SidebarMode::Push);
+
+        // Legacy folder is untouched.
+        assert!(legacy.exists());
+        let legacy_bytes = fs::read(&legacy).unwrap();
+        assert_eq!(legacy_bytes, br#"{"sidebar_mode": "push"}"#);
+    }
+
+    #[test]
+    fn malformed_json_returns_defaults() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"this is not json {").unwrap();
+        assert_eq!(load_current(&file), Preferences::default());
+    }
+
+    #[test]
+    fn save_replaces_existing_file() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        let prefs1 = Preferences::default();
+        let prefs2 = Preferences {
+            onboarded: true,
+            theme: Theme::Sumi,
+            ..Preferences::default()
+        };
+        save(&file, prefs1).unwrap();
+        save(&file, prefs2).unwrap();
+        assert_eq!(load_current(&file), prefs2);
+        // No temporary file is left behind.
+        let mut tmp = file.as_os_str().to_os_string();
+        tmp.push(".tmp");
+        assert!(!PathBuf::from(tmp).exists());
+    }
+
+    #[test]
+    fn save_creates_missing_parent_directories() {
+        let dir = TestDir::new();
+        let file = dir.0.join("nested").join("deeper").join(FILE_NAME);
+        save(&file, Preferences::default()).unwrap();
+        assert_eq!(load_current(&file), Preferences::default());
+    }
+
+    #[test]
+    fn enums_serialize_lowercase() {
+        assert_eq!(serde_json::to_string(&Theme::Gunjo).unwrap(), "\"gunjo\"");
+        assert_eq!(serde_json::to_string(&Theme::Asagi).unwrap(), "\"asagi\"");
+        assert_eq!(
+            serde_json::to_string(&Theme::Rokusho).unwrap(),
+            "\"rokusho\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Theme::Bengara).unwrap(),
+            "\"bengara\""
+        );
+        assert_eq!(serde_json::to_string(&Theme::Shikon).unwrap(), "\"shikon\"");
+        assert_eq!(serde_json::to_string(&Theme::Sumi).unwrap(), "\"sumi\"");
+        assert_eq!(
+            serde_json::to_string(&TabPosition::Side).unwrap(),
+            "\"side\""
+        );
+        assert_eq!(serde_json::to_string(&TabPosition::Top).unwrap(), "\"top\"");
+        assert_eq!(
+            serde_json::to_string(&SidebarMode::Overlay).unwrap(),
+            "\"overlay\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SidebarMode::Push).unwrap(),
+            "\"push\""
+        );
+        assert_eq!(
+            serde_json::to_string(&HeardFrom::Friend).unwrap(),
+            "\"friend\""
+        );
+        assert_eq!(serde_json::to_string(&HeardFrom::X).unwrap(), "\"x\"");
+        assert_eq!(
+            serde_json::to_string(&HeardFrom::Youtube).unwrap(),
+            "\"youtube\""
+        );
+        assert_eq!(
+            serde_json::to_string(&HeardFrom::Reddit).unwrap(),
+            "\"reddit\""
+        );
+        assert_eq!(
+            serde_json::to_string(&HeardFrom::Search).unwrap(),
+            "\"search\""
+        );
+        assert_eq!(
+            serde_json::to_string(&HeardFrom::Other).unwrap(),
+            "\"other\""
+        );
+    }
+
+    #[test]
+    fn join_builds_per_user_path() {
+        let p = join(
+            OsString::from("/base"),
+            &["Library", "Application Support", "floe", FILE_NAME],
+        );
+        assert_eq!(
+            p,
+            PathBuf::from("/base/Library/Application Support/floe/preferences.json")
+        );
+        let p = join(
+            OsString::from("C:\\Users\\x\\AppData\\Local"),
+            &["floe", FILE_NAME],
+        );
+        assert!(p.ends_with(Path::new("floe").join(FILE_NAME)));
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[test]
+    fn no_per_user_path_on_unsupported_platforms() {
+        assert_eq!(path(), None);
+    }
+}

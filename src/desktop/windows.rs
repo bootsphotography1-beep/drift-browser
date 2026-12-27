@@ -1,0 +1,388 @@
+use super::{Event, Proxy, Result, TabId};
+use floe::filter::Filter;
+use std::rc::Rc;
+use webview2_com::{
+    take_pwstr, AcceleratorKeyPressedEventHandler, FaviconChangedEventHandler,
+    GetFaviconCompletedHandler, Microsoft::Web::WebView2::Win32::*,
+    WebResourceRequestedEventHandler,
+};
+use windows::{
+    core::{w, Interface, PWSTR},
+    Win32::System::Com::{IStream, STREAM_SEEK_END, STREAM_SEEK_SET},
+    Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
+};
+use wry::{WebView, WebViewExtWindows};
+
+/// Everything in a stream, unless it is empty or longer than `limit`.
+fn contents(stream: &IStream, limit: u64) -> windows::core::Result<Option<Vec<u8>>> {
+    // The buffer outlives the call and is exactly as long as Read is told.
+    unsafe {
+        let mut len = 0;
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut len))?;
+        if len == 0 || len > limit {
+            return Ok(None);
+        }
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut bytes = vec![0; len as usize];
+        let mut read = 0;
+        stream
+            .Read(bytes.as_mut_ptr().cast(), len as u32, Some(&mut read))
+            .ok()?;
+        Ok((u64::from(read) == len).then_some(bytes))
+    }
+}
+
+/// Ask for the icon of the page that is open now. WebView2 has already found
+/// and decoded it the way Edge would, `/favicon.ico` included.
+fn favicon(
+    core: &ICoreWebView2,
+    proxy: Proxy,
+    id: TabId,
+    finished: bool,
+) -> windows::core::Result<()> {
+    // Runtimes before 1.0.1293 have no icon interface. Their tabs keep the globe.
+    let Ok(core) = core.cast::<ICoreWebView2_15>() else {
+        return Ok(());
+    };
+    unsafe {
+        let (mut uri, mut page) = (PWSTR::null(), PWSTR::null());
+        core.FaviconUri(&mut uri)?;
+        core.Source(&mut page)?;
+        let page = take_pwstr(page);
+        if take_pwstr(uri).is_empty() {
+            // It is also empty for a moment at the start of every navigation.
+            if finished {
+                let _ = proxy.send_event(Event::Icon(id, page, None));
+            }
+            return Ok(());
+        }
+        core.GetFavicon(
+            COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+            &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+                result?;
+                if let Some(stream) = stream {
+                    let bytes = contents(&stream, super::icons::LIMIT as u64)?;
+                    if bytes.is_some() || finished {
+                        let _ = proxy.send_event(Event::Icon(id, page, bytes));
+                    }
+                }
+                Ok(())
+            })),
+        )
+    }
+}
+
+pub fn icon(view: &WebView, proxy: &Proxy, id: TabId) -> Result<()> {
+    Ok(favicon(&view.webview(), proxy.clone(), id, true)?)
+}
+
+// HWND siblings cannot participate in CSS backdrop-filter. Ask only the
+// visible page for a preview when a peek starts. It stays in memory, is
+// never sent to a page, and is discarded when the sidebar leaves.
+pub fn sample(view: &WebView, proxy: Proxy, id: TabId, epoch: u32) -> Result<()> {
+    use base64::prelude::*;
+    use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+    unsafe {
+        let stream = CreateStreamOnHGlobal(Default::default(), true)?;
+        let data = stream.clone();
+        let done = webview2_com::CapturePreviewCompletedHandler::create(Box::new(move |result| {
+            result?;
+            if let Some(bytes) = contents(&data, 4 * 1024 * 1024)? {
+                let _ = proxy.send_event(Event::Sample(id, epoch, BASE64_STANDARD.encode(bytes)));
+            }
+            Ok(())
+        }));
+        view.webview().CapturePreview(
+            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+            &stream,
+            &done,
+        )?;
+    }
+    Ok(())
+}
+
+/// Put a view above its siblings.
+pub fn raise(view: &WebView) -> Result<()> {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE},
+    };
+    unsafe {
+        let mut hwnd = HWND::default();
+        view.controller().ParentWindow(&mut hwnd)?;
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )?;
+    }
+    Ok(())
+}
+
+pub fn appearance(window: &tao::window::Window, dark: bool) {
+    use tao::{
+        dpi::PhysicalSize,
+        platform::windows::{IconExtWindows, WindowExtWindows},
+        window::Icon,
+    };
+    let resource = if dark { 2 } else { 1 };
+    let icon = |size: f64| {
+        let pixels = (size * window.scale_factor()).round() as u32;
+        Icon::from_resource(resource, Some(PhysicalSize::new(pixels, pixels))).ok()
+    };
+    window.set_window_icon(icon(16.0));
+    window.set_taskbar_icon(icon(32.0));
+}
+
+/// WebView2 originally stored its profile beside the executable. Reopen
+/// that directory in place so a browser upgrade never copies a live profile.
+pub fn profile_directory() -> Option<std::path::PathBuf> {
+    let legacy = std::env::current_exe()
+        .ok()?
+        .with_file_name("drift-browser.exe.WebView2");
+    if legacy.is_dir() {
+        return Some(legacy);
+    }
+    floe::preferences::path().map(|file| file.with_file_name("WebView2"))
+}
+
+pub fn shortcuts(view: &WebView, proxy: Proxy) -> Result<()> {
+    // WebView2 has keyboard focus inside its own child HWND. Post actions
+    // back to Tao instead of re-entering the controller in this callback.
+    unsafe {
+        view.controller().add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+                args.KeyEventKind(&mut kind)?;
+                if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    && GetKeyState(VK_CONTROL.0.into()) < 0
+                    && GetKeyState(VK_MENU.0.into()) >= 0
+                    && GetKeyState(VK_SHIFT.0.into()) >= 0
+                {
+                    let mut code = 0;
+                    args.VirtualKey(&mut code)?;
+                    if let Some(key) = char::from_u32(if code == 0xbc { 44 } else { code })
+                        .and_then(super::shortcut)
+                    {
+                        args.SetHandled(true)?;
+                        let _ = proxy.send_event(Event::Command(key));
+                    }
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+    }
+    Ok(())
+}
+
+pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> Result<()> {
+    shortcuts(view, proxy.clone())?;
+    let core = view.webview();
+    let environment = view.environment();
+    // The controller owns its handlers. Do not capture the controller or
+    // webview itself, so dropping a tab cannot leave a COM reference cycle.
+    unsafe {
+        if let Ok(v22) = core.cast::<ICoreWebView2_22>() {
+            v22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )?;
+        } else {
+            core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        }
+        core.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut uri = PWSTR::null();
+                args.Request()?.Uri(&mut uri)?;
+                if filter.blocks(&take_pwstr(uri)) {
+                    let response = environment.CreateWebResourceResponse(
+                        None,
+                        403,
+                        w!("Blocked by floe"),
+                        w!("Cache-Control: no-store"),
+                    )?;
+                    args.SetResponse(&response)?;
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+        if let Ok(core) = core.cast::<ICoreWebView2_15>() {
+            let proxy = proxy.clone();
+            core.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |view, _| match view {
+                    Some(view) => favicon(&view, proxy.clone(), id, false),
+                    None => Ok(()),
+                })),
+                &mut 0,
+            )?;
+        }
+    }
+    proxy.send_event(Event::Ready(id, true)).ok();
+    Ok(())
+}
+
+type Viewport = (i32, i32, u32, u32, f64);
+
+/// Expose the rail below the webview's HWND without changing the page's
+/// viewport size. Windows owns the region after SetWindowRgn succeeds.
+pub struct Frame {
+    clip: std::cell::Cell<[i32; 4]>,
+    viewport: std::cell::Cell<Option<Viewport>>,
+}
+
+impl Frame {
+    pub fn new(_: &WebView) -> Result<Self> {
+        Ok(Self {
+            clip: std::cell::Cell::new([0; 4]),
+            viewport: std::cell::Cell::new(None),
+        })
+    }
+
+    pub fn show(&self, view: &WebView, visible: bool) -> Result<()> {
+        view.set_visible(visible)?;
+        // Let WebView2 trim a background tab without suspending audio,
+        // form state or script execution. Older runtimes lack this hint.
+        if let Ok(core) = view.webview().cast::<ICoreWebView2_19>() {
+            let target = if visible {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            };
+            unsafe {
+                let _ = core.SetMemoryUsageTargetLevel(target);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn place(&self, view: &WebView, rect: super::Bounds, scale: f64) -> Result<()> {
+        use windows::Win32::{
+            Foundation::HWND,
+            Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
+        };
+        let viewport = (rect.x, rect.y, rect.width, rect.height, scale);
+        if self.viewport.get() != Some(viewport) {
+            view.set_bounds(rect.rect())?;
+            self.viewport.set(Some(viewport));
+        }
+        let px = |x| (f64::from(x) * scale).round() as i32;
+        let [left, top, right, bottom] = rect.clip;
+        let cut = {
+            [
+                px(left),
+                px(top),
+                px(rect.width.saturating_sub(right)),
+                px(rect.height.saturating_sub(bottom)),
+            ]
+        };
+        if self.clip.get() == cut {
+            return Ok(());
+        }
+        unsafe {
+            let mut hwnd = HWND::default();
+            view.controller().ParentWindow(&mut hwnd)?;
+            let region = Some(CreateRoundRectRgn(
+                cut[0],
+                cut[1],
+                cut[2] + 1,
+                cut[3] + 1,
+                px(28),
+                px(28),
+            ));
+            if SetWindowRgn(hwnd, region, true) == 0 {
+                if let Some(owned) = region {
+                    let _ = DeleteObject(owned.into());
+                }
+                return Err("Unable to clip page".into());
+            }
+        }
+        self.clip.set(cut);
+        Ok(())
+    }
+}
+
+pub fn containers(chrome: &WebView) -> bool {
+    chrome
+        .environment()
+        .cast::<ICoreWebView2Environment10>()
+        .is_ok()
+}
+
+pub fn profile_name(id: [u8; 16]) -> String {
+    format!("floe-{}", uuid::Uuid::from_bytes(id).simple())
+}
+
+pub fn delete_store(
+    window: &tao::window::Window,
+    chrome: &WebView,
+    id: [u8; 16],
+    _: Proxy,
+) -> Result<()> {
+    use wry::{WebViewBuilder, WebViewBuilderExtWindows};
+    if !containers(chrome) {
+        return Err("Profiles unavailable".into());
+    }
+    // A sleeping container may have no controller. Open its named profile
+    // without navigating and verify the name before requesting deletion.
+    let name = profile_name(id);
+    let view = WebViewBuilder::new()
+        .with_environment(chrome.environment())
+        .with_visible(false)
+        .with_focused(false)
+        .with_profile_name(&name)
+        .build_as_child(window)?;
+    unsafe {
+        let profile = view.webview().cast::<ICoreWebView2_13>()?.Profile()?;
+        let mut actual = PWSTR::null();
+        profile.ProfileName(&mut actual)?;
+        if !take_pwstr(actual).eq_ignore_ascii_case(&name) {
+            return Err("Unexpected profile".into());
+        }
+        profile.cast::<ICoreWebView2Profile8>()?.Delete()?;
+    }
+    Ok(())
+}
+
+pub struct Material(windows::Win32::Foundation::HWND);
+impl Material {
+    pub fn new(window: &tao::window::Window, _: &WebView) -> Option<Self> {
+        use tao::platform::windows::WindowExtWindows;
+        let value = Self(windows::Win32::Foundation::HWND(window.hwnd() as _));
+        value.set(true).then_some(value)
+    }
+    fn attribute(&self, key: i32, value: i32) -> bool {
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+        // The Tao window owns the HWND for the lifetime of this material.
+        unsafe {
+            DwmSetWindowAttribute(
+                self.0,
+                DWMWINDOWATTRIBUTE(key),
+                std::ptr::from_ref(&value).cast(),
+                4,
+            )
+            .is_ok()
+        }
+    }
+    pub fn set(&self, on: bool) -> bool {
+        self.attribute(38, if on { 3 } else { 1 })
+    }
+    /// DWMWA_BORDER_COLOR. Windows outlines the window, which is loudest while the
+    /// search has the keyboard. The outer pixel stays outside of the web view, and
+    /// without a border the backdrop shines through it, so it wears floe's paper.
+    pub fn edge(&self, rgb: u32) {
+        let [_, r, g, b] = rgb.to_be_bytes();
+        self.attribute(34, i32::from_be_bytes([0, b, g, r]));
+    }
+    pub fn dark(&self, on: bool) {
+        self.attribute(20, i32::from(on));
+    }
+}

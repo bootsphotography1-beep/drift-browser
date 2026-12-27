@@ -1,8 +1,67 @@
-﻿# drift-browser
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/floe-logo-dark.png">
+    <img src="assets/floe-logo.png" width="176" alt="floe">
+  </picture>
+</h1>
 
-Open-source, hyper-lightweight Zen-style browser for macOS and Windows, built in Rust on native OS webviews (WKWebView on macOS, WebView2 on Windows).
+An experimental desktop browser built in Rust with [Tao](https://github.com/tauri-apps/tao) and [Wry](https://github.com/tauri-apps/wry). floe uses WKWebView on macOS and WebView2 on Windows. It ships no bundled browser engine.
 
-Working name. v0 is in progress on `feat/v0-rust-browser-2026-12-25`.
+**v0.2 is a development build.** Use it for testing. The main window restores containers, pins, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Pop-ups and downloads are disabled. There are no extensions. See the [architecture and limits](docs/architecture.md).
 
-- No Electron, no bundled Firefox or Chromium, no extensions in v1.
-- Goals: a thin native shell, idle-tab hibernation, built-in ad and tracker blocking, a collapsible vertical tab sidebar, workspaces, split view, and a keyboard-first command bar.
+## Run
+
+Install [stable Rust](https://rustup.rs/) and the native build tools for your platform.
+
+- **macOS** requires the Xcode command line tools. WebKit ships with macOS.
+- **Windows** requires the WebView2 Evergreen Runtime. Use the MSVC Rust toolchain with Visual Studio C++ Build Tools, or the x86-64 GNU toolchain with matching binutils. The GNU build needs an assembler, dlltool, windres and its C preprocessor on PATH. Use a matching linker for your Rust toolchain. For standalone GNU launches, copy the matching `WebView2Loader.dll` from the webview2-com-sys build output alongside the executable. Cargo supplies the native search path for `cargo run`.
+
+```sh
+cargo check --locked
+cargo test --locked
+cargo run --locked
+```
+
+On macOS, run `sh tools/macos-app.sh debug` and then `open target/debug/floe.app` to launch the locally signed bundle with its Dock icon. Omit `debug` for a release build under `target/release`. On Windows, Cargo embeds both icon variants in `floe.exe`.
+
+An optional HTTP(S) URL opens in the active tab. For example, run `cargo run --locked -- https://example.org/`. Set `FLOE_DIAGNOSTICS=1` to log startup, filter installation and page-load milestones without logging addresses.
+
+## Controls
+
+Use ⌘ on macOS or Ctrl on Windows.
+
+| Shortcut | Action |
+| --- | --- |
+| ⌘/Ctrl + K | Search commands and tabs in the centered palette |
+| ⌘/Ctrl + L | Edit the address or search. Google is the default |
+| ⌘/Ctrl + T / W | Open / close a tab |
+| ⌘/Ctrl + R | Reload |
+| ⌘/Ctrl + S | Hide or dock the sidebar. Point at the left edge to float it over the page |
+| ⌘/Ctrl + , | Open Settings |
+| ↑ / ↓, Enter, Esc | Select, run or dismiss a command |
+
+Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a short film leads into setup. In the film, a gust of cherry blossom turns floe into 流氷 and the camera flies through it to a sunset. Skip it at any time, or watch it again from **Replay setup** in Settings.
+
+Setup opens with a short poem, one line at a time, and then asks two things while petals and leaves blow the pages over: one of six Japanese inks, and Side or Top tabs. The last page reads “take me to” and opens whatever you type. Everything else is in Settings: light, dark or system appearance, the font (the system's own, Work Sans, Literata or Klee One), frosted glass or solid paper, and the search engine (Google, Bing, DuckDuckGo or Brave). With side tabs, the sidebar can float over the page, which keeps the viewport still, or make room for itself. The answer to “Heard about floe” is optional and stays on this device.
+
+Every tab shows the icon of its site, or a globe when the site has none. Start opens alongside Google, Wikipedia and YouTube. Those three tabs stay asleep until selected. With side tabs, click the container's name above the tab list to switch, create or edit containers. With top tabs, containers sit at the left of the strip: click one, press ← or → on it, or swipe sideways with two fingers over the strip. Click the current one for its menu. Each container has its own tabs, pins, splits and sign-ins. Personal keeps the existing profile. Additional profiles require macOS 14+ or a compatible WebView2 runtime. The menu and Settings both let you rename and recolor containers or delete an added container and its site data.
+
+Hover a tab to pin it, right-click to toggle its pin or use the palette. To transfer a tab, choose **Move to … and reload**. The next visit uses the destination’s sign-ins. Drag an empty part of the navigation row to move the window.
+
+Drag a tab from either tab bar onto the page to split the view. Two tabs sit side by side. A third splits the right side, and a fourth forms a grid. Close a pane to make room for another. Hover over the gap or focus it with Tab to reveal the grip. Drag to resize, use the arrow keys or double-click to center. The command palette also opens or exits Split View.
+
+On macOS with Wield running and window management enabled, a drag detaches the tab into a new native window. Wield chooses its position. The palette still opens an in-window split. floe can open up to four native windows this way.
+
+floe unloads eligible hidden tabs after two minutes or when more than two are hidden. The command palette labels sleeping tabs. The built-in [starter list](assets/blocklist.txt) blocks a small set of advertising and tracking hosts.
+
+## Artwork
+
+The [official source](assets/floe-logo-source.png) supplies the brush mark, wave and lettering. The app icons follow the system appearance. The repository includes the generated files. To regenerate the original PNGs and native icons after an artwork change, install Pillow and NumPy in a Python environment and run `python3 tools/brand.py`.
+
+Tabs, menus, the address bar and Settings use the system's typeface: SF Pro on macOS, Segoe UI on Windows. floe does not ship SF Pro, whose license does not allow that. The offline interface includes Latin subsets of Junicode (the poem, the setup pages and “take me to”), a Shippori Mincho subset for the kanji, and Latin subsets of Work Sans, Literata and Klee One for the Font setting. The icons of the three starter sites in `assets/sites/` belong to their owners. The [font folder](assets/fonts/) contains their SIL Open Font Licenses.
+
+## License
+
+[MIT](LICENSE)
+
+The sidebar uses the proportions and 15 Lucide outlines from Laris Lite by Thestudios (Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), adapted for browser controls. The split and maximize outlines come from the same [Lucide set](https://lucide.dev/). See [the icon license](assets/LUCIDE-LICENSE.txt) and [Prototype C verification](proof.md).

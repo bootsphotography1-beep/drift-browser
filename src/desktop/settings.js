@@ -1,0 +1,195 @@
+/* Settings. A quiet list of sections, and rows on three strict columns: an icon,
+   a label and the current value. A row opens in place. Its choices stand on the
+   same columns, and a drawn check marks the one in use. */
+const HEARD = [
+  ["friend", "A friend"],
+  ["x", "X"],
+  ["youtube", "YouTube"],
+  ["reddit", "Reddit"],
+  ["search", "A search"],
+  ["other", "Somewhere else"],
+];
+// The name of the face the system draws its own windows in.
+const SYSTEM = navigator.platform.includes("Mac") ? "System, SF Pro" : "System, Segoe UI";
+const PICKS = {
+  appearance: ["sun-moon", "Light and dark", [["system", "Like the system"], ["light", "Light"], ["dark", "Dark"]]],
+  theme: ["droplet", "Ink", null],
+  font: ["type", "Font", [["plain", SYSTEM], ["work", "Work Sans"], ["book", "Literata"], ["pencil", "Klee One"]]],
+  glass: ["blend", "Material", [["1", "Frosted glass"], ["0", "Solid paper"]]],
+  tabs: ["panels-top-left", "Tabs", [["side", "At the side"], ["top", "Along the top"]]],
+  side: ["sidebar", "Sidebar", [["overlay", "Floats over the page"], ["push", "Makes room for itself"]]],
+  search: ["search", "Search engine", Object.entries(ENGINES)],
+  heard: ["message-circle", "Heard about floe", HEARD],
+};
+const SECTIONS = [
+  ["look", "Look", ["appearance", "theme", "font", "glass"]],
+  ["browsing", "Browsing", ["tabs", "side", "search"]],
+  ["boxes", "Containers", []],
+  ["setup", "Setup", ["heard"]],
+];
+const lineOf = (icon, name, value = "", opens = true) =>
+  `<button type="button" class="line"${opens ? ' aria-expanded="false"' : ""}><span class="ic">${icon}</span><span class="name">${name}</span><span class="value">${value}</span></button>`;
+const rowOf = (key, line, more) =>
+  `<div class="row" data-row="${key}">${line}<div class="more" inert><div>${more}</div></div></div>`;
+const choicesOf = (k, label, list) =>
+  group(
+    "choices",
+    label,
+    ...list.map(([v, t]) =>
+      radio(k, v, `<span${k === "font" ? ` data-face="${v}"` : ""}>${t}</span>${I.check}`, "choice", t),
+    ),
+  );
+
+const settings = el(`<div class="set"><div class="in">
+<nav aria-label="Settings"><h1>Settings</h1><div class="toc"><i aria-hidden="true"></i>${SECTIONS.map(
+  ([id, name]) => `<button type="button" data-to="${id}">${name}</button>`,
+).join("")}</div></nav>
+<div class="body">${SECTIONS.map(
+  ([id, name, keys]) => `<section data-section="${id}" aria-labelledby="set-${id}"><h2 id="set-${id}">${name}</h2>${keys
+    .map((k) => {
+      const [icon, label, list] = PICKS[k];
+      return rowOf(
+        k,
+        lineOf(glyph(icon).outerHTML, label),
+        list ? choicesOf(k, label, list) : group("inks", label, ...inkTiles()),
+      );
+    })
+    .join("")}</section>`,
+).join("")}</div></div></div>`);
+settings
+  .querySelector("[data-section=setup]")
+  .append(
+    el(
+      `<div class="row" id="replay">${lineOf(glyph("rotate-ccw").outerHTML, "Replay setup", "Your choices are kept", false)}</div>`,
+    ),
+  );
+wireChoices(settings);
+settings.querySelector("#replay button").onclick = () => send("replay");
+
+/* ---------- rows that open in place ---------- */
+function openRow(row, open = !row.classList.contains("open")) {
+  for (const other of settings.querySelectorAll(".row.open")) if (other !== row && open) openRow(other, false);
+  if (row.classList.contains("open") === open) return;
+  const more = row.querySelector(".more");
+  if (row.dataset.box !== undefined && open)
+    more.firstChild.replaceChildren(
+      boxForm(state.spaces.find((s) => s[0] === +row.dataset.box), (action) => {
+        if (action) send(action);
+        openRow(row, false);
+        row.querySelector(".line").focus();
+      }),
+    );
+  row.classList.toggle("open", open);
+  row.querySelector(".line").setAttribute("aria-expanded", open);
+  more.inert = !open;
+  if (open) {
+    (more.querySelector("input") || more.querySelector("[tabindex='0']"))?.focus({ preventScroll: true });
+    // The opened part grows for 280 ms. Follow it when it would leave the window.
+    setTimeout(() => row.isConnected && row.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" }), 290);
+  }
+}
+settings.addEventListener("click", (e) => {
+  const line = e.target.closest(".line[aria-expanded]");
+  if (line) openRow(line.parentNode);
+  const to = e.target.closest("[data-to]");
+  if (to) {
+    const part = settings.querySelector(`[data-section=${to.dataset.to}]`);
+    here(to.dataset.to);
+    chosenPart = performance.now();
+    settings.scrollTo({ top: part.offsetTop - settings.querySelector("section").offsetTop, behavior: reduced() ? "auto" : "smooth" });
+  }
+});
+settings.addEventListener("keydown", (e) => {
+  const row = e.target.closest(".row.open");
+  if (e.key === "Escape" && row) {
+    e.stopPropagation();
+    openRow(row, false);
+    row.querySelector(".line").focus();
+  } else if (["ArrowDown", "ArrowUp"].includes(e.key) && e.target.matches(".line")) {
+    e.preventDefault();
+    const lines = [...settings.querySelectorAll(".line")].filter((n) => n.offsetParent);
+    lines[lines.indexOf(e.target) + (e.key === "ArrowDown" ? 1 : -1)]?.focus();
+  }
+});
+/* The marker follows the page. The line it looks at moves from the top of the
+   window to the bottom, so the last short section gets its turn too. */
+let chosenPart = -1e4;
+function here(id) {
+  const tabs = [...settings.querySelectorAll(".toc button")],
+    i = Math.max(0, tabs.findIndex((b) => b.dataset.to === id));
+  tabs.forEach((b, k) => b.setAttribute("aria-current", k === i));
+  settings.querySelector(".toc").style.setProperty("--i", i);
+}
+function follow() {
+  const far = settings.scrollHeight - settings.clientHeight,
+    at = settings.scrollTop + (settings.clientHeight * settings.scrollTop) / Math.max(1, far),
+    parts = [...settings.querySelectorAll("section")];
+  here(parts.findLast((s) => s.offsetTop - parts[0].offsetTop - 16 <= at).dataset.section);
+}
+settings.addEventListener("scroll", () => performance.now() - chosenPart < 900 || follow(), { passive: true });
+settings.addEventListener("focusin", (e) => {
+  const part = e.target.closest("section");
+  if (part && settings.scrollHeight <= settings.clientHeight + 1) here(part.dataset.section);
+});
+here("look");
+
+/* ---------- current values ---------- */
+// A new value comes into focus where the old one was.
+function sharpen(node, from = 0.96) {
+  if (reduced() || !node.offsetParent) return;
+  node.animate(
+    [
+      { opacity: 0, filter: "blur(4px)", transform: `scale(${from})` },
+      { opacity: 1, filter: "blur(0)", transform: "none" },
+    ],
+    { duration: 220, easing: floeCurve.CSS },
+  );
+}
+function showValues(selected) {
+  for (const [k, [, , list]] of Object.entries(PICKS)) {
+    const value = settings.querySelector(`[data-row=${k}] .value`),
+      now = String(selected[k] ?? "");
+    if (value.dataset.now === now) continue;
+    const first = value.dataset.now === undefined;
+    value.dataset.now = now;
+    if (k === "theme") {
+      const t = THEMES[now];
+      value.innerHTML = `${swatch(t)}<span class="k" lang="ja">${t.kanji}</span>`;
+      value.setAttribute("aria-label", `${t.name}, ${t.gloss}`);
+    } else value.textContent = list.find(([v]) => v === now)?.[1] || "Not answered";
+    if (!first) sharpen(value);
+  }
+  settings.querySelector("[data-row=side]").classList.toggle("shut", TOP());
+}
+function showBoxes() {
+  const part = settings.querySelector("[data-section=boxes]");
+  part.hidden = settings.querySelector("[data-to=boxes]").hidden = !state.containers;
+  if (part.hidden) return;
+  const rows = new Map([...part.querySelectorAll("[data-box]")].map((r) => [r.dataset.box, r]));
+  const make = (id, line) => {
+    const row = el(rowOf("box", line, ""));
+    row.dataset.box = id;
+    return row;
+  };
+  if (!rows.size) {
+    part.append(make("", lineOf(glyph("plus").outerHTML, "New container")));
+    rows.set("", part.lastChild);
+  }
+  const add = rows.get("");
+  rows.delete("");
+  for (const [id, name, color, count] of state.spaces) {
+    let row = rows.get(String(id));
+    if (!row) add.before((row = make(id, lineOf("", ""))));
+    rows.delete(String(id));
+    const [ic, label, value] = row.firstChild.children,
+      paint = dab(`var(--box-${color})`);
+    if (ic.dataset.c !== color) {
+      ic.dataset.c = color;
+      ic.innerHTML = paint;
+    }
+    if (label.textContent !== name) label.textContent = name;
+    const tabs = `${count} ${count === 1 ? "tab" : "tabs"}`;
+    if (value.textContent !== tabs) value.textContent = tabs;
+  }
+  for (const gone of rows.values()) gone.remove();
+}

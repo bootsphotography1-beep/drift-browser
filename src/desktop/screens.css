@@ -1,0 +1,357 @@
+:root {
+  color-scheme: light dark;
+  --fd: "Junicode";
+  --ft: -0.012em;
+  --fl: 1.08;
+  /* The system's own face: SF Pro on a Mac, Segoe UI on Windows. Windows 11
+     lists its variable cut for small sizes as "Segoe UI Variable Text". */
+  --sys: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --fu: var(--sys);
+  --fw: 400; /* what is read */
+  --fw-on: 500; /* what is in use */
+  --fk: "Shippori Mincho";
+  --fi: "Hiragino Mincho ProN", "Yu Mincho", serif;
+  font: var(--fw) 14px/20px var(--fu);
+  color: var(--ink);
+  font-synthesis: none;
+}
+* {
+  box-sizing: border-box;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  padding: 0;
+  min-width: 0;
+  letter-spacing: inherit;
+}
+svg {
+  display: block;
+}
+.i {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.k {
+  font-family: var(--fk), var(--fi);
+  font-weight: 400;
+  font-style: normal;
+}
+.btn,
+.opt,
+.act,
+.set button {
+  transition:
+    background-color 140ms var(--ease-s),
+    color 140ms var(--ease-s),
+    box-shadow 140ms var(--ease-s),
+    opacity 140ms var(--ease-s),
+    transform var(--spring-press-ms) var(--spring-press);
+}
+:is(.btn, .opt, .act):active {
+  transform: scale(0.97);
+}
+/* A new ink soaks through the tokens themselves. One transition on the root
+   colors everything, and nothing else has to animate along. */
+@property --canvas {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --sidebar {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --raised {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --sunken {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --ink {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --muted {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --faint {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --control {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --wave {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --danger {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --mark {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --wordmark {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --on-accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --focus {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --tab-active {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --line {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --hover {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --pressed {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --selected {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --glass-tint {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --glass-tint-overlay {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --glass-muted {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --glass-edge {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --glass-seam {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --shadow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+.inking {
+  transition-property: --canvas, --sidebar, --raised, --sunken, --ink, --muted, --faint, --control, --accent, --wave, --danger, --mark, --wordmark, --on-accent, --focus, --tab-active, --line, --hover, --pressed, --selected, --glass-tint, --glass-tint-overlay, --glass-muted, --glass-edge, --glass-seam, --shadow;
+  transition-duration: var(--spring-ink-ms);
+  transition-timing-function: var(--spring-ink);
+}
+.inking * {
+  transition: transform var(--spring-press-ms) var(--spring-press) !important;
+}
+.wm {
+  position: relative;
+  aspect-ratio: 412/182;
+}
+.wm svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: var(--wordmark);
+  mask-repeat: no-repeat;
+  mask-size: 300% 140%;
+}
+.wm .out {
+  mask-image: linear-gradient(90deg, transparent 42%, #000 56%);
+}
+.wm .in {
+  mask-image: linear-gradient(90deg, #000 44%, transparent 58%);
+}
+/* onboarding */
+.stage {
+  container-type: size;
+  overflow: hidden;
+}
+.col {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-items: safe center;
+  justify-items: center;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+.beat {
+  /* Placed by the journey in screens.js. A layer of its own is drawn once and
+     then only moved. */
+  will-change: transform, opacity;
+  grid-area: 1/1;
+  width: min(560px, calc(100% - 48px));
+  pointer-events: none;
+  visibility: hidden;
+}
+.beat.cur {
+  pointer-events: auto;
+}
+h1,
+.disp {
+  font-family: var(--fd), ui-serif, "New York", Georgia, serif;
+  font-weight: 400;
+  letter-spacing: var(--ft);
+  line-height: var(--fl);
+  color: var(--wordmark);
+  text-wrap: balance;
+}
+h1 {
+  font-size: clamp(32px, min(10cqi, 12cqh), 58px);
+  margin: 0 0 12px;
+}
+h1:focus {
+  outline: 0;
+}
+p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 16px;
+  text-wrap: pretty;
+  line-height: 24px;
+  font-weight: var(--fw);
+}
+.opts {
+  margin: 28px 0 30px;
+}
+.inks {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+}
+.opt {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  font-size: 16px;
+  line-height: 20px;
+}
+/* A drop of ink, not a perfect circle. */
+.sw {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 47% 53% 51% 49%/52% 48% 53% 47%;
+  forced-color-adjust: none;
+}
+.sw .ck {
+  width: 42%;
+  height: 42%;
+  color: light-dark(#fff, #0c1421);
+}
+.inks .k {
+  white-space: nowrap;
+}
+/* The check is drawn with one stroke and goes back the same way. */
+.ck path {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  transition: stroke-dashoffset 0.28s var(--s);
+}
+[aria-checked="true"] > .ck path,
+[aria-checked="true"] > * > .ck path,
+[aria-selected="true"] > .ck path {
+  stroke-dashoffset: 0;
+}
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.btn {
+  height: 44px;
+  padding: 0 24px;
+  border-radius: 12px;
+  background: linear-gradient(color-mix(in srgb, var(--accent), #fff 17%), var(--accent) 62%);
+  box-shadow:
+    inset 0 1px #ffffff59,
+    inset 0 0 0 1px color-mix(in srgb, var(--accent), #000 14%),
+    0 10px 20px -10px var(--accent);
+  color: var(--on-accent);
+  font-size: 15px;
+  font-weight: 600;
+}
+.txt {
+  height: 44px;
+  padding: 0 10px;
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: var(--fw-on);
+}
+.center {
+  text-align: center;
+}
+kbd {
+  font: var(--fw-on) 12px/18px var(--fu);
+  color: var(--ink);
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--hover);
+  margin-right: 8px;
+}

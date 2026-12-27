@@ -1,0 +1,26 @@
+! floe's original starter list of well-known ad and tracking hosts.
+! Small by design; not copied from a third-party blocklist.
+! Syntax: ||host^ blocks a host and its subdomains; @@||host^ exempts them.
+
+! Advertising
+||doubleclick.net^
+||googleadservices.com^
+||googlesyndication.com^
+||googletagservices.com^
+||adnxs.com^
+||adsrvr.org^
+||adroll.com^
+||criteo.com^
+||taboola.com^
+||outbrain.com^
+
+! Measurement and tracking
+||google-analytics.com^
+||scorecardresearch.com^
+||quantserve.com^
+||clarity.ms^
+||mixpanel.com^
+||appsflyer.com^
+||adjust.com^
+||bat.bing.com^
+||connect.facebook.net^

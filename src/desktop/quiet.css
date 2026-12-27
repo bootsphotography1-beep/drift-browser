@@ -1,0 +1,160 @@
+/* Prototype C. A fixed-size rail moves as one layer. The pages have their own
+   native clipping rectangles, so a peek never changes their viewport size. */
+.native-glass #surface,.native-glass #panes { visibility:hidden }
+.native-glass.glass.peek #mat-side { backdrop-filter:none; background:color-mix(in srgb,var(--canvas) 35%,transparent) }
+body { --s: cubic-bezier(.65,0,.35,1); font-variant-numeric: tabular-nums }
+.setting-up #bar, .setting-up aside, .setting-up .mat { display:none }
+#controls { z-index:72 }
+#scenery, #samples { position:absolute; inset:0; pointer-events:none; overflow:hidden }
+#scenery { opacity:0; background:center 60%/cover }
+#scenery.on { opacity:1 }
+#samples { z-index:1 }
+#samples canvas { position:absolute }
+#surface { background:var(--canvas) }
+.glass #surface { background:linear-gradient(155deg, var(--glass-tint),var(--glass-tint-overlay)) }
+.pane { border-radius:14px }
+/* A blank or web pane is the scenery or the page itself. A line around it would
+   outline the whole window while the search has the keyboard. */
+.pane:is(.empty,.remote) { background:transparent; border:0 }
+.pane .start, .pane .start .col { position:absolute; inset:0; padding:0; margin:0; width:100%; max-width:none; display:grid; place-items:center; overflow:visible }
+/* One sentence, and a slab of ice to finish it on. */
+.pane .start { container-type:size }
+.pane .start .col { align-content:center; row-gap:clamp(16px,4cqh,30px); padding-bottom:7cqh }
+.start h2 { margin:0; font-size:clamp(30px,min(7.6cqw,10.6cqh),72px); font-weight:420; line-height:1.1; color:var(--ink); white-space:nowrap }
+@container (max-height:230px) { .start h2 { display:none } }
+.start form {
+  position:relative; isolation:isolate; display:flex; align-items:center; gap:14px; width:min(620px,90cqw); height:62px; padding:0 22px;
+  border-radius:20px; font:var(--fw) 17px/24px var(--fu); color:var(--ink)
+}
+.start form>.ice { --tint:light-dark(color-mix(in srgb,var(--canvas) 50%,transparent),color-mix(in srgb,var(--canvas) 30%,transparent)); --fog:9px }
+.start form>.ice .frost { inset:3px; --edge:22px }
+.start form>.ice .rim { transition:box-shadow .28s var(--s) }
+.start form:focus-within>.ice { --tint:light-dark(color-mix(in srgb,var(--canvas) 62%,transparent),color-mix(in srgb,var(--canvas) 40%,transparent)) }
+.start form input { flex:1; min-width:0; text-overflow:ellipsis; outline:0; user-select:text; height:100% }
+.start form input::placeholder { color:var(--glass-muted); opacity:1 }
+@container (max-width:380px) { .start form { gap:10px; padding:0 16px; font-size:15px } }
+.start form svg, svg[data-i] { width:16px; height:16px; stroke:currentColor; stroke-width:2; fill:none; stroke-linecap:round; stroke-linejoin:round }
+button svg[data-i], #field>svg[data-i] { stroke-width:2 }
+#edge { position:absolute; left:0; top:0; bottom:0; width:8px; z-index:3 }
+#edge:after { content:""; display:block; margin:auto; width:3px; height:48px; border-radius:2px; background:var(--control) }
+#mat-side, body:not(.top,.palette) aside { will-change:transform; contain:layout style }
+#mat-side i, #foot { display:none }
+.glass #mat-side {
+  background:linear-gradient(150deg,light-dark(#ffffff66,#ffffff12),transparent 46%),color-mix(in srgb,var(--sidebar) 56%,transparent);
+  backdrop-filter:blur(26px) saturate(1.7);
+  box-shadow:inset 0 1px var(--glass-edge),inset -1px 0 var(--lift-low),6px 0 26px -12px var(--fall)
+}
+/* The container in use lights the foot of the rail in its own color. */
+#mat-side::after {
+  content:""; position:absolute; inset:auto -30% -14% -30%; height:46%; pointer-events:none;
+  background:radial-gradient(50% 58% at 42% 100%,color-mix(in srgb,var(--container) 27%,transparent),transparent);
+}
+body:has(.remote) #mat-side { background:linear-gradient(150deg,light-dark(#ffffff66,#ffffff0f),transparent 46%),var(--glass-tint) }
+.peek #mat-side { border-radius:0 14px 14px 0; box-shadow:inset 0 0 0 1px var(--glass-edge), 4px 6px 26px var(--shadow) }
+.glass.peek #mat-side { background:var(--glass-tint-overlay); backdrop-filter:blur(38px) saturate(1.65) }
+.glass.peek #samples { will-change:transform; contain:strict }
+/* The page HWND covers exterior shadows. Keep the inset rim on the
+   existing layer so the first hover needs no new shadow shader. */
+body:has(.remote) #mat-side {
+  border-radius:0 14px 14px 0; box-shadow:none; border-right:1px solid var(--glass-seam)
+}
+body.glass:has(.remote):not(:has(.empty)) #mat-side,
+body.glass.peek:has(.remote) #mat-side { backdrop-filter:none; box-shadow:none }
+#samples canvas { animation:sample-in .12s var(--s) }
+@keyframes sample-in { from {opacity:0} }
+.peek #edge { opacity:0 }
+body:not(.top,.palette) aside {
+  inset:0 auto 0 0; z-index:4; padding:12px; gap:8px;
+  font:var(--fw) 14px/20px var(--fu);
+}
+aside #controls { position:absolute; top:9px; right:8px; height:32px; align-items:center }
+aside #controls button { width:26px; height:30px; border-radius:8px }
+aside #controls svg { width:13px }
+aside #bar {
+  display:flex; flex-wrap:wrap; padding:0; gap:2px; row-gap:8px;
+  position:relative; background:none; height:auto; flex:none;
+}
+aside #bar > button, #foot button { width:32px; height:32px; display:grid; place-items:center; border-radius:8px }
+aside #bar #toggle { display:grid; order:1 }
+aside #bar #drag-area { min-width:10px; align-self:stretch; order:2; margin-right:76px }
+aside #bar #split { display:none }
+aside #foot #split { width:32px; height:32px; display:grid; place-items:center; border-radius:8px }
+
+.mac aside #bar { padding-top:24px }
+.mac aside #bar #drag-area { order:0; margin:0 }
+aside #bar #field { order:4; flex:0 0 100%; margin:0; height:40px; border-radius:8px; gap:6px; padding:0 6px; background:color-mix(in srgb,var(--raised) 52%,transparent); box-shadow:inset 0 1px 2px light-dark(#2a1c3a1f,#00000052),inset 0 0 0 .75px var(--line),0 1px var(--lift-low) }
+aside #field #find { order:-1; width:22px; height:32px }
+aside #field #address { font-size:14px; text-overflow:ellipsis }
+body:not(.top) #tabs :is(#space,#new) { position:absolute; top:0; left:0; width:100%; border-radius:8px; padding:0 10px; line-height:20px }
+body:not(.top) #tabs #space { font:var(--fw) 12px/16px var(--fu); height:38px; padding:16px 10px 6px; gap:10px; color:var(--secondary) }
+#space .chev { width:12px; height:12px; opacity:0; transition:opacity .14s var(--s) }
+#space:is(:hover,:focus-visible,[aria-expanded=true]) .chev { opacity:1 }
+#new kbd { opacity:0!important }
+#new:hover kbd { opacity:1!important }
+body:not(.top) #foot { display:grid; align-items:center; grid-template-columns:32px 1fr 32px; height:36px; flex:none }
+#marks { display:flex; justify-content:center; overflow:auto; scrollbar-width:none }
+#marks button { flex:none; width:28px }
+#marks button:after { content:""; width:8px; height:8px; border-radius:6px; background:var(--dot); opacity:.55; transition:width .24s var(--s),opacity .24s var(--s) }
+#marks [aria-pressed=true]:after { width:22px; opacity:1 }
+.tab, .tab.active, .tab .select { font:var(--fw) 14px/20px var(--fu); border-radius:8px }
+.select .mark { flex:0 0 16px; width:16px; height:16px }
+.mark { position:relative; display:grid; place-items:center; color:var(--secondary) }
+.select .mark, #ghost .mark { overflow:visible }
+.mark :is(img,svg) { grid-area:1/1; width:16px!important; height:16px; margin:0; object-fit:contain; flex:none }
+.mark svg { stroke-width:1.75 }
+.mark .blossom { fill:light-dark(#dd7d99,#f2a9bd); stroke:none }
+[data-night] .mark.dim::before { content:""; position:absolute; inset:0; border-radius:4px; background:#f3efe8 }
+:root:not([data-night]) .mark.pale::before { content:""; position:absolute; inset:0; border-radius:4px; background:#2b3440 }
+.mark:is(.dim,.pale) img { position:relative }
+body:not(.top) .pinned .tab { height:44px }
+.pinned .tab:not(.active,:hover) { background:none }
+/* The tab in use lies on a small slab that slides and stretches between rows. */
+.lit, #dock .slide {
+  border-radius:8px; background:linear-gradient(light-dark(#ffffffd9,#ffffff2b),light-dark(#ffffff94,#ffffff17));
+  box-shadow:inset 0 1px var(--lift),inset 0 0 0 .75px light-dark(#ffffff8c,#ffffff1a),0 1px 1.5px light-dark(#1e2a4426,#0006),0 6px 12px -6px light-dark(#1e2a4433,#0008)
+}
+.tab:not(.active) .label { color:var(--secondary) }
+.tab.active, .tab.active .select { font-weight:var(--fw-on) }
+.tab.active .mark { color:var(--ink) }
+#tabs .regular .tab:not(:hover,:focus-within) .act, #tabs .select > svg { display:none }
+#tabs .regular .tab:not(:hover,:focus-within) .select { padding-right:10px }
+.palette #bar,.palette #menu { background:color-mix(in srgb,var(--canvas) 93%,transparent); backdrop-filter:blur(24px) saturate(1.4) }
+.palette #field { background:none }
+.palette #results kbd.k { font:var(--fw) 13px/18px var(--fu) }
+.palette #results button { height:38px }
+.palette #edge, .palette #foot, .palette #scenery { display:none }
+@media (prefers-reduced-motion:reduce) {
+  #scenery,#marks button:after { transition:none }
+}
+/* ---------- sheets ---------- */
+/* A page floats on the glass around it, Settings are a slab of it. */
+.pane.remote { box-shadow:0 0 0 .75px var(--line),0 2px 8px var(--shadow) }
+.glass .pane.sheet {
+  background:linear-gradient(168deg,light-dark(#ffffff73,#ffffff0f),transparent 38%),color-mix(in srgb,var(--raised) 68%,transparent); border:0;
+  box-shadow:inset 0 1px var(--lift),inset 0 0 0 .75px var(--lift-low),0 12px 30px -14px var(--fall)
+}
+/* The bar and the strip on top are one piece of glass. */
+#mat-top { height:94px }
+/* Nothing sits before the tabs or after the address, so both rows use the full width. */
+body.top:not(.mac) { --inset:12px }
+.top #bar { padding-inline:12px }
+.glass.top #bar { background:none }
+.glass #mat-top {
+  background:linear-gradient(light-dark(#ffffff59,#ffffff12),transparent),color-mix(in srgb,var(--sidebar) 58%,transparent);
+  backdrop-filter:blur(26px) saturate(1.7); box-shadow:inset 0 1px var(--glass-edge),inset 0 -1px var(--lift-low),0 10px 26px -14px var(--fall)
+}
+body.glass:has(.remote) #mat-top { background:linear-gradient(light-dark(#ffffff59,#ffffff0f),transparent),var(--glass-tint) }
+.top #bar #field { background:color-mix(in srgb,var(--raised) 50%,transparent); box-shadow:inset 0 1px 2px light-dark(#2a1c3a1f,#00000052),inset 0 0 0 .75px var(--line),0 1px var(--lift-low) }
+:is(aside,.top) #bar #field:focus-within { box-shadow:0 0 0 2px var(--focus) }
+/* ---------- typefaces ---------- */
+/* The system's face is there already. The others come from the host the first
+   time they are needed, and are drawn a little lighter, so they are set in 500. */
+[data-font=work], [data-face=work] { --fu:"Work Sans",var(--sys) }
+[data-font=book], [data-face=book] { --fu:"Literata",var(--sys) }
+[data-font=pencil], [data-face=pencil] { --fu:"Klee One",var(--sys) }
+[data-face=plain] { --fu:var(--sys); --fw:400 }
+:root:is([data-font=work],[data-font=book],[data-font=pencil]), [data-face]:not([data-face=plain]) { --fw:500; --fw-on:600 }
+[data-face] { font-family:var(--fu); font-weight:var(--fw) }
+:is(.disp,.k,h1,[data-face]) { -webkit-text-stroke:0 }
+/* The pencil's heaviest weight is still light at 14 px. */
+[data-font=pencil] body, [data-face=pencil] { -webkit-text-stroke:.22px }

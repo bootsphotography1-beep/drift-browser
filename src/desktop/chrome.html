@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en" data-theme="gunjo">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<title>floe</title>
+<style>@font-face{font-family:"Junicode";font-weight:340 460;src:url("assets/fonts/junicode.woff2") format("woff2")}
+@font-face{font-family:"Junicode";font-weight:340 460;font-style:italic;src:url("assets/fonts/junicode-italic.woff2") format("woff2")}
+@font-face{font-family:"Shippori Mincho";font-weight:400;src:url("assets/fonts/mincho.woff2") format("woff2")}
+/*STYLE*/</style>
+<body>
+<div id="surface"></div>
+<div id="scenery"></div>
+<div id="samples" aria-hidden="true"></div>
+<button id="edge" aria-label="Show tabs"></button>
+<div class="mat" id="mat-side"><i></i></div>
+<div class="mat" id="mat-top"></div>
+<header id="bar">
+    <button data-icon="sidebar" id="toggle" aria-label="Hide sidebar"></button>
+    <button data-icon="back" id="back" aria-label="Back"></button>
+    <button data-icon="forward" id="forward" aria-label="Forward"></button>
+    <button data-icon="reload" id="reload" aria-label="Reload"></button>
+    <div id="field">
+      <input id="address" aria-label="Address or search" autocomplete="off" spellcheck="false" placeholder="Search or enter address" aria-controls="results" role="combobox" aria-expanded="false">
+      <button data-icon="search" id="find" aria-label="Search commands and tabs"></button>
+    </div>
+    <button id="split" data-icon="split" aria-label="Split View"></button>
+    <button id="settings" data-icon="settings" aria-label="Settings"></button>
+    <div id="drag-area"></div>
+</header>
+    <div id="controls">
+      <button id="minimize" data-icon="minimize" aria-label="Minimize"></button>
+      <button id="maximize" data-icon="maximize" aria-label="Maximize"></button>
+      <button id="closeWindow" data-icon="close" aria-label="Close window"></button>
+    </div>
+
+<aside aria-label="Tabs">
+  <button id="space" role="combobox" aria-haspopup="listbox" aria-expanded="false"></button>
+  <div id="dock" role="group" aria-label="Containers"></div>
+  <div id="lane">
+    <div id="scroll"><div id="tabs"></div></div>
+    <button data-icon="plus" id="new" aria-label="New tab"><span>New tab</span><kbd></kbd></button>
+    <div id="top-drag"></div>
+  </div>
+  <footer id="foot"><div id="marks"></div></footer>
+</aside>
+<div id="panes">
+    <div class="divider" id="vertical" role="separator" aria-label="Resize columns" aria-orientation="vertical" tabindex="0" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50" hidden></div>
+    <div class="divider" id="horizontal" role="separator" aria-label="Resize rows" aria-orientation="horizontal" tabindex="0" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50" hidden></div>
+
+  <div id="zone" aria-hidden="true"></div>
+</div>
+<div id="menu" inert><div id="results" role="listbox" aria-label="Commands and tabs"></div></div>
+<div role="status" id="message"></div>
+<div id="ghost" aria-hidden="true"></div>
+
+<script>"use strict";
+/*SCRIPT*/</script>
+</body></html>
