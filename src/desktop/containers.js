@@ -383,7 +383,7 @@ const dockWidth = (i) => last() * pitch() + plateWidth(i);
 const ruler = document.createElement("canvas").getContext("2d");
 function showDock() {
   const cap = innerWidth < 640 ? 64 : 132;
-  ruler.font = `600 14px ${getComputedStyle(root).getPropertyValue("--fu")}, sans-serif`;
+  ruler.font = `600 14px ${getComputedStyle(root).getPropertyValue("--fu")}`;
   dock.replaceChildren(
     el('<i class="slide" aria-hidden="true"></i>'),
     ...state.spaces.map((s, i) => {

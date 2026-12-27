@@ -20,11 +20,11 @@ body { --s: cubic-bezier(.65,0,.35,1); font-variant-numeric: tabular-nums }
 /* One sentence, and a slab of ice to finish it on. */
 .pane .start { container-type:size }
 .pane .start .col { align-content:center; row-gap:clamp(16px,4cqh,30px); padding-bottom:7cqh }
-.start h2 { margin:0; font-size:clamp(26px,min(6.4cqw,9cqh),60px); line-height:1.16; color:var(--ink); white-space:nowrap }
+.start h2 { margin:0; font-size:clamp(30px,min(7.6cqw,10.6cqh),72px); font-weight:420; line-height:1.1; color:var(--ink); white-space:nowrap }
 @container (max-height:230px) { .start h2 { display:none } }
 .start form {
   position:relative; isolation:isolate; display:flex; align-items:center; gap:14px; width:min(620px,90cqw); height:62px; padding:0 22px;
-  border-radius:20px; font:500 17px/24px var(--fu),sans-serif; color:var(--ink)
+  border-radius:20px; font:var(--fw) 17px/24px var(--fu); color:var(--ink)
 }
 .start form>.ice { --tint:light-dark(color-mix(in srgb,var(--canvas) 50%,transparent),color-mix(in srgb,var(--canvas) 30%,transparent)); --fog:9px }
 .start form>.ice .frost { inset:3px; --edge:22px }
@@ -65,7 +65,7 @@ body.glass.peek:has(.remote) #mat-side { backdrop-filter:none; box-shadow:none }
 .peek #edge { opacity:0 }
 body:not(.top,.palette) aside {
   inset:0 auto 0 0; z-index:4; padding:12px; gap:8px;
-  font:500 14px/20px var(--fu),system-ui,sans-serif;
+  font:var(--fw) 14px/20px var(--fu);
 }
 aside #controls { position:absolute; top:9px; right:8px; height:32px; align-items:center }
 aside #controls button { width:26px; height:30px; border-radius:8px }
@@ -86,7 +86,7 @@ aside #bar #field { order:4; flex:0 0 100%; margin:0; height:40px; border-radius
 aside #field #find { order:-1; width:22px; height:32px }
 aside #field #address { font-size:14px; text-overflow:ellipsis }
 body:not(.top) #tabs :is(#space,#new) { position:absolute; top:0; left:0; width:100%; border-radius:8px; padding:0 10px; line-height:20px }
-body:not(.top) #tabs #space { font:500 12px/16px var(--fu),sans-serif; height:38px; padding:16px 10px 6px; gap:10px; color:var(--secondary) }
+body:not(.top) #tabs #space { font:var(--fw) 12px/16px var(--fu); height:38px; padding:16px 10px 6px; gap:10px; color:var(--secondary) }
 #space .chev { width:12px; height:12px; opacity:0; transition:opacity .14s var(--s) }
 #space:is(:hover,:focus-visible,[aria-expanded=true]) .chev { opacity:1 }
 #new kbd { opacity:0!important }
@@ -96,7 +96,7 @@ body:not(.top) #foot { display:grid; align-items:center; grid-template-columns:3
 #marks button { flex:none; width:28px }
 #marks button:after { content:""; width:8px; height:8px; border-radius:6px; background:var(--dot); opacity:.55; transition:width .24s var(--s),opacity .24s var(--s) }
 #marks [aria-pressed=true]:after { width:22px; opacity:1 }
-.tab, .tab.active, .tab .select { font:500 14px/20px var(--fu),sans-serif; border-radius:8px }
+.tab, .tab.active, .tab .select { font:var(--fw) 14px/20px var(--fu); border-radius:8px }
 .select .mark { flex:0 0 16px; width:16px; height:16px }
 .mark { position:relative; display:grid; place-items:center; color:var(--secondary) }
 .select .mark, #ghost .mark { overflow:visible }
@@ -114,13 +114,13 @@ body:not(.top) .pinned .tab { height:44px }
   box-shadow:inset 0 1px var(--lift),inset 0 0 0 .75px light-dark(#ffffff8c,#ffffff1a),0 1px 1.5px light-dark(#1e2a4426,#0006),0 6px 12px -6px light-dark(#1e2a4433,#0008)
 }
 .tab:not(.active) .label { color:var(--secondary) }
-.tab.active { font-weight:600 }
+.tab.active, .tab.active .select { font-weight:var(--fw-on) }
 .tab.active .mark { color:var(--ink) }
 #tabs .regular .tab:not(:hover,:focus-within) .act, #tabs .select > svg { display:none }
 #tabs .regular .tab:not(:hover,:focus-within) .select { padding-right:10px }
 .palette #bar,.palette #menu { background:color-mix(in srgb,var(--canvas) 93%,transparent); backdrop-filter:blur(24px) saturate(1.4) }
 .palette #field { background:none }
-.palette #results kbd.k { font:500 13px/18px var(--fu),sans-serif }
+.palette #results kbd.k { font:var(--fw) 13px/18px var(--fu) }
 .palette #results button { height:38px }
 .palette #edge, .palette #foot, .palette #scenery { display:none }
 @media (prefers-reduced-motion:reduce) {
@@ -147,11 +147,14 @@ body.glass:has(.remote) #mat-top { background:linear-gradient(light-dark(#ffffff
 .top #bar #field { background:color-mix(in srgb,var(--raised) 50%,transparent); box-shadow:inset 0 1px 2px light-dark(#2a1c3a1f,#00000052),inset 0 0 0 .75px var(--line),0 1px var(--lift-low) }
 :is(aside,.top) #bar #field:focus-within { box-shadow:0 0 0 2px var(--focus) }
 /* ---------- typefaces ---------- */
-/* Literata and Klee One come from the host the first time they are needed. */
-[data-font=book], [data-face=book] { --fu:"Literata" }
-[data-font=pencil], [data-face=pencil] { --fu:"Klee One" }
-[data-face=plain] { --fu:"Work Sans" }
-[data-face] { font-family:var(--fu),system-ui,sans-serif }
+/* The system's face is there already. The others come from the host the first
+   time they are needed, and are drawn a little lighter, so they are set in 500. */
+[data-font=work], [data-face=work] { --fu:"Work Sans",var(--sys) }
+[data-font=book], [data-face=book] { --fu:"Literata",var(--sys) }
+[data-font=pencil], [data-face=pencil] { --fu:"Klee One",var(--sys) }
+[data-face=plain] { --fu:var(--sys); --fw:400 }
+:root:is([data-font=work],[data-font=book],[data-font=pencil]), [data-face]:not([data-face=plain]) { --fw:500; --fw-on:600 }
+[data-face] { font-family:var(--fu); font-weight:var(--fw) }
 :is(.disp,.k,h1,[data-face]) { -webkit-text-stroke:0 }
 /* The pencil's heaviest weight is still light at 14 px. */
 [data-font=pencil] body, [data-face=pencil] { -webkit-text-stroke:.22px }

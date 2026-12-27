@@ -12,15 +12,15 @@
 .mac .set .in { --top: 60px }
 .set nav { position: sticky; top: var(--top); z-index: 2 }
 .glass .set { background: none }
-.set h1 { margin: 0 0 22px; padding: 0 0 0 12px; font: 600 22px/30px var(--fu), sans-serif; letter-spacing: -.01em; color: var(--ink) }
+.set h1 { margin: 0 0 22px; padding: 0 0 0 12px; font: 600 22px/30px var(--fu); letter-spacing: -.014em; color: var(--ink) }
 .toc { --i: 0; position: relative; display: grid }
-.toc button { height: 34px; padding: 0 12px; text-align: left; font: 500 14px/20px var(--fu), sans-serif; color: var(--muted); border-radius: 8px }
+.toc button { height: 34px; padding: 0 12px; text-align: left; font: var(--fw) 14px/20px var(--fu); color: var(--muted); border-radius: 8px }
 .toc [aria-current=true] { color: var(--ink) }
 /* The section in view rests on the same small slab as a tab does. */
 .toc button { position: relative }
 .toc i { position: absolute; inset: 0 0 auto; height: 34px; border-radius: 8px; background: linear-gradient(light-dark(#ffffffd9, #ffffff2b), light-dark(#ffffff94, #ffffff17)); box-shadow: inset 0 1px var(--lift), 0 1px 1.5px light-dark(#1e2a4426, #0006), 0 6px 12px -6px light-dark(#1e2a4433, #0008); transform: translateY(calc(34px * var(--i))); transition: transform .28s var(--s) }
 .set section + section { margin-top: 30px }
-.set h2 { margin: 0 0 4px; font: 600 13px/18px var(--fu), sans-serif; color: var(--muted) }
+.set h2 { margin: 0 0 4px; font: 600 13px/18px var(--fu); color: var(--muted) }
 .set section:first-child h2 { padding-top: 6px }
 /* A row that opens sinks into the sheet: a tray, a little wider than its line. */
 .row { position: relative; border-bottom: 1px solid var(--line); transition: border-color .28s var(--s) }
@@ -33,7 +33,7 @@
 .set section > .row:last-child { border-bottom: 0 }
 .line, .choice {
   display: grid; grid-template-columns: var(--ic) minmax(0, 1fr) auto; align-items: center; gap: var(--gap);
-  width: 100%; text-align: left; font: 500 15px/20px var(--fu), sans-serif; color: var(--ink);
+  width: 100%; text-align: left; font: var(--fw) 15px/20px var(--fu); color: var(--ink);
 }
 .line { height: 46px }
 .line .ic { display: grid; place-items: center; color: var(--muted); transition: transform .28s var(--s) }
@@ -77,16 +77,16 @@
 .set .boxform { padding: 4px 0 16px calc(var(--ic) + var(--gap)) }
 .boxform .who { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 12px; border-radius: 8px; background: var(--hover) }
 .boxform .who .dab { width: 14px; height: 14px }
-.boxform input { flex: 1; width: 0; outline: 0; user-select: text; height: 100%; font: 500 15px/20px var(--fu), sans-serif; color: var(--ink) }
+.boxform input { flex: 1; width: 0; outline: 0; user-select: text; height: 100%; font: var(--fw) 15px/20px var(--fu); color: var(--ink) }
 .boxform input::placeholder { color: var(--muted); opacity: 1 }
 .hues { display: grid; grid-template-columns: repeat(8, 1fr) }
 .hues button { position: relative; display: grid; place-items: center; height: 30px; border-radius: 8px }
 .hues .dab { width: 18px; height: 18px; transition: transform .24s var(--s) }
 .hues button:not([aria-checked=true]) .dab { transform: scale(.78) }
 .hues .ck { position: absolute; width: 10px !important; height: 10px !important; stroke-width: 3.5 !important; color: light-dark(#fff, #0c1421) }
-.boxform p { font: 500 13px/18px var(--fu), sans-serif; color: var(--muted) }
+.boxform p { font: var(--fw) 13px/18px var(--fu); color: var(--muted) }
 .boxform .acts { display: flex; gap: 4px; justify-content: flex-end; margin: 0 -8px }
-.boxform .acts button { height: 34px; padding: 0 8px; border-radius: 8px; font: 600 14px/20px var(--fu), sans-serif; color: var(--muted) }
+.boxform .acts button { height: 34px; padding: 0 8px; border-radius: 8px; font: 600 14px/20px var(--fu); color: var(--muted) }
 .boxform .acts .save { color: var(--accent) }
 .boxform .acts .save:disabled { color: var(--faint) }
 .boxform .acts .erase { margin-right: auto; color: var(--danger) }

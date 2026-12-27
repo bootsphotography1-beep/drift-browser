@@ -10,9 +10,9 @@ function hideLetter() {
 }
 
 const FONTS = {
-  plain: { label: "Plain", word: "a plain hand", face: "Work Sans" },
-  book: { label: "Bookish", word: "a bookish hand", face: "Literata" },
-  pencil: { label: "Pencilled", word: "a pencilled hand", face: "Klee One" },
+  work: { face: "Work Sans" },
+  book: { face: "Literata" },
+  pencil: { face: "Klee One" },
 };
 
 const letterUI = (() => {
@@ -24,17 +24,16 @@ const letterUI = (() => {
   };
   const poem = () => [
     `I write in ${kanji()},`,
-    `by ${{ light: "daylight", dark: "lamplight" }[prefs.appearance] || "the sky outside"},`,
-    `my tabs ${words.tabs()}.`,
+    `by <em>${{ light: "daylight", dark: "lamplight" }[prefs.appearance] || "the sky outside"}</em>,`,
+    `my tabs <em>${words.tabs()}</em>.`,
     "It is already true. Change any word.",
   ];
 
   /* ---------- the pages ---------- */
   const w = (k) => `<span class="w" data-w="${k}"></span>`;
-  // The window in small: three sites and a page, on the same evening.
-  const site = (c) => `<b><em style="background:var(--box-${c})"></em><s></s></b>`;
+  // The window in small: four tabs and a page, on the same evening.
   const shot = (cls) =>
-    `<span class="shot ${cls}" aria-hidden="true"><i class="web"><b></b><b></b><b></b><b></b></i><i class="rail"><u></u>${["rose", "indigo", "moss"].map(site).join("")}</i></span>`;
+    `<span class="shot ${cls}" aria-hidden="true"><i class="web"><b></b><b></b><b></b><b></b></i><i class="rail"><b></b><b></b><b></b><b></b></i></span>`;
   const tile = (k, v, art, name) => radio(k, v, `${art}<span class="name">${name}${I.check}</span>`, "opt", name);
   const PAGES = [
     {
@@ -140,6 +139,7 @@ const letterUI = (() => {
     };
     node.addEventListener("keydown", (e) => {
       if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === "Tab" || e.key.startsWith("Arrow")) node.classList.add("keys");
       const button = e.target.closest("button:not([role=radio])");
       if (at === 0) {
         if (["Enter", " ", "ArrowRight"].includes(e.key) && line < verse.length - 1 && !button) {
@@ -188,10 +188,15 @@ const letterUI = (() => {
     else {
       // Word by word, as wet ink settles into paper.
       const parts = [...n.childNodes].flatMap((c) =>
-        c.nodeType === 3 ? c.data.split(/(?<= )/).map((t) => Object.assign(document.createElement("span"), { textContent: t })) : [c],
+        c.lang
+          ? [c]
+          : c.textContent.split(/(?<= )/).map((t) => Object.assign(document.createElement(c.localName || "span"), { textContent: t })),
       );
       n.replaceChildren(...parts);
-      parts.forEach((p, k) => {
+      let k = -1;
+      parts.forEach((p) => {
+        // A comma arrives with the word before it.
+        if (/[^,. ]/.test(p.textContent)) k++;
         p.className = "ink";
         p.animate([{ opacity: 0, filter: "blur(16px)" }, { opacity: 1, filter: "blur(0)" }], { ...time, duration: 820, delay: 120 + k * 75 });
       });
@@ -372,7 +377,7 @@ const letterUI = (() => {
 
   function lineOfBlank(n) {
     const r = n.getBoundingClientRect();
-    return new DOMRect(r.x, r.bottom - 8, r.width, 4);
+    return new DOMRect(r.x, r.bottom - 0.15 * parseFloat(getComputedStyle(n).fontSize) - 3, r.width, 4);
   }
   // The picture for the two small windows.
   let skyFor;

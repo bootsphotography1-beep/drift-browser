@@ -9,10 +9,12 @@ const HEARD = [
   ["search", "A search"],
   ["other", "Somewhere else"],
 ];
+// The name of the face the system draws its own windows in.
+const SYSTEM = navigator.platform.includes("Mac") ? "System, SF Pro" : "System, Segoe UI";
 const PICKS = {
   appearance: ["sun-moon", "Light and dark", [["system", "Like the system"], ["light", "Light"], ["dark", "Dark"]]],
   theme: ["droplet", "Ink", null],
-  font: ["type", "Font", [["plain", "Work Sans"], ["book", "Literata"], ["pencil", "Klee One"]]],
+  font: ["type", "Font", [["plain", SYSTEM], ["work", "Work Sans"], ["book", "Literata"], ["pencil", "Klee One"]]],
   glass: ["blend", "Material", [["1", "Frosted glass"], ["0", "Solid paper"]]],
   tabs: ["panels-top-left", "Tabs", [["side", "At the side"], ["top", "Along the top"]]],
   side: ["sidebar", "Sidebar", [["overlay", "Floats over the page"], ["push", "Makes room for itself"]]],

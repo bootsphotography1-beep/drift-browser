@@ -400,6 +400,17 @@ def stress(app, url, rounds, soak):
     print("PASS stress")
 
 
+def faces(app, selector):
+    """The typefaces the engine really drew the words of an element with."""
+    app.rpc("DOM.enable")
+    app.rpc("CSS.enable")
+    root = app.rpc("DOM.getDocument")["root"]["nodeId"]
+    node = app.rpc("DOM.querySelector", nodeId=root, selector=selector)["nodeId"]
+    assert node, selector
+    fonts = app.rpc("CSS.getPlatformFontsForNode", nodeId=node)["fonts"]
+    return sorted({f["familyName"] for f in fonts})
+
+
 def reach_setup(app, watch="0"):
     """Skip the film and wait for the opening poem. `watch` runs before its first line."""
     app.attach()
@@ -473,9 +484,10 @@ def setup(exe, url):
             # the page itself notes every line from the start.
             reach_setup(
                 app,
-                "window.poem={seen:[],most:0,read:0};new MutationObserver(()=>{"
+                "window.poem={seen:[],most:0,read:0,paper:null};new MutationObserver(()=>{"
                 "const all=[...document.querySelectorAll('#letter .lines p')],"
                 "now=all.filter(p=>!p.hasAttribute('aria-hidden'));"
+                "if(all.length)poem.paper??=film.paper;"
                 "poem.most=Math.max(poem.most,all.length);poem.read=Math.max(poem.read,now.length);"
                 "for(const p of now)if(poem.seen.at(-1)!==p.textContent)poem.seen.push(p.textContent)"
                 "}).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-hidden']});0",
@@ -485,6 +497,10 @@ def setup(exe, url):
             seen, most, read = j("[poem.seen,poem.most,poem.read]")
             assert len(set(seen)) == 4 and read == 1, (seen, read)
             assert most == 2, most
+            # Skipping early used to leave the film's word behind the first line.
+            assert j("poem.paper") <= 0.07, j("poem.paper")
+            drawn = faces(app, "#letter .lines p:last-child")
+            assert drawn and all(x.startswith("Junicode") for x in drawn), drawn
             assert j("!document.querySelector('#letter .begin').inert")
             print("PASS poem, one line at a time with a cross-fade:", seen)
 
@@ -619,6 +635,33 @@ def ui(exe, url):
             )
             j("send('settings')")
             app.check("active().url==='floe:settings'")
+            drawn = {
+                x: faces(app, x)
+                for x in (
+                    ".tab.active .label",
+                    ".set h1",
+                    ".set [data-row=font] .name",
+                    ".set [data-face=plain]",
+                )
+            }
+            assert all(
+                len(v) == 1 and v[0].startswith("Segoe UI") for v in drawn.values()
+            ), drawn
+            assert j("prefs.font==='plain'")
+            app.check("document.fonts.size>=6")
+            for k, name in (
+                ("work", "Work Sans"),
+                ("book", "Literata"),
+                ("pencil", "Klee One"),
+            ):
+                j(f"choose('font','{k}')")
+                app.check(f"state.prefs.font==='{k}'")
+                app.js("document.fonts.ready.then(()=>1)")
+                got = faces(app, ".tab.active .label")
+                assert len(got) == 1 and got[0].startswith(name), got
+            j("choose('font','plain')")
+            app.check("state.prefs.font==='plain'")
+            print("PASS system typeface by default, three others on request:", drawn)
             assert j(
                 "document.querySelectorAll('.set .inks .opt').length===6 && "
                 "[...document.querySelectorAll('.set .inks .opt')].every(o=>!/[a-zō]/i.test(o.innerText) && !!o.ariaLabel)"

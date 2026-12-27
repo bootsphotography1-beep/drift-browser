@@ -316,7 +316,7 @@ aside {
   padding: 0 12px;
 }
 #space {
-  font-weight: 700;
+  font-weight: 600;
   font-size: 15px;
 }
 .dab {
@@ -574,7 +574,7 @@ body:not(.wide, .top) .select {
   flex: 0 0 18px;
   color: var(--container);
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
   text-align: center;
 }
 .dragging {

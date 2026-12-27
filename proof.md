@@ -402,3 +402,36 @@ Same PC, release builds, one run each, 1220 × 800 at 144 Hz.
 With reduced motion on, setup, the container form, Settings and a new tab were checked in pictures: nothing runs once each has settled, and the petals stand still.
 
 Not checked: anything on a Mac, where the lens falls back to a plain blur, screen readers, screens above 100% scaling and a real trackpad.
+
+## Liquid glass with Direction A's setup, and new typefaces
+
+26 December 2026 · local branch `feat/floe-b-plus-a-onboarding-2026-12-26` · parent `9896c64`
+
+Direction B's glass, landscape, container menu and ink wipe stay. Setup takes its content from Direction A (`f711084`): the poem, ink slips in kanji only, Side or Top tabs, then "take me to ____", which still becomes the first new tab. Direction A's fix for skipping the film early came along. The parent left the film's kanji behind the first line of the poem and showed two Skip buttons.
+
+**Browser text** uses the system typeface: SF Pro on a Mac, Segoe UI on Windows. SF Pro is not bundled, because Apple's license does not allow it. `"Segoe UI Variable Text"` is in the list because the plain name `"Segoe UI Variable"` did not resolve on this PC. Work Sans, Literata and Klee One remain choices in Settings. A profile saved with the old default follows the new one.
+
+**Setup and the new tab's headline** use Junicode 2.003, bundled under the [SIL Open Font License](assets/fonts/OFL-Junicode.txt) and cut to 344 characters. Its forms come from 17th-century Oxford type, its italics mark the words that can be changed, and its strokes are about as heavy as the kanji in Shippori Mincho.
+
+Same PC, release builds, one run each, one after the other, 1220 × 800 at 144 Hz.
+
+| Measurement | 9896c64 | This build |
+| --- | ---: | ---: |
+| Release executable, bytes | 2,468,352 | 2,400,256 |
+| Median native ready, ms (5 starts) | 815.21 | 816.45 |
+| Median CDP ready, ms (5 starts) | 969.44 | 1037.64 |
+| Idle host RSS / private, MiB | 25.19 / 5.13 | 23.85 / 3.89 |
+| Idle tree private, MiB | 348.99 | 332.78 |
+| Tree private after motion, MiB | 425.80 | 416.44 |
+| Hide p95 / max, ms | 7.8 / 11.7 | 7.7 / 50.2 |
+| Show p95 / max, ms | 7.2 / 9.1 | 7.2 / 7.9 |
+| Glass hover p95 / max, ms | 8.1 / 56.1 | 7.4 / 39.8 |
+| Setup page turn median / p95 / max, ms | 14.8 / 25.5 / 124.7 | 20.3 / 27.4 / 118.6 |
+
+Setup's page turns are slower than the parent's, about 49 frames per second against 68 by the median. One hide had a single 50 ms frame. Nothing was optimized in this pass.
+
+`cargo fmt --check`, clippy with `-D warnings`, 74 + 9 tests, `ruff check` and `ruff format --check` on `tools/perf.py` pass. `--setup`, `--craft`, `--icons`, `--ui` and `--lifecycle` pass on the release build. `--setup` now checks that the film has left before the first line and that the poem is drawn in Junicode. `--ui` checks the typeface really drawn in tabs and Settings, and that each other choice loads.
+
+`--craft` timed out once at the ink wipe in Settings while five suites ran at the same time. It passed on every run after that, and the parent passed too. The cause is not known.
+
+Not checked: anything on a Mac, including SF Pro, a real trackpad, screen readers, screens above 100% scaling, and the long memory soak.

@@ -11,13 +11,7 @@ fn main() {
         let data = BASE64_STANDARD.encode(fs::read(file).expect("missing chrome asset"));
         html = html.replace(file, &format!("data:{mime};base64,{data}"));
     };
-    for face in [
-        "work-sans-medium",
-        "work-sans-semibold",
-        "work-sans-bold",
-        "young-serif-regular",
-        "floe-kanji",
-    ] {
+    for face in ["junicode", "junicode-italic", "mincho"] {
         embed(&format!("assets/fonts/{face}.woff2"), "font/woff2");
     }
     // Assemble the trusted document once, not at every window creation.

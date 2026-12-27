@@ -49,6 +49,7 @@ const film = (() => {
     rehearsed = true,
     take = 0, // changes whenever a run is skipped or replaced
     playing = false,
+    kept = false, // skipped before the words were exchanged, so they never are
     closed = false, // the paper stays shut while the landscape is already at rest
     done,
     colors,
@@ -87,6 +88,7 @@ const film = (() => {
     colors = inked(next.p);
     if (!reduced()) scatter();
     for (const d of playing && !light.value && !words.value ? [0.02, 0.3, 0.6] : []) {
+      if (!playing) break; // skipped halfway, and now somebody would see it
       trial = d;
       frame();
       trial = 0;
@@ -94,6 +96,7 @@ const film = (() => {
       drawGust(d + 0.1);
       await nextFrame();
       gale.style.opacity = "";
+      if (!playing) frame();
       drawGust(0);
       if (id !== painting || n.hidden) return;
     }
@@ -368,7 +371,7 @@ const film = (() => {
 
     // Behind the thickest part of the gust the one word is exchanged for the other.
     const g = gust.value,
-      turned = g >= 0.5;
+      turned = g >= 0.5 && !kept;
     drawGust(g);
 
     // The two words above the wordmark. The brush reaches them a little earlier.
@@ -601,6 +604,7 @@ const film = (() => {
     words.set(0);
     unfurl();
     closed = true;
+    kept = false;
     if (again) {
       // The paper comes back over the evening before the camera does.
       wind.to(0, "step");
@@ -657,6 +661,7 @@ const film = (() => {
     if (!playing) return;
     take++;
     playing = false;
+    kept = gust.value < 0.5;
     dismissSkip();
     wind.to(1, "step");
     if (gust.target) gust.to(1, "write"); // the petals already here blow away
@@ -670,6 +675,11 @@ const film = (() => {
       cover.to(0, "step").then((ok) => ok && (title.hidden = true));
     }
     breathe();
+    leavePaper(done, take);
+  }
+  // The poem starts on an empty stage, not over the last word of the film.
+  async function leavePaper(done, mine) {
+    for (const from = performance.now(); cover.value > 0.06 && take === mine && performance.now() - from < 1600; ) await nextFrame();
     done();
   }
   // Petals near a point are blown away from it, as a new ink spreads from there.
@@ -744,6 +754,10 @@ const film = (() => {
     },
     get on() {
       return !n.hidden;
+    },
+    // How much of the film's paper, and the word on it, is still in the way.
+    get paper() {
+      return n.hidden ? 0 : cover.value;
     },
   };
 })();

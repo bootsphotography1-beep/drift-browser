@@ -91,9 +91,12 @@ pub enum Appearance {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Font {
-    /// Work Sans. Always part of the interface document.
+    /// The system's own: SF Pro on macOS, Segoe UI on Windows. This name used to
+    /// mean Work Sans, the old default, so files saved then follow the new one.
     #[default]
     Plain,
+    /// Work Sans.
+    Work,
     /// Literata.
     Book,
     /// Klee One.

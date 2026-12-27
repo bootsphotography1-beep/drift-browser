@@ -232,7 +232,7 @@ function fillView(v, quietly) {
   if (kind === "settings") {
     stay(settings);
     v.page = settings;
-    for (const f of ["book", "pencil"]) needFont(f);
+    for (const f of ["work", "book", "pencil"]) needFont(f);
   }
   if (!v.page) return;
   v.n.append(v.page);

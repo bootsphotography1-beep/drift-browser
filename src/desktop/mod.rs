@@ -582,12 +582,14 @@ impl Shell {
         }
     }
 
-    /// Two of the three typefaces stay out of the interface document. A window
+    /// The system supplies the default typeface. The other three stay out of the
+    /// interface document. A window
     /// receives one when it is chosen, or when its sample is about to be shown.
     fn send_font(view: &WebView, font: Font) -> Result<()> {
         use base64::prelude::*;
         let (name, face): (_, &[u8]) = match font {
             Font::Plain => return Ok(()),
+            Font::Work => ("work", include_bytes!("../../assets/fonts/work-sans.woff2")),
             Font::Book => ("book", include_bytes!("../../assets/fonts/literata.woff2")),
             Font::Pencil => (
                 "pencil",

@@ -332,7 +332,7 @@ $("toggle").onclick = () => cycleSidebar();
 $("find").onclick = () => send("palette");
 $("new").querySelector("kbd").textContent = primary + "T";
 
-// Two of the three typefaces arrive from the host the first time they are shown.
+// The system's typeface is always there. The others arrive from the host the first time they are shown.
 const fontsHeld = new Set(["plain"]);
 function needFont(k) {
   if (fontsHeld.has(k)) return;
@@ -345,7 +345,7 @@ window.receiveFont = (k, data) => {
   if ([...document.fonts].some((f) => f.family.replaceAll('"', "") === face)) return;
   document.fonts.add(
     new FontFace(face, "url(data:font/woff2;base64," + data + ")", {
-      weight: k === "book" ? "500 700" : "400 700",
+      weight: { work: "400 600", book: "500 700", pencil: "400 700" }[k],
       display: "block",
     }),
   );
