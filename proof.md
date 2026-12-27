@@ -536,3 +536,24 @@ Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `30e2e61`
 `cargo fmt --check`, clippy with `-D warnings` and tests pass (79 + 15 on Windows, 79 + 20 on macOS 27). All 13 UI suites pass on the Windows release build, `--arrange` being new. `--setup` failed now and then under load until choices were numbered, and then passed three times. `tools/macos-popups.sh` passes, also with `live`.
 
 Not checked: a real Google account with 2-Step Verification, the dark bar on the screen where it was seen, the keys in an active window with a physical keyboard, a physical trackpad and VoiceOver.
+
+## Swiping between containers, 27 December 2026
+
+Branch `feat/floe-container-swipe-smooth-2026-12-27` · parent `9d0546f`
+
+- **Side tabs, the stutter on the Mac.** One swipe played two unrelated movements. The list that was about to leave jumped 12 px the wrong way and glided back. When the host answered, the old rows left by 28 px while the new ones faded in from another 28 px, on top of the first movement. Now nothing moves until the host has switched. Then both lists slide side by side by exactly one sidebar width, on one cubic-bezier(.65, 0, .35, 1) of 300 ms. A second swipe on the way adds to the first and nothing jumps.
+- The list can no longer scroll sideways. `scrollIntoView` could have done that while the rows were still off to one side.
+- The dots at the bottom stay the same elements, so their transition plays.
+- **Top tabs, where the page gets the wheel events (Windows).** Momentum with a gap of more than 110 ms counted as a new swipe, and it was measured from the wrong place, so the strip turned round: next, back, next. Two events merged into one could switch twice. A stroke is now measured from where it took the strip, and what is left of one that has switched is ignored until it clearly picks up again. A strip that is let go does not pass its goal.
+- A second native stroke within 120 ms is ignored. AppKit momentum was already left out.
+
+| Windows, release build | `9d0546f` | Now |
+| --- | --- | --- |
+| First movement of the old list on a swipe back | 12 px the wrong way | none before the switch |
+| Late momentum after one swipe, samples moving backwards | 25 | 0 |
+| Merged events, one swipe from container 1 of 3 | container 3 | container 2 |
+| Same flick repeated on a busy machine, wrong or late | 7 of 92 | 0 of 95 |
+
+The new `--swipe` checks every frame of both lists, the curve, echoes, turning round, reduced motion and momentum. It fails on `9d0546f`. `cargo fmt --check`, clippy with `-D warnings` and tests pass (81 + 19 on Windows). All 14 offline UI suites pass on the release build. Some failed at first under the load of other builds and passed when repeated. `--setup` and `--craft` were compared with `9d0546f`, and `--craft` failed there too.
+
+Not checked: anything on a Mac, including the real trackpad, WebKit's drawing of the slide and macOS tests (no Rust changed). Swipes at the side were sent through `containerStep`, the function that the Mac host calls. Also not checked: a physical Windows touchpad, very long lists, `--google` and the memory soak.

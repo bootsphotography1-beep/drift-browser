@@ -126,7 +126,46 @@ lit.bottom = tabMotion(0);
 rule.x = tabMotion(0);
 rule.y = tabMotion(0);
 rule.o = tabMotion(0);
-const newShift = tabMotion(0);
+const newShift = tabMotion(0),
+  newDrop = tabMotion(0);
+/* At the side, changing containers moves one reel. The tabs that go are lifted
+   into a picture, the new ones are laid next to it, and `reel` carries both. It
+   counts pixels and never starts over, so a second swipe on the way adds to the
+   first and nothing jumps. */
+const reel = tabMotion(0),
+  leftovers = new Map(); // container id: { n, at }
+const reelOff = () => reel.target - reel.value;
+function dropLeftovers() {
+  for (const { n } of leftovers.values()) n.remove();
+  leftovers.clear();
+}
+// Everything that belongs to the list as it is drawn now, in a box of its own.
+function liftList(id) {
+  const n = el('<div class="leftover" inert aria-hidden="true"><div></div></div>'),
+    scroll = $("scroll"),
+    page = n.firstChild;
+  page.append(card.n.cloneNode(), lit.n.cloneNode(), pinnedHead.cloneNode(true));
+  for (const group of [pinnedGroup, regularGroup]) {
+    const copy = group.cloneNode();
+    copy.removeAttribute("role");
+    copy.removeAttribute("aria-label");
+    copy.append(...group.childNodes);
+    page.append(copy);
+  }
+  goners.clear(); // they fade on in the picture, but nothing places them any more
+  page.style.transform = at2(0, -scroll.scrollTop);
+  leftovers.set(id, { n, at: reel.value });
+}
+// Bring the tab in use into view. Only up and down: while the reel moves, the
+// tab is still off to one side, and the browser would scroll there.
+function reveal(chosen, how) {
+  if (across()) return chosen?.n.scrollIntoView({ block: "nearest", inline: "nearest", behavior: how });
+  const scroll = $("scroll"),
+    g = chosen && geometry.get(chosen.id);
+  if (!g) return;
+  const top = clamp(scroll.scrollTop, g.y + chosen.n.offsetHeight - scroll.clientHeight, g.y);
+  if (top !== scroll.scrollTop) scroll.scrollTo({ top, behavior: how });
+}
 const across = () => document.body.classList.contains("top");
 let room4tabs = 400, // width the top bar can give to tabs
   strip = { p: 0, wide: 238, side: 54 };
@@ -441,24 +480,29 @@ function renderTabs() {
     widthWas = geometry && Math.min(geometry.width, room4tabs);
   // 2. the new list
   const held = document.activeElement,
-    keep = new Set(state.tabs.map((t) => t.id));
+    keep = new Set(state.tabs.map((t) => t.id)),
+    newWas = geometry?.newY ?? 0;
+  if (way) {
+    liftList(before);
+    // Back again before it was gone: the real list takes the picture's place.
+    leftovers.get(state.current)?.n.remove();
+    leftovers.delete(state.current);
+    was.clear();
+  }
   let closing = false;
   for (const [id, c] of cells) {
     if (keep.has(id)) continue;
     cells.delete(id);
     clearTimeout(c.late);
-    if (swap) {
-      c.n.remove();
-      continue;
-    }
-    closing = !way;
+    if (swap) c.n.remove();
+    if (swap || way) continue; // gone, or in the picture
+    closing = true;
     goners.add(c);
     c.last = was.get(id) || { x: 0, y: 0, w: 38 };
     for (const k of ["x", "y", "w"]) c[k].set(0);
     c.n.inert = true;
     c.n.classList.add("gone");
-    if (way) c.x.to(-28 * way, "pane");
-    c.o.to(0, way ? "press" : 130).then(() => {
+    c.o.to(0, 130).then(() => {
       c.n.remove();
       goners.delete(c);
     });
@@ -495,25 +539,21 @@ function renderTabs() {
   // A closed row fades first. Then the gap closes behind it.
   const wait = closing ? 90 : 0;
   for (const [id, c] of cells) if (was.has(id) && !swap) glideFrom(c, was.get(id), geometry.get(id), "pane", wait);
-  if (!first && !swap)
+  if (!first && !swap && !way)
     for (const c of fresh) {
-      if (way) {
-        c.x.set(28 * way);
-        c.x.to(0, "pane");
-      } else {
-        c.y.set(-4);
-        c.y.to(0, "menu");
-      }
+      c.y.set(-4);
+      c.y.to(0, "menu");
       c.o.set(0);
       c.o.to(1, "menu");
     }
   moveCard(cardWas, wait);
+  if (way) card.o.set(geometry.card ? 1 : 0);
   const chosen = cells.get(state.active);
   if (chosen && litWas && !way && !swap) glideFrom(lit, litWas, drawn(chosen, geometry.get(chosen.id)), "menu", wait);
   else {
     for (const k of ["x", "y", "w"]) lit[k].set(0);
     lit.bottom.set(0);
-    lit.o.set(swap ? 1 : 0);
+    lit.o.set(swap || way ? 1 : 0);
   }
   lit.o.to(chosen ? 1 : 0, "menu");
   if (swap) rule.o.set(geometry.rule ? 1 : 0);
@@ -529,12 +569,21 @@ function renderTabs() {
       else go();
     }
   }
+  if (way) {
+    newDrop.set(newDrop.value + newWas - geometry.newY);
+    newDrop.to(0, "page");
+    const scroll = $("scroll");
+    reel.to(reel.target + way * scroll.clientWidth, "page").then((done) => done && dropLeftovers());
+  }
   drawNow();
-  chosen?.n.scrollIntoView({
-    block: "nearest",
-    inline: "nearest",
-    behavior: first || reduced() ? "auto" : "smooth",
-  });
+  reveal(chosen, first || way || reduced() ? "auto" : "smooth");
+  const left = way && leftovers.get(before);
+  if (left) {
+    // As tall as the view, so that it never adds to what can be scrolled.
+    const scroll = $("scroll");
+    Object.assign(left.n.style, { top: scroll.scrollTop + "px", height: scroll.clientHeight + "px" });
+    tabList.append(left.n);
+  }
 }
 
 function drawTabs(p, wide, side) {
@@ -547,6 +596,9 @@ function drawTabs(p, wide, side) {
     tile = (full - 12) / 3,
     say = top ? 1 : clamp((p - 0.25) / 0.6),
     moving = !top && p > 0 && p < 1;
+  if (top && leftovers.size) dropLeftovers();
+  const slid = top ? 0 : reelOff();
+  for (const { n, at } of leftovers.values()) put(n, { transform: at2(at - reel.value, 0) });
   geometry = tabGeometry();
   put(tabList, { width: geometry.width + "px", height: geometry.height + "px" });
   const paintCell = (c, g) => {
@@ -558,7 +610,7 @@ function drawTabs(p, wide, side) {
       base = moving || offset ? Math.max(top ? r.w : full, r.w) : r.w,
       cut = base - r.w;
     put(c.n, {
-      transform: at2(r.x, r.y),
+      transform: at2(r.x + slid, r.y),
       width: base + "px",
       opacity: c.o.value,
       filter: c.o.value < 1 && !drag ? `blur(${((1 - c.o.value) * 5).toFixed(2)}px)` : "",
@@ -577,7 +629,7 @@ function drawTabs(p, wide, side) {
     if (r && id === state.active) {
       lit.at = { x: r.x + lit.x.value, y: r.y + lit.y.value, w: r.w + lit.w.value };
       put(lit.n, {
-        transform: at2(lit.at.x, lit.at.y),
+        transform: at2(lit.at.x + slid, lit.at.y),
         width: Math.max(0, lit.at.w) + "px",
         height: Math.max(0,(!top && c.grid ? 44 : 36)+lit.bottom.value-lit.y.value)+"px",
         opacity: lit.o.value,
@@ -590,7 +642,7 @@ function drawTabs(p, wide, side) {
   if (card.last) {
     const { x, y, w, h } = card.last,
       r = (card.at = { x: x + card.x.value, y: y + card.y.value, w: w + card.w.value, h: h + card.h.value });
-    put(card.n, { transform: at2(r.x, r.y), width: Math.max(0, r.w) + "px", height: Math.max(0, r.h) + "px" });
+    put(card.n, { transform: at2(r.x + slid, r.y), width: Math.max(0, r.w) + "px", height: Math.max(0, r.h) + "px" });
   }
   put(card.n, { opacity: card.o.value, visibility: card.o.value > 0.002 ? "visible" : "hidden" });
   if (geometry.rule) {
@@ -603,12 +655,12 @@ function drawTabs(p, wide, side) {
   }
   put(rule.n, { opacity: rule.o.value });
   put(pinnedHead, {
-    transform: at2(0, 38),
+    transform: at2(slid, 38),
     opacity: !top && geometry.pinCount ? say : 0,
   });
   put(space, { transform:top ? "" : at2(0,0) });
   const off = drawSwipe() || 0;
-  put(newTab, { transform:top ? at2(newShift.value+off,0) : at2(0,geometry.newY) });
+  put(newTab, { transform:top ? at2(newShift.value+off,0) : at2(0,geometry.newY+newDrop.value) });
 }
 
 /* A picture of another container's tabs, for the swipe in the top bar. */
