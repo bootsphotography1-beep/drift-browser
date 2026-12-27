@@ -74,33 +74,45 @@ function leave(node, token = "menu") {
   gone.onfinish = gone.oncancel = end;
 }
 /* Words that change in place. The new ones are there at once, for a screen reader
-   and for the next change, and rise in while a copy of the old ones goes. */
+   and for the next change, and come in while a copy of the old ones goes. Neither
+   leaves its line: only the opacity changes, and a `.tail` behind the words
+   glides to their new end. */
+const SWAP = { out: 180, in: 280, lag: 100 };
 function reword(node, value) {
   if (node.textContent === value) return;
-  const host = node.parentNode,
-    seen = node.textContent && node.offsetParent && !document.hidden;
+  const seen = node.textContent && node.offsetParent && !document.hidden;
   if (!seen || reduced()) {
     node.textContent = value;
     if (value && node.isConnected) node.animate({ opacity: [0, 1] }, reduced() ? FADE : { duration: SWAP.in, easing: floeCurve.CSS });
     return;
   }
-  const from = node.getBoundingClientRect(),
-    at = host.getBoundingClientRect(),
+  const tail = node.nextElementSibling?.matches(".tail") ? node.nextElementSibling : null,
+    from = node.getBoundingClientRect(),
+    end = tail?.getBoundingClientRect(),
     // A quick second change starts from however much of the word has arrived.
     now = +getComputedStyle(node).opacity,
     old = node.cloneNode(true);
-  node.textContent = value;
-  old.removeAttribute("id");
-  old.removeAttribute("role");
+  for (const a of ["id", "role", "data-w"]) old.removeAttribute(a);
   old.setAttribute("aria-hidden", "true");
   old.classList.add("ghosted");
-  Object.assign(old.style, { left: from.x - at.x - host.clientLeft + "px", top: from.y - at.y - host.clientTop + "px", width: Math.ceil(from.width) + "px" });
-  host.append(old);
-  old.animate([{ opacity: now, transform: "none" }, { opacity: 0, transform: "translateY(-6px)" }], { duration: SWAP.out, easing: floeCurve.CSS, fill: "forwards" })
+  node.textContent = value;
+  Object.assign(old.style, { left: 0, top: 0, width: Math.ceil(from.width) + "px" });
+  node.parentNode.append(old);
+  // An inline word and its copy have boxes of different heights around the same
+  // letters, and the copy is placed from another corner. Measure both.
+  const at = old.getBoundingClientRect();
+  old.style.left = from.x - at.x + "px";
+  old.style.top = from.y + from.height / 2 - at.y - at.height / 2 + "px";
+  const time = { duration: SWAP.in, easing: floeCurve.CSS };
+  old.animate({ opacity: [now, 0] }, { ...time, duration: SWAP.out, fill: "forwards" })
     .finished.catch(() => {}).then(() => old.remove());
-  if (value) node.animate([{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }], { duration: SWAP.in, delay: SWAP.lag, easing: floeCurve.CSS, fill: "backwards" });
+  if (value) node.animate({ opacity: [0, 1] }, { ...time, delay: SWAP.lag, fill: "backwards" });
+  if (!tail) return;
+  for (const a of tail.getAnimations()) a.cancel();
+  const home = tail.getBoundingClientRect();
+  if (Math.abs(home.y - end.y) < 2) tail.animate({ transform: [`translateX(${end.x - home.x}px)`, "none"] }, time);
+  else tail.animate({ opacity: [0, 1] }, time);
 }
-const SWAP = { out: 200, in: 320, lag: 80 };
 function stay(node) {
   const gone = node.leaving;
   node.leaving = null;

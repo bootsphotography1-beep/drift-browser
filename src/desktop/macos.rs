@@ -132,7 +132,9 @@ pub fn raise(view: &WebView) -> Result<()> {
     Ok(())
 }
 
-pub fn shortcuts(_: &WebView, proxy: Proxy) -> Result<()> {
+pub fn shortcuts(chrome: &WebView, proxy: Proxy) -> Result<()> {
+    menu()?;
+    answer(chrome)?;
     trackpad(proxy.clone())?;
     rim(proxy.clone())?;
     // The app-local monitor follows the focused Tao window.
@@ -140,6 +142,10 @@ pub fn shortcuts(_: &WebView, proxy: Proxy) -> Result<()> {
         // AppKit provides a valid event for the duration of the callback.
         let e = unsafe { event.as_ref() };
         let flags = e.modifierFlags();
+        OFFERED.set(editing(e) && offer(e));
+        if OFFERED.get() {
+            return std::ptr::null_mut();
+        }
         if flags.contains(Flags::Command)
             && !flags.intersects(Flags::Option | Flags::Shift | Flags::Control)
         {
@@ -170,6 +176,218 @@ pub fn shortcuts(_: &WebView, proxy: Proxy) -> Result<()> {
     }
     .ok_or("AppKit could not register keyboard shortcuts")?;
     Ok(())
+}
+
+/// The Edit menu: title, key, whether Shift goes with it, and the action.
+/// AppKit sends each action to the view that has the keyboard, which is how
+/// text fields in WebKit learn of Command-C and the others.
+const EDIT: [Option<(&str, &str, bool, &std::ffi::CStr)>; 8] = [
+    Some(("Undo", "z", false, c"undo:")),
+    Some(("Redo", "z", true, c"redo:")),
+    None,
+    Some(("Cut", "x", false, c"cut:")),
+    Some(("Copy", "c", false, c"copy:")),
+    Some(("Paste", "v", false, c"paste:")),
+    Some(("Delete", "", false, c"delete:")),
+    Some(("Select All", "a", false, c"selectAll:")),
+];
+
+/// tao starts without a menu bar, and without one no edit shortcut works.
+fn menu() -> Result<()> {
+    use objc2::runtime::Sel;
+    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    let main = MainThreadMarker::new().ok_or("Expected main thread")?;
+    let text = NSString::from_str;
+    let item = |title: &str, key: &str, flags: Flags, action| {
+        // Every action is a standard one that AppKit validates by its sender.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(main),
+                &text(title),
+                Some(action),
+                &text(key),
+            )
+        };
+        item.setKeyEquivalentModifierMask(flags);
+        item
+    };
+    let bar = NSMenu::new(main);
+    let add = |title: &str| {
+        let head = NSMenuItem::new(main);
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(main), &text(title));
+        head.setSubmenu(Some(&menu));
+        bar.addItem(&head);
+        menu
+    };
+    let app = add("floe");
+    app.addItem(&item("Hide floe", "h", Flags::Command, objc2::sel!(hide:)));
+    app.addItem(&item(
+        "Hide Others",
+        "h",
+        Flags::Command | Flags::Option,
+        objc2::sel!(hideOtherApplications:),
+    ));
+    app.addItem(&item(
+        "Show All",
+        "",
+        Flags::empty(),
+        objc2::sel!(unhideAllApplications:),
+    ));
+    app.addItem(&NSMenuItem::separatorItem(main));
+    app.addItem(&item(
+        "Quit floe",
+        "q",
+        Flags::Command,
+        objc2::sel!(terminate:),
+    ));
+    let edit = add("Edit");
+    for entry in EDIT {
+        let Some((title, key, shift, action)) = entry else {
+            edit.addItem(&NSMenuItem::separatorItem(main));
+            continue;
+        };
+        let shift = if shift { Flags::Shift } else { Flags::empty() };
+        edit.addItem(&item(
+            title,
+            key,
+            Flags::Command | shift,
+            Sel::register(action),
+        ));
+    }
+    NSApplication::sharedApplication(main).setMainMenu(Some(&bar));
+    Ok(())
+}
+
+/// Whether the Edit menu would take this key.
+fn editing(e: &NSEvent) -> bool {
+    let flags = e.modifierFlags();
+    let key = e
+        .charactersIgnoringModifiers()
+        .map(|s| s.to_string().to_lowercase());
+    flags.contains(Flags::Command)
+        && !flags.intersects(Flags::Option | Flags::Control)
+        && EDIT.iter().flatten().any(|(_, k, shift, _)| {
+            key.as_deref() == Some(*k) && *shift == flags.contains(Flags::Shift)
+        })
+}
+
+/// Let the page see an edit key before the menu does, as Safari does. Editors
+/// that draw their own text handle Command-Z themselves. wry leaves this step
+/// out for child views, so WebKit is asked directly. It answers `false` when
+/// the key comes back from a page that had no use for it, and then the menu acts.
+fn offer(e: &NSEvent) -> bool {
+    use objc2::ClassType;
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    let view = e
+        .window(main)
+        .and_then(|w| w.firstResponder())
+        .and_then(|r| r.downcast::<objc2_web_kit::WKWebView>().ok());
+    // WKWebView implements the method with this signature.
+    view.is_some_and(|view| unsafe {
+        objc2::msg_send![super(&*view, objc2_web_kit::WKWebView::class()), performKeyEquivalent: e]
+    })
+}
+
+thread_local! {
+    /// A page is looking at an edit key.
+    static OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// When a page has no use for an offered key, WebKit sends `noop:` up the
+/// responder chain and gives the key back only if nobody there takes it. tao's
+/// content view takes every command and does nothing with it, so the key would
+/// be lost. For an offered key it passes the question on.
+fn answer(chrome: &WebView) -> Result<()> {
+    use objc2::{runtime::Sel, sel};
+    use objc2_app_kit::NSView;
+    extern "C-unwind" fn pass(view: &NSView, _: Sel, command: Sel) {
+        if !OFFERED.get() || command != sel!(noop:) {
+            return;
+        }
+        // Every responder has this method, and this is its signature.
+        if let Some(next) = unsafe { view.nextResponder() } {
+            unsafe { objc2::msg_send![&*next, doCommandBySelector: command] }
+        }
+    }
+    let host = unsafe { chrome.webview().superview() }.ok_or("Missing WebKit parent")?;
+    let class = objc2::runtime::AnyObject::class(&host);
+    let method = class
+        .instance_methods()
+        .iter()
+        .copied()
+        .find(|m| m.name() == sel!(doCommandBySelector:));
+    // Only tao's own method is replaced, never the one that AppKit's views share.
+    if let Some(method) = method {
+        // `pass` has the signature of the method it stands in for.
+        unsafe {
+            method.set_implementation(std::mem::transmute::<
+                extern "C-unwind" fn(&NSView, Sel, Sel),
+                objc2::runtime::Imp,
+            >(pass))
+        };
+    }
+    Ok(())
+}
+
+/// WebKit offers passkeys to pages even where it cannot use them. For a browser
+/// that needs the entitlement below, which Apple grants on request and which
+/// takes a provisioning profile. Without it every request fails, and a page
+/// that believed the offer, such as Google's second step, is stuck with an error
+/// about Bluetooth. Such a build tells pages that it has no passkeys, and they
+/// ask for something else. Empty once floe is signed with the entitlement.
+pub fn passkeys() -> &'static str {
+    if entitled("com.apple.developer.web-browser.public-key-credential") {
+        ""
+    } else {
+        include_str!("passkeys.js")
+    }
+}
+
+fn entitled(name: &str) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        fn SecTaskCreateFromSelf(allocator: *const c_void) -> *const c_void;
+        fn SecTaskCopyValueForEntitlement(
+            task: *const c_void,
+            entitlement: *const c_void,
+            error: *mut *const c_void,
+        ) -> *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFBooleanTrue: *const c_void;
+        fn CFRelease(value: *const c_void);
+    }
+    let name = NSString::from_str(name);
+    // NSString is a CFString. Both results are owned here and may be null.
+    unsafe {
+        let task = SecTaskCreateFromSelf(std::ptr::null());
+        if task.is_null() {
+            return false;
+        }
+        let value = SecTaskCopyValueForEntitlement(
+            task,
+            Retained::as_ptr(&name).cast(),
+            std::ptr::null_mut(),
+        );
+        CFRelease(task);
+        let yes = value == kCFBooleanTrue;
+        if !value.is_null() {
+            CFRelease(value);
+        }
+        yes
+    }
+}
+
+#[test]
+fn a_test_binary_has_no_entitlement_for_passkeys() {
+    assert!(!entitled(
+        "com.apple.developer.web-browser.public-key-credential"
+    ));
+    assert!(passkeys().contains("PublicKeyCredential"));
 }
 
 #[derive(Default)]
@@ -539,6 +757,7 @@ impl Frame {
         if objc2::available!(macos = 14.0) {
             frame.setClipsToBounds(true);
         }
+        frame.setWantsLayer(true);
         parent.addSubview(&frame);
         frame.addSubview(&page);
         Ok(Self {
@@ -605,6 +824,15 @@ impl Frame {
             NSPoint::new(f64::from(b.x) + f64::from(left), y),
             NSSize::new(f64::from(width), f64::from(height)),
         ));
+        if let Some(layer) = self.view.layer() {
+            use objc2_quartz_core::CACornerMask as Corner;
+            let far = Corner::LayerMaxXMinYCorner | Corner::LayerMaxXMaxYCorner;
+            let near = Corner::LayerMinXMinYCorner | Corner::LayerMinXMaxYCorner;
+            // The side that a sidebar covers is cut straight.
+            layer.setMaskedCorners(if left > 0 { far } else { far | near });
+            layer.setCornerRadius(b.round);
+            layer.setMasksToBounds(true);
+        }
 
         let page = view.webview();
         let [w, h, shade] = goal.unwrap_or([b.width.into(), b.height.into(), 0.]);
@@ -619,7 +847,8 @@ impl Frame {
             hang(&self.view, picture, turn.origin, picture.frame().size);
             picture.setAlphaValue(turn.shade);
         }
-        if turn.want.is_some() && (goal.is_some() || turn.want == Some(size)) {
+        // Once everything has landed the size counts and no picture is waited for.
+        if turn.want.is_some() && goal.is_some() {
             // The picture is on its way. Keep the old size until it is here.
             turn.want = Some(size);
             hang(&self.view, &page, turn.origin, now);
@@ -631,7 +860,7 @@ impl Frame {
             drop(turn);
             self.picture(&page, epoch);
         } else {
-            if now != size {
+            if now != size || turn.want.is_some() {
                 turn.drop_picture();
             }
             hang(&self.view, &page, turn.origin, size);

@@ -17,7 +17,7 @@
    not inherited, and a step of the slider restyles only the borders themselves. */
 @property --drag { syntax: "*"; inherits: false }
 :root { --solid: .5 }
-:root, .mat, #surface, .ice, .lit, #field, #dock .slide {
+:root, .mat, #surface, .ice, .lit, .card, #field, #dock .slide {
   --stroke-solid: light-dark(color-mix(in srgb, var(--ink) 28%, var(--canvas)), color-mix(in srgb, var(--ink) 40%, var(--canvas)));
   --much: calc(var(--solid) * 100%);
   --hair: calc(.75px + .25px * var(--solid));

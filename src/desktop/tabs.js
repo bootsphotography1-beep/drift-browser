@@ -80,6 +80,30 @@ function tabMotion(start) {
   motion.to = (v,token) => to(v, floeCurve.MS[token] || (token === "pane" ? 300 : 240));
   return motion;
 }
+/* Tabs that share the window are one block in the list, in the order of their
+   panes. It lies where the first of them is, and a pinned one leaves the grid for
+   as long as it is there. While a tab is dragged, `arranged` holds the order the
+   list would have if it were let go. */
+let arranged = null; // { tabs, panes }
+const sharing = (how = arranged) => {
+  const ids = how?.panes || state.panes;
+  return ids.length > 1 ? ids : [];
+};
+function listed(tabs = state.tabs, how = arranged) {
+  const mine = tabs === state.tabs,
+    at = mine && how && new Map(how.tabs.map((id, i) => [id, i])),
+    order = at ? [...tabs].sort((a, b) => (at.get(a.id) ?? 1e9) - (at.get(b.id) ?? 1e9)) : tabs,
+    here = new Set(tabs.map((t) => t.id)),
+    block = mine ? sharing(how).filter((id) => here.has(id)) : [],
+    grid = [],
+    rest = [];
+  let laid = false;
+  for (const t of order) {
+    if (!block.includes(t.id)) (t.pinned ? grid : rest).push(t.id);
+    else if (!laid) laid = !!rest.push(...block);
+  }
+  return { grid, rest, block };
+}
 /* One element per tab, kept for as long as the tab lives. Every tab is placed
    by numbers, so the rail, the open list, the pinned grid and the top bar are
    the same elements in different places. Changes to the list glide from where
@@ -92,8 +116,10 @@ const tabList = $("tabs"),
   pinnedGroup = el('<div class="pinned" role="group" aria-label="Pinned"></div>'),
   regularGroup = el('<div class="regular"></div>');
 const lit = { n: el('<i class="lit" aria-hidden="true"></i>') },
-  rule = { n: el('<i class="rule" aria-hidden="true"></i>') };
-tabList.append(lit.n, rule.n, pinnedHead, pinnedGroup, regularGroup);
+  rule = { n: el('<i class="rule" aria-hidden="true"></i>') },
+  card = { n: el('<i class="card" aria-hidden="true"></i>'), last: null };
+for (const k of ["x", "y", "w", "h", "o"]) card[k] = tabMotion(0);
+tabList.append(card.n, lit.n, rule.n, pinnedHead, pinnedGroup, regularGroup);
 for (const k of ["x", "y", "w"]) lit[k] = tabMotion(0);
 lit.o = tabMotion(0);
 lit.bottom = tabMotion(0);
@@ -124,20 +150,35 @@ function measureTabs() {
   if (across()) room4tabs = roomFor(boxAt());
 }
 // Where every tab belongs for any open amount p.
-function tabGeometry(tabs = state.tabs, space4 = room4tabs) {
+function tabGeometry(tabs = state.tabs, space4 = room4tabs, how = arranged) {
   const { p, wide } = strip,
     g = new Map(),
-    pins = [],
-    rest = [];
-  for (const t of tabs) (t.pinned ? pins : rest).push(t.id);
-  const n = pins.length;
+    { grid: pins, rest, block } = listed(tabs, how),
+    n = pins.length,
+    first = block[0],
+    last = block.at(-1);
+  g.card = null;
   if (across()) {
     const x0 = n ? n * 44 + 11 : 0,
-      tw = clamp((space4 - x0) / Math.max(1, rest.length) - 2, 38, 190);
+      pad = 3,
+      tw = clamp((space4 - x0 - (block.length ? 2 * pad : 0)) / Math.max(1, rest.length) - 2, 38, 190);
     pins.forEach((id, i) => g.set(id, { x: i * 44, y: 4, w: 38 }));
-    rest.forEach((id, i) => g.set(id, { x: x0 + i * (tw + 2), y: 4, w: tw }));
+    let x = x0,
+      from = 0;
+    for (const id of rest) {
+      if (id === first) {
+        from = x;
+        x += pad;
+      }
+      g.set(id, { x, y: 4, w: tw });
+      x += tw + 2;
+      if (id === last) {
+        g.card = { x: from, y: 4 - pad, w: x - 2 + pad - from, h: 36 + 2 * pad };
+        x += pad;
+      }
+    }
     g.rule = n ? { x: n * 44 + 1, y: 12 } : null;
-    g.width = x0 + rest.length * (tw + 2) - 2;
+    g.width = x - 2;
     g.height = 44;
     return g;
   }
@@ -146,7 +187,7 @@ function tabGeometry(tabs = state.tabs, space4 = room4tabs) {
     stack = Math.ceil(n / 3) * 50,
     pinTop = n ? 60 : 38,
     newY = n ? pinTop + stack : 38,
-    y0 = newY + 38;
+    pad = 4;
   g.stack = stack;
   g.pinCount = n;
   g.newY = newY;
@@ -157,14 +198,28 @@ function tabGeometry(tabs = state.tabs, space4 = room4tabs) {
       w: mix(38, tile, p),
     }),
   );
-  rest.forEach((id, i) => g.set(id, { x: 0, y: y0 + i * 38, w: mix(38, full, p) }));
+  let y = newY + 38,
+    from = 0;
+  for (const id of rest) {
+    const inside = block.includes(id);
+    if (id === first) {
+      from = y;
+      y += pad;
+    }
+    g.set(id, { x: inside ? pad : 0, y, w: mix(38, full - (inside ? 2 * pad : 0), p) });
+    y += 38;
+    if (id === last) {
+      g.card = { x: 0, y: from, w: full, h: y - 2 + pad - from };
+      y += pad;
+    }
+  }
   g.rule = null;
   g.width = full;
-  g.height = y0 + rest.length * 38;
+  g.height = y;
   return g;
 }
 
-const paned = (id) => state.panes.length > 1 && state.panes.includes(id);
+const paned = (id) => sharing().includes(id);
 function makeCell(id) {
   const n = el('<div class="tab"></div>'),
     c = { id, n };
@@ -225,12 +280,15 @@ function fillCell(c, tab, active = state.active) {
   const naming = tab.loading && c.hope && title === host,
     named = c.n.classList.contains("naming") && !naming;
   c.pinned = tab.pinned;
+  c.grid = tab.pinned && !paned(tab.id);
   drawMark(c.mark, tab, c.hope);
   c.n.classList.toggle("naming", naming);
   c.n.classList.toggle("active", on);
   c.n.classList.toggle("paned", paned(tab.id));
   c.select.setAttribute("aria-current", on);
   c.select.setAttribute("aria-busy", tab.loading);
+  if (paned(tab.id)) c.select.setAttribute("aria-description", "In Split View");
+  else c.select.removeAttribute("aria-description");
   say(c.select, title + (tab.asleep ? ", sleeping" : ""));
   say(c.pin, tab.pinned ? "Unpin this tab" : "Pin this tab");
   say(c.tile, paned(tab.id) ? "Take out of Split View" : "Open in Split View");
@@ -275,12 +333,89 @@ function glideFrom(c, was, now, token, wait = 0) {
   }
 }
 
+/* The block behind the tabs of a split glides like they do. A new one fades in
+   where it belongs, and one that is gone fades out where it was. */
+function moveCard(was, wait = 0) {
+  const now = geometry.card;
+  card.o.to(now ? 1 : 0, "menu");
+  if (!now) return;
+  for (const k of ["x", "y", "w", "h"]) {
+    card[k].set(was ? was[k] - now[k] : 0);
+    const go = () => card[k].to(0, "pane");
+    if (wait && !reduced()) setTimeout(go, wait);
+    else go();
+  }
+}
+/* Show the list in the order it would have. Everything in the way glides aside. */
+function rearrange(next) {
+  if (JSON.stringify(next) === JSON.stringify(arranged)) return;
+  const was = new Map(),
+    block = card.o.target ? card.at : null;
+  for (const [id, c] of cells) if (geometry.has(id)) was.set(id, drawn(c, geometry.get(id)));
+  arranged = next;
+  geometry = tabGeometry();
+  for (const [id, c] of cells) {
+    c.n.classList.toggle("paned", paned(id));
+    if (was.has(id)) glideFrom(c, was.get(id), geometry.get(id), "menu");
+  }
+  moveCard(block);
+  tabDirty = true;
+  drawLater();
+}
+/* Every place a tab can be dropped at. Pins stay among pins, a tab from outside
+   does not cut a block in two, and one of the block changes places in it (and on
+   the screen), or leaves the split when it is pulled out of the block. */
+function places(id) {
+  const { grid, rest, block } = listed(state.tabs, null),
+    panes = state.panes,
+    into = (list, i) => [...list.slice(0, i), id, ...list.slice(i)],
+    without = (list) => list.filter((x) => x !== id),
+    all = [];
+  if (grid.includes(id)) {
+    const others = without(grid);
+    for (let i = 0; i <= others.length; i++) all.push({ tabs: [...into(others, i), ...rest], panes });
+    return all;
+  }
+  const others = without(rest),
+    mates = without(block),
+    mine = mates.length < block.length;
+  if (mine) {
+    const head = rest.indexOf(block[0]);
+    for (let i = 0; i <= mates.length; i++) {
+      const next = into(mates, i);
+      all.push({ tabs: [...grid, ...rest.slice(0, head), ...next, ...rest.slice(head + block.length)], panes: next, home: true });
+    }
+    if (state.tabs.find((t) => t.id === id).pinned) return all;
+  }
+  const kept = mates.length > 1 ? mates : [];
+  for (let i = 0; i <= others.length; i++)
+    if (!(kept.includes(others[i - 1]) && kept.includes(others[i])))
+      all.push({ tabs: [...grid, ...into(others, i)], panes: mine ? mates : panes });
+  return all;
+}
+/* The place whose middle is nearest to the middle of the tab in the hand. No
+   place depends on what is shown now, so the list never flickers between two. */
+function placeNear(id, x, y) {
+  const top = across(),
+    pin = listed(state.tabs, null).grid.includes(id);
+  let best,
+    least = Infinity;
+  for (const { home, ...how } of places(id)) {
+    const g = tabGeometry(state.tabs, room4tabs, how).get(id),
+      dx = g.x + g.w / 2 - x,
+      dy = g.y + 18 - y,
+      far = (top ? Math.abs(dx) : pin ? Math.hypot(dx, dy) : Math.abs(dy)) - (home ? (top ? g.w / 2 : 19) : 0);
+    if (far < least) [best, least] = [how, far];
+  }
+  return best;
+}
+
 let listKey = "",
   listSpace,
   geometry;
 function renderTabs() {
   if (drag?.moved) return;
-  const key = JSON.stringify([state.current, state.tabs, state.active, state.panes]);
+  const key = JSON.stringify([state.current, state.tabs, state.active, state.panes, arranged]);
   if (key === listKey) return;
   listKey = key;
   tabDirty = true;
@@ -301,6 +436,7 @@ function renderTabs() {
   const was = new Map();
   if (geometry) for (const [id, c] of cells) if (geometry.has(id)) was.set(id, drawn(c, geometry.get(id)));
   const litWas = lit.at,
+    cardWas = card.o.target && !way && !swap ? card.at : null,
     ruleWas = geometry?.rule && drawn(rule, geometry.rule),
     widthWas = geometry && Math.min(geometry.width, room4tabs);
   // 2. the new list
@@ -328,13 +464,15 @@ function renderTabs() {
     });
   }
   const fresh = [];
-  for (const [group, pinned] of [
-    [pinnedGroup, true],
-    [regularGroup, false],
+  const { grid, rest } = listed(),
+    byId = new Map(state.tabs.map((t) => [t.id, t]));
+  for (const [group, ids] of [
+    [pinnedGroup, grid],
+    [regularGroup, rest],
   ]) {
     let next = group.firstElementChild;
-    for (const tab of state.tabs) {
-      if (tab.pinned !== pinned) continue;
+    for (const id of ids) {
+      const tab = byId.get(id);
       let c = cells.get(tab.id);
       if (!c) {
         cells.set(tab.id, (c = makeCell(tab.id)));
@@ -347,7 +485,7 @@ function renderTabs() {
     }
   }
   if (held !== document.activeElement && tabList.contains(held)) held.focus({ preventScroll: true });
-  const pinCount = state.tabs.filter((t) => t.pinned).length;
+  const pinCount = grid.length;
   pinnedGroup.hidden = !pinCount;
   pinnedHead.hidden = !pinCount || across();
   pinnedHead.lastChild.textContent = pinCount || "";
@@ -369,6 +507,7 @@ function renderTabs() {
       c.o.set(0);
       c.o.to(1, "menu");
     }
+  moveCard(cardWas, wait);
   const chosen = cells.get(state.active);
   if (chosen && litWas && !way && !swap) glideFrom(lit, litWas, drawn(chosen, geometry.get(chosen.id)), "menu", wait);
   else {
@@ -414,7 +553,8 @@ function drawTabs(p, wide, side) {
     const r = drawn(c, g),
       offset = c.w.value,
       // f is how far this row has become a pinned tile.
-      f = top ? 0 : c.pinned ? 1 - clamp(offset / (full - tile)) : clamp(-offset / (full - tile)),
+      // Going in and out of a split changes the width by 8 and is no such step.
+      f = top ? 0 : c.grid ? 1 - clamp(offset / (full - tile)) : clamp((-offset - 8) / (full - tile - 8)),
       base = moving || offset ? Math.max(top ? r.w : full, r.w) : r.w,
       cut = base - r.w;
     put(c.n, {
@@ -425,9 +565,9 @@ function drawTabs(p, wide, side) {
       clipPath: cut > 0.3 ? `inset(0 ${cut.toFixed(2)}px 0 0 round 8px)` : "",
     });
     put(c.mark, {
-      transform: f ? `translateX(${((Math.max(38, Math.min(r.w, c.pinned ? g.w : tile)) / 2 - 19) * f).toFixed(2)}px)` : "",
+      transform: f ? `translateX(${((Math.max(38, Math.min(r.w, c.grid ? g.w : tile)) / 2 - 19) * f).toFixed(2)}px)` : "",
     });
-    const shown = say * (1 - f) * (top && c.pinned ? 0 : 1);
+    const shown = say * (1 - f) * (top && c.grid ? 0 : 1);
     put(c.label, { opacity: shown });
     put(c.zz, { opacity: shown });
     return r;
@@ -439,13 +579,20 @@ function drawTabs(p, wide, side) {
       put(lit.n, {
         transform: at2(lit.at.x, lit.at.y),
         width: Math.max(0, lit.at.w) + "px",
-        height: Math.max(0,(!top && c.pinned ? 44 : 36)+lit.bottom.value-lit.y.value)+"px",
+        height: Math.max(0,(!top && c.grid ? 44 : 36)+lit.bottom.value-lit.y.value)+"px",
         opacity: lit.o.value,
       });
     }
   }
   if (!cells.has(state.active)) put(lit.n, { opacity: 0 });
   for (const c of goners) paintCell(c, c.last);
+  card.last = geometry.card || card.last;
+  if (card.last) {
+    const { x, y, w, h } = card.last,
+      r = (card.at = { x: x + card.x.value, y: y + card.y.value, w: w + card.w.value, h: h + card.h.value });
+    put(card.n, { transform: at2(r.x, r.y), width: Math.max(0, r.w) + "px", height: Math.max(0, r.h) + "px" });
+  }
+  put(card.n, { opacity: card.o.value, visibility: card.o.value > 0.002 ? "visible" : "hidden" });
   if (geometry.rule) {
     const r = drawn(rule, geometry.rule);
     put(rule.n, {

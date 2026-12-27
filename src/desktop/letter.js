@@ -1,7 +1,6 @@
-/* The setup, laid over the last frame of the film. A short poem, one line at a
-   time, says how floe is already set up. Then only what is worth a question:
-   the ink, glass, where the tabs go, and a blank that takes you somewhere. Everything
-   else has a good answer already and waits in Settings. */
+/* The setup, laid over the last frame of the film. It asks only what is worth a
+   question: the ink, where the tabs go, how clear the glass is, and where to go
+   first. Everything else has a good answer already and waits in Settings. */
 function showLetter() {
   letterUI.show();
 }
@@ -26,20 +25,14 @@ function typefaces() {
 
 const letterUI = (() => {
   /* ---------- the words that follow the choices ---------- */
-  const kanji = () => `<span lang="ja">${THEMES[prefs.theme].kanji}</span>`;
   const words = {
     theme: () => THEMES[prefs.theme].kanji,
     tabs: () => (TOP() ? "along the top" : "at the side"),
   };
-  const poem = () => [
-    `I write in ${kanji()},`,
-    `by <em>${{ light: "daylight", dark: "lamplight" }[prefs.appearance] || "the sky outside"}</em>,`,
-    `my tabs <em>${words.tabs()}</em>.`,
-    "It is already true. Change any word.",
-  ];
 
   /* ---------- the pages ---------- */
-  const w = (k) => `<span class="w" data-w="${k}"></span>`;
+  // The word, and the full stop that follows it when its width changes.
+  const w = (k) => `<span class="phrase"><span class="w" data-w="${k}"${k === "theme" ? ' lang="ja"' : ""}></span><span class="tail">.</span></span>`;
   // The window in small: four tabs and a page, on the same evening.
   const shot = (cls) =>
     `<span class="shot ${cls}" aria-hidden="true"><i class="web"><b></b><b></b><b></b><b></b></i><i class="rail"><b></b><b></b><b></b><b></b></i></span>`;
@@ -47,18 +40,21 @@ const letterUI = (() => {
   const PAGES = [
     {
       id: "ink",
-      say: `I write in ${w("theme").replace("><", ' lang="ja"><')}.`,
+      say: `I write in ${w("theme")}`,
       pick: () => group("inks", "Ink", ...inkTiles()),
     },
     {
       id: "tabs",
-      say: `My tabs sit ${w("tabs")}.`,
+      say: `My tabs sit ${w("tabs")}`,
       pick: () =>
         group("two", "Tabs", tile("tabs", "side", shot("push"), "Side"), tile("tabs", "top", shot("top"), "Top")),
     },
     { id: "clarity", say: "Glass clarity", pick: claritySlider },
     { id: "go" },
   ];
+  const LAST = PAGES.length - 1;
+  // One petal lights with every page, and the blossom is whole on the last.
+  const petals = (page, count) => Math.round((5 * page) / count);
 
   let node = null,
     sheet,
@@ -67,51 +63,42 @@ const letterUI = (() => {
     next,
     label,
     step,
-    lines,
-    begin,
-    skip,
+    slip,
     input,
-    size,
     hint,
     pages = [],
-    at = 0, // 0 is the poem
-    line = 0,
-    verse = [],
+    at = 0,
     timer,
-    unseen = [],
     going = false,
-    shown = false;
+    shown = false,
+    open = false; // the first page is in
 
   function build() {
-    node = el(`<div id="letter" role="dialog" aria-label="Set up floe"><div class="sheet"></div>
-      <section class="pg poem"><div class="in"><div class="lines disp" aria-live="polite"></div>
-        <div class="begin" inert><button type="button" class="btn">Make it yours</button><button type="button" class="txt">Keep it as it is</button></div></div>
-        <button type="button" class="txt skip">Skip</button></section>
+    node = el(`<div id="letter" role="dialog" aria-label="Set up floe"><div class="sheet"></div><div class="slip"></div>
       ${PAGES.slice(0, -1)
         .map(
           (p) => `<section class="pg" data-page="${p.id}" role="group" aria-labelledby="say-${p.id}"><div class="in">
         <h1 id="say-${p.id}">${p.say}</h1><div class="pick">${p.pick()}</div></div></section>`,
         )
         .join("")}
-      <section class="pg go" data-page="go"><form class="in"><label class="disp"><span>take me to </span><span class="blank"><span class="size" aria-hidden="true"></span><input type="text" aria-label="Take me to" aria-describedby="go-hint" autocomplete="off" spellcheck="false" autocapitalize="off" enterkeyhint="go"></span></label><p id="go-hint" role="status"></p></form></section>
-      <footer class="foot"><button type="button" class="txt back">Back</button><span class="steps" role="img">${PAGES.map(() => "<i></i>").join("")}</span><button type="button" class="btn next"><span></span><kbd>Enter</kbd></button></footer></div>`);
+      <section class="pg go" data-page="go"><form><input type="text" aria-label="Search or enter address" aria-describedby="go-hint" placeholder="${ENGINES[prefs.search]} or address" autocomplete="off" spellcheck="false" autocapitalize="off" enterkeyhint="go"></form><p id="go-hint" role="status"></p></section>
+      <footer class="foot"><button type="button" class="txt back">Back</button><span class="steps" role="img">${BLOSSOM}</span><button type="button" class="btn next"><span></span><kbd>Enter</kbd></button></footer></div>`);
     const one = (s) => node.querySelector(s);
-    [sheet, foot, back, next, step, lines, begin, skip, input, size, hint] = [
+    [sheet, slip, foot, back, next, step, input, hint] = [
       ".sheet",
+      ".slip",
       ".foot",
       ".back",
       ".next",
       ".steps",
-      ".lines",
-      ".begin",
-      ".skip",
-      ".blank input",
-      ".blank .size",
+      ".go input",
       "#go-hint",
     ].map(one);
     label = next.firstChild;
     pages = [...node.querySelectorAll(".pg")];
     ice(sheet, { lens: false });
+    ice(slip, { band: 17, bend: 30, touch: false });
+    input.before(glyph("search"));
     // The sheet lies under the pages, so the light on it is moved from here.
     let gazeRaf = 0,
       lastMove = null;
@@ -131,40 +118,22 @@ const letterUI = (() => {
     wireChoices(node);
     back.onclick = () => turn(at - 1);
     next.onclick = forward;
-    begin.firstChild.onclick = () => turn(1);
-    begin.lastChild.onclick = () => turn(PAGES.length);
-    skip.onclick = (e) => {
-      e.stopPropagation();
-      recite(verse.length - 1);
-    };
-    // A click anywhere turns to the next line of the poem.
-    pages[0].onclick = (e) => {
-      if (!e.target.closest("button") && line < verse.length - 1) recite(line + 1);
-    };
     one("form").onsubmit = (e) => {
       e.preventDefault();
       go();
     };
-    // The form fills the window, so its paper is part of the blank.
-    pages.at(-1).onpointerdown = (e) => {
+    // Everything on the last page belongs to its one field.
+    pages[LAST].onpointerdown = (e) => {
       if (e.target === input) return;
       e.preventDefault();
       input.focus({ preventScroll: true });
     };
-    input.oninput = () => {
-      size.textContent = input.value;
-      say();
-    };
+    input.oninput = () => say();
     node.addEventListener("keydown", (e) => {
       if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.key === "Tab" || e.key.startsWith("Arrow")) node.classList.add("keys");
       const button = e.target.closest("button:not([role=radio])");
-      if (at === 0) {
-        if (["Enter", " ", "ArrowRight"].includes(e.key) && line < verse.length - 1 && !button) {
-          e.preventDefault();
-          recite(line + 1);
-        }
-      } else if (e.key === "Enter" && !button && e.target !== input) {
+      if (e.key === "Enter" && !button && e.target !== input) {
         e.preventDefault();
         forward();
       }
@@ -173,123 +142,40 @@ const letterUI = (() => {
 
   /* ---------- the camera ---------- */
   // The words stand still. The country behind them slides by a little with every
-  // line and every page, and leans with the pointer.
+  // page, and leans with the pointer.
   let lean = [0, 0];
   function gaze() {
-    const step = at ? verse.length - 1 + at * 1.6 : line;
-    film.look(0.1 - 0.042 * step - 0.012 * lean[0], (at ? 0.02 : 0) - 0.01 * lean[1]);
-  }
-  /* ---------- the poem ---------- */
-  // Each line goes out of focus underneath the one that takes its place.
-  function recite(i) {
-    clearTimeout(timer);
-    const last = i === verse.length - 1,
-      calm = reduced(),
-      time = { duration: calm ? 160 : 900, easing: calm ? "ease" : floeCurve.CSS, fill: "both" };
-    for (const old of lines.children) {
-      if (old.gone) continue;
-      const now = getComputedStyle(old);
-      old.gone = old.animate(
-        [
-          { opacity: now.opacity, transform: "none", ...(calm ? {} : blurred(0)) },
-          { opacity: 0, transform: calm || softens ? "none" : "translateY(-8px)", ...(calm ? {} : blurred(4)) },
-        ],
-        { ...time, duration: calm ? 160 : 520 },
-      );
-      old.setAttribute("aria-hidden", "true");
-      old.gone.onfinish = () => old.remove();
-    }
-    line = i;
-    const n = el(`<p>${verse[i]}</p>`);
-    lines.append(n);
-    if (calm) n.animate({ opacity: [0, 1] }, time);
-    else if (!softens) {
-      // WebKit moves the whole line as one layer, so its letters keep their places.
-      n.animate(
-        [{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }],
-        { ...time, duration: 760, delay: i ? 160 : 60 },
-      );
-    } else {
-      // Word by word, keeping spaces as real text nodes so WebKit kerns cleanly.
-      const parts = [],
-        wordsToInk = [];
-      for (const c of [...n.childNodes]) {
-        if (c.nodeType === 1 && c.lang) {
-          parts.push(c);
-          wordsToInk.push(c);
-          continue;
-        }
-        const tag = c.nodeType === 1 ? c.localName : "span";
-        for (const chunk of c.textContent.split(/( +)/)) {
-          if (!chunk) continue;
-          if (/^ +$/.test(chunk)) {
-            parts.push(document.createTextNode(chunk));
-            continue;
-          }
-          const span = Object.assign(document.createElement(tag), { textContent: chunk });
-          parts.push(span);
-          wordsToInk.push(span);
-        }
-      }
-      n.replaceChildren(...parts);
-      let k = -1;
-      wordsToInk.forEach((p) => {
-        // A comma arrives with the word before it.
-        if (/[^,.]/.test(p.textContent)) k++;
-        p.className = "ink";
-        const anim = p.animate(
-          [
-            { opacity: 0, transform: "translateY(5px)", filter: "blur(4px)" },
-            { opacity: 1, transform: "none", filter: "blur(0)" },
-          ],
-          { ...time, duration: 640, delay: 90 + k * 65 },
-        );
-        anim.onfinish = () => p.classList.remove("ink");
-      });
-    }
-    gaze();
-    if (skip.inert !== last) {
-      skip.inert = last;
-      skip.animate({ opacity: [last ? 1 : 0, last ? 0 : 1] }, { duration: calm ? 160 : 300, easing: calm ? "ease" : floeCurve.CSS, fill: "forwards" });
-    }
-    if (begin.inert === last) {
-      begin.inert = !last;
-      const wait = last && !calm ? 500 : 0;
-      begin.animate({ opacity: [last ? 0 : 1, last ? 1 : 0] }, { ...time, duration: 500, delay: wait });
-    }
-    if (last) {
-      begin.firstChild.focus({ preventScroll: true });
-      // Whoever skipped the poem gets the rest prepared while they read this line.
-      timer = setTimeout(async () => {
-        while (unseen.length && !at) await prepare();
-      }, 1000);
-    } else
-      timer = setTimeout(() => {
-        prepare();
-        timer = setTimeout(() => recite(i + 1), 1150);
-      }, 1350);
+    film.look(0.1 - 0.067 * at - 0.012 * lean[0], 0.02 - 0.01 * lean[1]);
   }
   /* A new computer compiles its first glass, masks and shadows for up to a
-     quarter of a second. That happens here, while a line of the poem rests,
-     on pages too faint to see, and not halfway through a turn. */
-  async function prepare() {
+     quarter of a second. That happens here, on pages too faint to see and before
+     the first of them comes in, and not halfway through a turn. */
+  async function prepare(mine) {
     const frame = () => new Promise(requestAnimationFrame);
-    // The country itself comes first, for whoever skipped the film.
-    if (document.querySelector("#film .land.draft")) return frame();
-    const now = unseen.shift() || [];
-    if (now.includes(2) && !reduced() && !state.mac && glass) prepareTab();
-    for (const i of now) pages[i].classList.add("ready");
-    if (now.includes(1)) {
-      sheet.classList.add("ready");
-      leaves.ready();
-    }
-    for (let k = 0; k < 4; k++) await frame();
-    if (now.includes(1) && !leaves.blowing) leaves.rest();
+    // The country comes first. It is still being painted for whoever skipped the film.
+    for (let k = 0; k < 90 && mine() && document.querySelector("#film .land.draft"); k++) await frame();
+    if (!mine()) return;
+    foot.style.opacity = 0;
+    leaves.ready();
+    for (const n of [sheet, slip, ...pages]) n.classList.add("ready");
+    for (let k = 0; k < 8 && mine(); k++) await frame();
+    if (!mine()) return;
+    if (!leaves.blowing) leaves.rest();
     unready();
+    place(at);
+  }
+  // The first page comes in on its glass, over an evening that is already there.
+  function welcome() {
+    open = true;
+    const time = reduced() ? FADE : { duration: 640, easing: floeCurve.CSS, fill: "backwards" };
+    if (!reduced()) sheet.animate([{ "--on": 0, transform: "translateY(22px)" }, { "--on": 1, transform: "none" }], time);
+    for (const n of [pages[at], foot]) n.animate({ opacity: [0, 1] }, { ...time, delay: reduced() ? 0 : 120 });
+    pages[at].querySelector("[role=radio][tabindex='0']")?.focus({ preventScroll: true });
+    if (!reduced() && !state.mac && glass) timer = setTimeout(prepareTab, 1100);
   }
   // WebView2 compiles the field's refracted glass and the sidebar blur the
-  // first time it paints them. Draw them behind the opaque landscape during
-  // the poem, with the same zoom and backdrop as the first blank tab.
+  // first time it paints them. Draw them behind the opaque landscape while the
+  // first page is read, with the same zoom and backdrop as the first blank tab.
   let preview;
   function prepareTab() {
     preview = el('<div class="pane empty" inert aria-hidden="true"></div>');
@@ -315,9 +201,9 @@ const letterUI = (() => {
 
   /* ---------- turning ---------- */
   const SOFT = "#000 46%,transparent 54%";
-  const paper = (i) => (i > 0 && i < PAGES.length ? 1 : 0); // the poem and the last page have none
+  const paper = (i) => (i < LAST ? 1 : 0); // the last page has only its field
   function forward() {
-    if (at === PAGES.length) go();
+    if (at === LAST) go();
     else turn(at + 1);
   }
   function place(i) {
@@ -327,8 +213,11 @@ const letterUI = (() => {
       p.inert = k !== i;
     });
     sheet.style.setProperty("--on", paper(i));
+    slip.style.setProperty("--on", 1 - paper(i));
     sheet.style.visibility = paper(i) ? "" : "hidden"; // glass costs the same when it is clear
-    foot.style.opacity = i ? 1 : 0;
+    slip.style.visibility = paper(i) ? "hidden" : "";
+    foot.style.opacity = 1;
+    foot.style.visibility = "";
   }
   // Turning again before the wind has settled starts from a finished page.
   function land() {
@@ -338,8 +227,8 @@ const letterUI = (() => {
   }
   async function turn(to) {
     // Solid material and reduced transparency have no glass to preview.
-    if (!glass && PAGES[to - 1]?.id === "clarity") to += Math.sign(to - at);
-    if (!shown || going || to < 0 || to > PAGES.length || to === at) return;
+    if (!glass && PAGES[to]?.id === "clarity") to += Math.sign(to - at);
+    if (!open || going || to < 0 || to > LAST || to === at) return;
     land();
     clearTimeout(timer);
     clearPreview();
@@ -356,16 +245,14 @@ const letterUI = (() => {
     b.inert = false;
     b.style.visibility = "visible";
     if (paper(from) || paper(to)) sheet.style.visibility = "";
-    foot.inert = !to;
-    film.veil.to(paper(to) ? 0 : 1, "brush");
-    if (to === 0) recite(verse.length - 1);
+    if (!paper(from) || !paper(to)) slip.style.visibility = "";
     const angle = away ? 270 : 90;
     if (!reduced() && !state.mac) {
       a.style.maskImage = `linear-gradient(${angle}deg,transparent 46%,#000 54%)`;
       b.style.maskImage = `linear-gradient(${angle}deg,${SOFT})`;
     }
     // Typing can start before the last petal has left.
-    const target = b.querySelector("[aria-checked=true],[role=radio][tabindex='0'],input,.begin .btn");
+    const target = b.querySelector("[aria-checked=true],[role=radio][tabindex='0'],input");
     target?.focus({ preventScroll: true });
     const done = leaves.blow((front, v) => {
       const p = (1.5 - front) / 2,
@@ -379,16 +266,17 @@ const letterUI = (() => {
       // Words that move by whole pixels tremble. Only the glass needs that.
       a.style.transform = `translateX(${(26 * v * sign).toFixed(2)}px)`;
       b.style.transform = `translateX(${(-26 * (1 - v) * sign).toFixed(2)}px)`;
-      sheet.style.setProperty("--on", mix(paper(from), paper(to), v).toFixed(3));
-      if (paper(from) !== paper(to)) sheet.style.transform = `translateY(${Math.round((1 - mix(paper(from), paper(to), v)) * 22)}px)`; // integer px prevents WebKit seam lines
-      foot.style.opacity = mix(from ? 1 : 0, to ? 1 : 0, v).toFixed(3);
+      const on = mix(paper(from), paper(to), v);
+      sheet.style.setProperty("--on", on.toFixed(3));
+      slip.style.setProperty("--on", (1 - on).toFixed(3));
+      if (paper(from) !== paper(to)) sheet.style.transform = `translateY(${Math.round((1 - on) * 22)}px)`; // integer px prevents WebKit seam lines
     }, away);
     if (reduced()) b.animate({ opacity: [0, 1] }, FADE);
     if ((await done) && shown && at === to) place(to);
   }
   function sync() {
     if (!node) return;
-    for (const n of node.querySelectorAll(".w")) {
+    for (const n of node.querySelectorAll("[data-w]")) {
       const now = words[n.dataset.w]();
       if (n.textContent === now) continue;
       if (n.textContent) reword(n, now);
@@ -396,18 +284,17 @@ const letterUI = (() => {
     }
   }
   function say(problem) {
-    const last = at === PAGES.length;
+    const last = at === LAST;
     relabel(!last ? "Next" : input.value.trim() ? "Go" : "Open a new tab");
-    const behind = at > 1;
+    const behind = at > 0;
     back.style.visibility = behind ? "visible" : "hidden"; // eased in letter.css
     back.style.opacity = behind ? 1 : 0;
-    const count = PAGES.length - Number(!glass);
-    step.setAttribute("aria-label", `Page ${Math.min(at, count)} of ${count}`);
-    // One mark for each page, filled up to this one.
-    [...step.children].forEach((d, i) => {
-      d.hidden = i >= count;
-      d.classList.toggle("on", i < at);
-    });
+    // Without glass there is no clarity to ask about.
+    const count = PAGES.length - Number(!glass),
+      page = Math.min(at + 1, count),
+      lit = petals(page, count);
+    step.setAttribute("aria-label", `Page ${page} of ${count}`);
+    [...step.firstChild.children].forEach((d, i) => d.classList.toggle("on", i < lit));
     hint.classList.toggle("bad", !!problem);
     reword(hint, problem || "");
   }
@@ -444,7 +331,7 @@ const letterUI = (() => {
     say("That address can’t be opened. Try another, or a few words to search for.");
     input.focus({ preventScroll: true });
     input.select();
-    shake(input.parentNode);
+    for (const n of [input.parentNode, slip]) shake(n);
     return true;
   }
   function finish() {
@@ -454,8 +341,9 @@ const letterUI = (() => {
     let sent = false;
     const a = pages[at],
       footer = foot,
-      stay = at === PAGES.length && !input.value.trim() && !reduced() && a.querySelector(".blank");
-    // With nowhere to go yet, the line stays and becomes the new tab's.
+      glassy = paper(at) ? sheet : slip,
+      stay = at === LAST && !input.value.trim() && !reduced();
+    // With nowhere to go yet, the field stays and becomes the new tab's.
     if (!stay && !state.mac) a.style.maskImage = "linear-gradient(90deg,transparent 46%,#000 54%)";
     else hint.animate({ opacity: [1, 0] }, { duration: 300, easing: floeCurve.CSS, fill: "forwards" });
     leaves
@@ -463,20 +351,17 @@ const letterUI = (() => {
         if (state.mac && !stay) a.style.opacity = 1 - v;
         else if (!state.mac) a.style.maskPosition = `${((100 * (1.5 - front)) / 2).toFixed(2)}% 0`;
         footer.style.opacity = 1 - v;
+        if (!stay) glassy.style.setProperty("--on", 1 - v);
         // Halfway, behind the thickest part of the wind.
         if (v >= 0.4 && !sent) {
           sent = true;
-          if (stay) handoff = { words: a.querySelector("label span").getBoundingClientRect(), line: lineOfBlank(stay) };
+          if (stay) handoff = slip.getBoundingClientRect();
           send({ preferences: { ...prefs, appearance: prefs.appearance || "system", onboarded: true } });
         }
       })
       .then(() => shown || leaves.clear());
   }
 
-  function lineOfBlank(n) {
-    const r = n.getBoundingClientRect();
-    return new DOMRect(r.x, r.bottom - 0.15 * parseFloat(getComputedStyle(n).fontSize) - 3, r.width, 4);
-  }
   // The picture for the two small windows.
   async function lookOut() {
     const picture = await sky.postcard();
@@ -489,50 +374,40 @@ const letterUI = (() => {
     shown = true;
     going = false;
     at = 0;
-    input.value = size.textContent = "";
-    verse = poem();
-    lines.replaceChildren();
-    begin.inert = true;
-    skip.inert = false;
+    input.value = "";
     lookOut();
-    for (const n of [begin, skip]) for (const a of n.getAnimations()) a.cancel();
     if (!node.isConnected) document.body.append(node);
     node.style.opacity = "";
     node.inert = false;
-    unseen = PAGES.map((_, i) => [i + 1]);
-    place(0);
-    foot.inert = true;
     updateChoices();
     say();
-    film.veil.to(1, "brush");
+    place(0);
+    for (const n of [sheet, foot, ...pages]) n.style.visibility = "hidden";
+    gaze();
     node.tabIndex = -1;
     node.focus({ preventScroll: true });
+    const mine = node,
+      here = () => shown && node === mine;
     // A typeface that arrives late would drop into the middle of the first line.
-    const mine = verse;
-    typefaces().then(() => {
-      if (!shown || verse !== mine || lines.children.length) return;
-      recite(0);
-      skip.animate({ opacity: [0, 1] }, reduced() ? FADE : { duration: 640, delay: 420, easing: floeCurve.CSS, fill: "backwards" });
-    });
+    Promise.all([typefaces(), prepare(here)]).then(() => here() && welcome());
   }
   function hide() {
     if (!shown || !node) return;
-    shown = false;
+    shown = open = false;
     clearTimeout(timer);
     clearPreview();
     node.inert = true;
     if (node.contains(document.activeElement)) document.activeElement.blur();
     const old = node;
     // It is built again for a replay. Nothing of it stays in memory.
-    node = sheet = foot = back = next = label = step = lines = begin = skip = input = size = hint = null;
+    node = sheet = slip = foot = back = next = label = step = input = hint = null;
     pages = [];
-    unseen = [];
     // A new tab uses the same pictures. Any other page has no use for them.
     if (active().url !== "about:blank") sky.clear();
     root.style.removeProperty("--sky");
     if (handoff) {
-      // The new tab puts its own words in the same place in this very frame.
-      old.querySelector(".go").remove();
+      // The new tab puts its own field in the same place in this very frame.
+      for (const n of old.querySelectorAll(".go,.slip")) n.remove();
     }
     old.animate({ opacity: [1, 0] }, reduced() ? FADE : { duration: 240, easing: floeCurve.CSS, fill: "forwards" }).onfinish =
       () => old.remove();
@@ -551,6 +426,10 @@ const letterUI = (() => {
     },
     get at() {
       return at;
+    },
+    // Its first page has come in and can be turned.
+    get open() {
+      return open;
     },
   };
 })();

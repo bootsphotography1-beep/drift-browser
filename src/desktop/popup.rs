@@ -374,7 +374,8 @@ mod native {
             let content = window.contentView().ok_or("No content view")?;
             let builder = WebViewBuilder::new()
                 .with_webview_configuration(config.into())
-                .with_user_agent(platform::DESKTOP);
+                .with_user_agent(platform::DESKTOP)
+                .with_initialization_script_for_main_only(platform::passkeys(), false);
             let built = dress(builder, id, &me.proxy).build_as_child(&Anchor(content.clone()))?;
             platform::verify_store(&built, me.profile)?;
             let host = Self::attach(

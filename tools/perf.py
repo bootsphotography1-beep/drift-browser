@@ -440,13 +440,13 @@ def faces(app, selector):
 
 
 def reach_setup(app, watch="0"):
-    """Skip the film and wait for the opening poem. `watch` runs before its first line."""
+    """Skip the film and wait for the first page. `watch` runs before it comes in."""
     app.attach()
     app.check("film.playing || !!letterUI.node")
     app.check("film.on")
     app.js(watch)
     app.js("film.cut()")
-    app.check("!!letterUI.node && !letterUI.node.inert")
+    app.check("letterUI.open && letterUI.at===0")
     app.check('!!document.querySelector("#film .land:not(.draft)")')
 
 
@@ -517,8 +517,36 @@ WORDS = """(()=>{
     before=words;window.words={frames,pops};if(!window.wordsDone)requestAnimationFrame(scan)})()})();0"""
 
 
+# Follows a sentence whose word is swapped, frame by frame. Nothing in it may
+# move up or down, and there is never more than one copy of the old word.
+SWAPPED = """(page=>new Promise(done=>{
+  const h=document.querySelector(`#say-${page}`),w=h.querySelector('.w'),box=w.getBoundingClientRect();
+  const seen={up:0,copies:0,tall:new Set(),words:new Set(),dim:1,tail:[]},t0=performance.now();
+  (function look(){
+    const all=[...document.querySelectorAll('#letter .ghosted')].filter(n=>h.contains(n));
+    seen.copies=Math.max(seen.copies,all.length);
+    for(const n of [w,...all]){const r=n.getBoundingClientRect();
+      seen.up=Math.max(seen.up,Math.abs(r.y+r.height/2-box.y-box.height/2));seen.words.add(n.textContent)}
+    seen.tall.add(h.offsetHeight);seen.dim=Math.min(seen.dim,+getComputedStyle(w).opacity);
+    seen.tail.push(+h.querySelector('.tail').getBoundingClientRect().x.toFixed(1));
+    if(performance.now()-t0<700)return requestAnimationFrame(look);
+    done({...seen,tall:[...seen.tall],words:[...seen.words],left:document.querySelectorAll('#letter .ghosted').length})})();
+}))"""
+
+
+def swap(app, page, choose, words):
+    """Pick another value and check how its word comes in."""
+    seen = app.js(f"(()=>{{const seen={SWAPPED}('{page}');{choose};return seen}})()")
+    assert seen["up"] < 0.6 and seen["copies"] == 1 and seen["left"] == 0, seen
+    assert len(seen["tall"]) == 1 and seen["dim"] < 0.4, seen
+    assert sorted(seen["words"]) == sorted(words), seen
+    steps = [abs(b - a) for a, b in zip(seen["tail"], seen["tail"][1:])]
+    travel = abs(seen["tail"][-1] - seen["tail"][0])
+    assert travel < 4 or max(steps) < 0.6 * travel, seen["tail"]
+
+
 def setup(exe, url):
-    """The poem, the wind between the pages, three choices, and the last page."""
+    """The first page, the wind between the pages, three choices, and the last page."""
     turns = []
 
     def turn(app, act, to):
@@ -546,32 +574,17 @@ def setup(exe, url):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app = App(exe, Path(folder), None, setup=True)
         try:
-            # The country can take longer to paint than the first line rests, so
-            # the page itself notes every line from the start.
-            reach_setup(
-                app,
-                "window.poem={seen:[],most:0,read:0,paper:null};new MutationObserver(()=>{"
-                "const all=[...document.querySelectorAll('#letter .lines p')],"
-                "now=all.filter(p=>!p.hasAttribute('aria-hidden'));"
-                "if(all.length)poem.paper??=film.paper;"
-                "poem.most=Math.max(poem.most,all.length);poem.read=Math.max(poem.read,now.length);"
-                "for(const p of now)if(poem.seen.at(-1)!==p.textContent)poem.seen.push(p.textContent)"
-                "}).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-hidden']});0",
-            )
+            reach_setup(app, WORDS)
             j = app.js
-            j(WORDS)
-            app.check("poem.seen.length===4")
-            seen, most, read = j("[poem.seen,poem.most,poem.read]")
-            assert len(set(seen)) == 4 and read == 1, (seen, read)
-            assert most == 2, most
-            # Skipping early used to leave the film's word behind the first line.
-            assert j("poem.paper") <= 0.07, j("poem.paper")
-            drawn = faces(app, "#letter .lines p:last-child")
+            assert not j("document.querySelector('.poem,.lines,.begin')")
+            assert j("document.querySelector('#say-ink').innerText").startswith("I write in ")
+            drawn = faces(app, "#say-ink")
             assert drawn and all(x.startswith("Junicode") for x in drawn), drawn
-            assert j("!document.querySelector('#letter .begin').inert")
-            print("PASS poem, one line at a time with a cross-fade:", seen)
+            assert j("film.paper") <= 0.07, j("film.paper")
+            assert j("document.activeElement.matches('#letter .inks [role=radio]')")
+            time.sleep(0.9)
+            print("PASS setup starts with the ink, with no poem before it")
 
-            turn(app, lambda: click(app, "#letter .begin .btn"), 1)
             named = (
                 "[...document.querySelectorAll('.inks .opt')].every(o=>!/[a-zō]/i.test(o.innerText)"
                 " && o.querySelector('.sw').offsetWidth>0 && /, /.test(o.ariaLabel))"
@@ -581,41 +594,77 @@ def setup(exe, url):
             )
             click(app, "#letter [data-k=theme][data-v=asagi]")
             app.check("prefs.theme==='asagi' && !wiping")
-            marks = (
-                "[...document.querySelectorAll('#letter .steps i')].map(i=>i.className)"
-            )
-            assert j(marks) == ["on", "", "", ""], j(marks)
-            turn(app, lambda: key(app, "Enter", 13, "\r"), 2)
+            time.sleep(0.6)
+            for ink in ("gunjo", "asagi"):
+                was = j("THEMES[prefs.theme].kanji")
+                swap(app, "ink", f"choose('theme','{ink}')", [was, j(f"THEMES.{ink}.kanji")])
+            j("choose('theme','asagi')")
+            app.check("state.prefs.theme==='asagi'")
+            time.sleep(0.6)
+            # An answer to an earlier choice does not bring the old word back.
+            j("""(()=>{const old=structuredClone(state),w=document.querySelector('#say-ink .w');window.flips=[];
+              new MutationObserver(()=>flips.push(w.textContent)).observe(w,{childList:true});
+              choose('theme','gunjo');render(old)})()""")
+            app.check("state.prefs.theme==='gunjo'")
+            assert j("flips") == [j("THEMES.gunjo.kanji")], j("flips")
+            time.sleep(0.6)
+            # Not even when that earlier choice is the same as the newest one.
+            # The answers are the real ones, held back and given one at a time.
+            j("""(async()=>{const now=render,held=[],rest=ms=>new Promise(r=>setTimeout(r,ms));
+              render=s=>held.push(s);
+              for(const t of ['rokusho','gunjo','rokusho'])choose('theme',t),await rest(150);
+              flips.length=0;render=now;
+              for(const s of held)render(s),await rest(30);
+              window.answers=held.map(s=>s.prefs.theme).join()})()""")
+            app.check("window.answers")
+            assert j("answers") == "rokusho,gunjo,rokusho", j("answers")
+            assert j("prefs.theme==='rokusho'") and not j("flips"), j("flips")
+            time.sleep(0.6)
+            j("choose('theme','asagi')")
+            app.check("state.prefs.theme==='asagi'")
+            time.sleep(0.6)
+            # The blossom has five petals. Every page lights more, the last one all.
+            petals = "[...document.querySelectorAll('#letter .steps .blossom path')].map(p=>+p.matches('.on'))"
+            assert j(petals) == [1, 0, 0, 0, 0], j(petals)
+            assert not j("document.querySelector('#letter .steps i')")
+            turn(app, lambda: key(app, "Enter", 13, "\r"), 1)
+            assert j(petals) == [1, 1, 1, 0, 0], j(petals)
+            swap(app, "tabs", "choose('tabs','top')", ["at the side", "along the top"])
+            swap(app, "tabs", "choose('tabs','side')", ["at the side", "along the top"])
+            print("PASS words change in place, with nothing moving up or down")
             for value, test in [("top", "TOP()"), ("side", "!TOP()")]:
                 click(app, f"#letter [data-k=tabs][data-v={value}]")
                 app.check(test)
-            turn(app, lambda: click(app, "#letter .back"), 1)
+            turn(app, lambda: click(app, "#letter .back"), 0)
+            turn(app, lambda: click(app, "#letter .next"), 1)
             turn(app, lambda: click(app, "#letter .next"), 2)
-            turn(app, lambda: click(app, "#letter .next"), 3)
+            assert j(petals) == [1, 1, 1, 1, 0], j(petals)
             app.check("document.activeElement.matches('#letter .clarity input')")
             key(app, "ArrowRight", 39)
             app.check(
                 "state.prefs.clarity===51 && settings.querySelector('.clarity input').value==='51'"
             )
-            turn(app, lambda: click(app, "#letter .next"), 4)
-            assert j(marks) == ["on", "on", "on", "on"], j(marks)
+            # The landscape has a ground of its own, so the surface of the window,
+            # which turns dark as the glass gets frosted, never shows at an edge.
+            for value in (0, 100, 51):
+                j(f"choose('clarity',{value})")
+                app.check(f"state.prefs.clarity==={value}")
+                assert j(
+                    "(()=>{const f=document.querySelector('#film'),r=f.getBoundingClientRect(),s=getComputedStyle(f);"
+                    "return r.x<=0&&r.y<=0&&r.right>=innerWidth&&r.bottom>=innerHeight&&s.backgroundImage.startsWith('linear-gradient')&&!/rgba|transparent/.test(s.backgroundImage)})()"
+                ), value
+            turn(app, lambda: click(app, "#letter .next"), 3)
+            assert j(petals) == [1, 1, 1, 1, 1], j(petals)
             assert j(
                 "[...new Set([...document.querySelectorAll('#letter [data-k]')].map(n=>n.dataset.k))].join()==='theme,tabs'"
             )
-            assert j("document.activeElement.matches('#letter .blank input')")
-            assert j(
-                "document.querySelector('#letter .go label').innerText.startsWith('take me to')"
-            )
+            assert j("document.activeElement.matches('#letter .go input')")
+            assert not j("/take me to/i.test(document.body.innerText)")
             print(
-                "PASS ink, tabs and glass clarity, four steps, Back; wind on all 6 turns"
+                "PASS ink, tabs and glass clarity, five petals, Back; wind on all 5 turns"
             )
             print("page turn ms", summary(turns))
 
-            width = "document.querySelector('.blank').offsetWidth"
-            empty = j(width)
-            app.rpc("Input.insertText", text="how cold is the drift ice")
-            assert empty < 480 and j(width) > empty + 100, (empty, j(width))
-            j("document.querySelector('.blank input').select()")
             app.rpc("Input.insertText", text="ftp://nowhere")
             key(app, "Enter", 13, "\r")
             app.check("!!document.querySelector('#go-hint.bad') && state.setup")
@@ -623,14 +672,14 @@ def setup(exe, url):
             words = j("window.wordsDone=true,words")
             assert words["frames"] > 200 and not words["pops"], words
             print("PASS no word of the setup appears or leaves at once:", words["frames"], "frames")
-            j("document.querySelector('.blank input').select()")
+            j("document.querySelector('#letter .go input').select()")
             app.rpc("Input.insertText", text=url)
             key(app, "Enter", 13, "\r")
             app.check(
                 "!state.setup && active().title==='Local fixture' && !letterUI.node"
             )
             assert j("state.prefs.theme==='asagi' && state.prefs.search==='google'")
-            print("PASS take me to: wrong address stays, right address opens")
+            print("PASS last page: wrong address stays, right address opens")
             assert not app.errors, app.errors[:1]
         finally:
             app.cleanup()
@@ -642,13 +691,11 @@ def handoff(exe, url):
         app = App(exe, Path(folder), None, setup=True)
         try:
             reach_setup(app)
-            app.check("!document.querySelector('#letter .begin').inert")
-            for page, selector in enumerate((".begin .btn", ".next", ".next", ".next"), 1):
-                click(app, "#letter " + selector)
+            for page in (1, 2, 3):
+                click(app, "#letter .next")
                 app.check(f"letterUI.at==={page} && !leaves.blowing")
-            app.check(
-                "letterUI.at===4 && document.activeElement.matches('.blank input')"
-            )
+            app.check("document.activeElement.matches('#letter .go input')")
+            field = app.js("JSON.stringify(document.querySelector('#letter .slip').getBoundingClientRect())")
             frames = app.js("""new Promise(done=>{
               const frames=[],start=performance.now();
               let last=start;
@@ -665,6 +712,14 @@ def handoff(exe, url):
                 "!state.setup && active().url==='about:blank' && !letterUI.node && !!document.querySelector('.start form')"
             )
             print("first blank handoff ms", summary(frames))
+            app.check("floeCurve.resting && !document.querySelector('.start').getAnimations({subtree:true}).length")
+            a, b = json.loads(field), json.loads(
+                app.js("JSON.stringify(document.querySelector('.start form').getBoundingClientRect())")
+            )
+            # Same slab, same height. It has only moved over with the page.
+            assert abs(a["y"] - b["y"]) < 1 and a["height"] == b["height"] and a["width"] == b["width"], (a, b)
+            assert not app.js("/take me to/i.test(document.body.innerText)")
+            print("PASS the field of the last page becomes the field of the new tab")
             assert not app.errors, app.errors[:1]
         finally:
             app.cleanup()
@@ -722,8 +777,8 @@ def ui(exe, url):
                 "choose('appearance','light');choose('glass','0');choose('sidebar_mode','push')"
             )
             app.check("prefs.appearance==='light' && !prefs.glass && !glass")
-            j("letterUI.turn(4)")
-            app.check("letterUI.at===4 && !leaves.blowing")
+            j("letterUI.turn(3)")
+            app.check("letterUI.at===3 && !leaves.blowing")
             j('document.querySelector("#letter .next").click()')
             app.check(
                 '!state.setup && scenic && document.activeElement.matches(".start input") && drawer.value===1'
@@ -1122,12 +1177,12 @@ def lifecycle(exe, url):
                 if kind == "window":
                     wait_for(
                         lambda app=app: app.js(
-                            "!!letterUI.node && !letterUI.node.inert && !film.playing"
+                            "letterUI.open && !film.playing"
                         ),
                         40,
                     )
-                    app.js("letterUI.turn(4)")
-                    app.check("letterUI.at===4 && !leaves.blowing")
+                    app.js("letterUI.turn(3)")
+                    app.check("letterUI.at===3 && !leaves.blowing")
                     app.js('document.querySelector("#letter .next").click()')
                     app.check("!state.setup && !film.on && scenic")
                     print("PASS uninterrupted film to interactive letter and new tab")
@@ -1743,6 +1798,183 @@ def tiling(exe, url):
             app.cleanup()
 
 
+def arrange(exe, url):
+    """Tabs change places, tabs of a split stay together, and nothing gets marked."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        j = app.js
+        rest = "floeCurve.resting && !drag && !arranged && views.every(v=>!v.leaving && !v.dropping)"
+        # Tabs as they are seen, from their boxes and not from the state.
+        rows = """[...cells].map(([id,c])=>[id,c.n.getBoundingClientRect()])
+          .sort((a,b)=>TOP()?a[1].x-b[1].x:a[1].y-b[1].y).map(a=>a[0])"""
+        card = """(()=>{const c=document.querySelector('.card').getBoundingClientRect();
+          return [...cells].filter(([,t])=>{const r=t.n.getBoundingClientRect();
+            return r.x>=c.x+2&&r.right<=c.right-2&&r.y>=c.y+2&&r.bottom<=c.bottom-2}).map(a=>a[0])
+            .sort((a,b)=>a-b)})()"""
+
+        def mouse(kind, x, y, **k):
+            app.rpc("Input.dispatchMouseEvent", type=kind, x=x, y=y, **k)
+
+        def center(id):
+            return j(f"(()=>{{const r=cells.get({id}).n.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}})()")
+
+        def lift(id, dx, dy):
+            """Press a tab and carry it by dx, dy in small steps."""
+            x, y = center(id)
+            mouse("mouseMoved", x, y)
+            mouse("mousePressed", x, y, button="left", clickCount=1)
+            for i in range(1, 13):
+                mouse("mouseMoved", x + dx * i / 12, y + dy * i / 12, button="left", buttons=1)
+                time.sleep(0.012)
+            return x + dx, y + dy
+
+        def drop(at):
+            mouse("mouseReleased", *at, button="left", clickCount=1)
+            app.check(rest)
+
+        try:
+            app.attach()
+            app.rpc("Emulation.setFocusEmulationEnabled", enabled=True)
+            app.check("state.tabs.length===4 && " + rest)
+            one, two, three, four = j(rows)
+
+            # 1. a tab moves up, and the others glide out of its way
+            j(f"""window.path=[];(function f(){{path.push(cells.get({two}).n.getBoundingClientRect().y);
+              if(!window.enough)requestAnimationFrame(f)}})();0""")
+            at = lift(four, 0, -76)
+            app.check(f"String({rows})===String([{one},{four},{two},{three}])")
+            app.check("floeCurve.resting")
+            path = j("window.enough=true,path")
+            between = {round(y) for y in path if min(path) + 2 < y < max(path) - 2}
+            assert max(path) - min(path) == 38 and len(between) > 3, (min(path), max(path), between)
+            assert j("state.tabs.map(t=>t.id)") == [one, two, three, four], "moved before it was let go"
+            app.snap("target/arrange-side")
+            drop(at)
+            app.check(f"String(state.tabs.map(t=>t.id))===String([{one},{four},{two},{three}])")
+            assert j(rows) == [one, four, two, three]
+            assert j("state.active") == one, "a drag is not a click"
+            at = lift(four, 0, 76)
+            key(app, "Escape", 27)
+            app.check(rest)
+            time.sleep(0.4)
+            assert j(rows) == [one, four, two, three] == j("state.tabs.map(t=>t.id)")
+            mouse("mouseReleased", *at, button="left", clickCount=1)
+            print("PASS a tab is dragged to a new place, and Escape puts it back")
+
+            # 2. the tabs of a split lie together, wherever they were
+            for id in (two, three, four):
+                j(f"send({{close:{id}}})")
+            j("send({go:" + json.dumps(url) + "})")
+            app.check("state.tabs.length===1 && active().title==='Local fixture' && !active().loading")
+            j("send('new')")
+            app.check("state.tabs.length===2")
+            j("send('settings')")
+            app.check("state.tabs.length===3")
+            j("send('new')")
+            app.check("state.tabs.length===4 && " + rest)
+            page, blank, prefs, last = j("state.tabs.map(t=>t.id)")
+            j(f"send({{select:{page}}});send({{dropTab:{last}}})")
+            app.check("state.panes.length===2 && " + rest)
+            assert j(rows) == [page, last, blank, prefs], j(rows)
+            assert j(card) == [page, last], j(card)
+            j(f"send({{dropTab:{prefs}}})")
+            app.check("state.panes.length===3 && " + rest)
+            assert j(rows) == [page, last, prefs, blank] and j(card) == sorted([page, last, prefs])
+            assert j("cells.get(state.active).select.ariaDescription||cells.get(state.active).select.getAttribute('aria-description')") == "In Split View"
+            time.sleep(0.4)
+            window_shot(app, "target/arrange-split")
+
+            # 3. closing one of three leaves two that fill the window
+            j(f"cells.get({prefs}).close.click()")
+            app.check("state.panes.length===2 && " + rest)
+            seen = j("""views.map(v=>{const r=v.n.getBoundingClientRect();return [v.id,r.x,r.y,r.right,r.bottom]})""")
+            assert [v[0] for v in seen] == [page, last], seen
+            assert all(abs(v[2] - 8) < 1 and abs(v[4] - j("innerHeight") + 8) < 1 for v in seen), seen
+            assert abs(seen[1][1] - seen[0][3] - 8) < 1 and abs(seen[1][3] - j("innerWidth") + 8) < 1, seen
+            assert j("horizontal.hidden") and j(card) == [page, last]
+            print("PASS split tabs share one card, and closing one closes its pane")
+
+            # 4. within the card the panes change places, out of it a tab leaves
+            at = lift(last, 0, -38)
+            app.check(f"String({rows})===String([{last},{page},{blank}])")
+            drop(at)
+            app.check(f"String(state.panes)===String([{last},{page}]) && " + rest)
+            assert j(f"views.find(v=>v.id==={last}).n.getBoundingClientRect().x<views.find(v=>v.id==={page}).n.getBoundingClientRect().x")
+            at = lift(blank, 0, -30)
+            app.check("floeCurve.resting")
+            assert j(rows) in ([last, page, blank], [blank, last, page]), "a card is never cut in two"
+            key(app, "Escape", 27)
+            mouse("mouseReleased", *at, button="left", clickCount=1)
+            app.check(rest)
+            print("PASS panes change places with their tabs, and the card stays whole")
+
+            # 5. nothing gets marked while a divider is dragged
+            with urllib.request.urlopen(f"http://127.0.0.1:{app.port}/json/list") as r:
+                link = next(p["webSocketDebuggerUrl"] for p in json.load(r) if p["url"] == url)
+            shell, web = app.ws, websocket.create_connection(link, suppress_origin=True, timeout=20)
+
+            def inside(expression):
+                app.ws = web
+                try:
+                    return app.js(expression)
+                finally:
+                    app.ws = shell
+
+            inside("document.documentElement.style.setProperty('user-select','auto');0")
+            style = "[getComputedStyle(document.body).userSelect,document.documentElement.style.cssText]"
+            before = inside(style)
+            assert before[0] != "none", before
+            x, y = j("(()=>{const r=vertical.getBoundingClientRect();return [r.x+4,r.y+r.height/2]})()")
+            mouse("mouseMoved", x, y)
+            mouse("mousePressed", x, y, button="left", clickCount=1)
+            for i in range(1, 13):
+                mouse("mouseMoved", x + 14 * i, y + 6 * i, button="left", buttons=1)
+            app.check("holding && splitX.value>560")
+            wait_for(lambda: inside(style)[0] == "none")
+            inside("getSelection().removeAllRanges();0")
+            stopped = inside("!document.body.dispatchEvent(new Event('selectstart',{bubbles:true,cancelable:true}))")
+            assert stopped and j("String(getSelection())") == ""
+            mouse("mouseReleased", x + 168, y + 72, button="left", clickCount=1)
+            app.check("!holding && !gripping() && " + rest)
+            wait_for(lambda: inside(style) == before)
+            web.close()
+            marked = j("[...document.querySelectorAll('body *')].filter(n=>!n.matches('input')&&getComputedStyle(n).userSelect!=='none').length")
+            assert marked == 0, marked
+            print("PASS no text is marked in the chrome or in a page while a divider moves")
+
+            at = lift(page, 0, 76)
+            app.check(f"String({rows})===String([{last},{blank},{page}])")
+            drop(at)
+            app.check("state.panes.length===1 && " + rest)
+            assert j("+getComputedStyle(document.querySelector('.card')).opacity") == 0
+            assert j(rows) == [last, blank, page] == j("state.tabs.map(t=>t.id)")
+            print("PASS a tab pulled out of the card leaves the split")
+
+            # 6. the same in the bar on top
+            j("send({preferences:change('tabs','top')})")
+            app.check("TOP() && tabsUp.value===1 && " + rest)
+            j(f"send({{pin:{blank}}})")
+            app.check(f"state.tabs.find(t=>t.id==={blank}).pinned && " + rest)
+            j(f"send({{select:{last}}});send({{dropTab:{blank}}})")
+            app.check("state.panes.length===2 && " + rest)
+            assert j(rows) == [last, blank, page] and j(card) == sorted([last, blank]), "a pinned tab joins the card"
+            j(f"send({{unsplit:{blank}}})")
+            app.check("state.panes.length===1 && " + rest)
+            assert j(rows) == [blank, last, page], "and goes back to the pins"
+            wide = j(f"cells.get({page}).n.offsetWidth")
+            at = lift(page, -wide - 2, 0)
+            app.check(f"String({rows})===String([{blank},{page},{last}])")
+            app.snap("target/arrange-top")
+            drop(at)
+            app.check(f"String(state.tabs.filter(t=>!t.pinned).map(t=>t.id))===String([{page},{last}])")
+            print("PASS tabs on top are dragged and grouped the same way")
+            assert not app.errors, app.errors[:1]
+        finally:
+            if app.errors:
+                print(str(app.errors)[:900])
+            app.cleanup()
+
+
 def shot(app):
     from PIL import Image
 
@@ -1830,8 +2062,8 @@ def scenery(exe, url):
                 assert sum(ImageStat.Stat(ImageChops.difference(a, b)).mean) > 12
             print("PASS six phases, each with its own light")
 
-            # Everything moves by itself, and the words do not.
-            words = "JSON.stringify(document.querySelector('.start h2').getBoundingClientRect())"
+            # Everything moves by itself, and the field does not.
+            words = "JSON.stringify(document.querySelector('.start form').getBoundingClientRect())"
             for hour in (14, 23):
                 j(f"daylight.preview({hour * 60});sky.clock=8")
                 time.sleep(0.6)
@@ -1847,7 +2079,7 @@ def scenery(exe, url):
                     part = delta.crop(box).point(lambda v: 255 * (v > 3))
                     share = ImageStat.Stat(part).mean[0] / 255
                     assert share > 0.002, (hour, name, share)
-            print("PASS clouds, trees and water move, the words stay still")
+            print("PASS clouds, trees and water move, the field stays still")
 
             app.rpc(
                 "Emulation.setEmulatedMedia",
@@ -1906,6 +2138,7 @@ def main():
     parser.add_argument("--google", action="store_true")
     parser.add_argument("--borders", action="store_true")
     parser.add_argument("--tiling", action="store_true")
+    parser.add_argument("--arrange", action="store_true")
     parser.add_argument("--scenery", action="store_true")
     parser.add_argument("--popups", action="store_true")
     args = parser.parse_args()
@@ -1916,7 +2149,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, scenery, popups)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups)
         if getattr(args, f.__name__)
     ]
     if chosen:

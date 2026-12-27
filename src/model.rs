@@ -94,7 +94,7 @@ pub struct Workspace {
     /// container, which the host passes when a page is created or woken
     /// (macOS `with_data_store_identifier`, Windows profile name).
     pub profile: Option<[u8; 16]>,
-    /// Tabs in insertion order. The model never reorders this vec;
+    /// Tabs in insertion order until [`Browser::arrange`] changes it.
     /// `pinned` is a flag only (hosts typically render pinned tabs first).
     pub tabs: Vec<Tab>,
     /// The focused tab. Always present in `tabs`.
@@ -589,6 +589,33 @@ impl Browser {
         true
     }
 
+    /// Put the tabs of the current workspace in a new order, and its panes as
+    /// well. `tabs` must name every tab once. `panes` may leave out panes that
+    /// are on screen, which takes them out of Split View, but cannot add any.
+    /// Anything else, such as a list from before a tab was opened, changes
+    /// nothing and returns `false`.
+    pub fn arrange(&mut self, tabs: &[TabId], panes: &[TabId]) -> bool {
+        let ws = self.current_mut();
+        let distinct = |ids: &[TabId]| ids.iter().collect::<HashSet<_>>().len() == ids.len();
+        if tabs.len() != ws.tabs.len()
+            || !distinct(tabs)
+            || !ws.tabs.iter().all(|t| tabs.contains(&t.id))
+            || panes.is_empty()
+            || !distinct(panes)
+            || !panes.iter().all(|id| ws.panes.contains(id))
+        {
+            return false;
+        }
+        if !panes.contains(&ws.active) {
+            let i = ws.panes.iter().position(|&p| p == ws.active).unwrap_or(0);
+            ws.active = panes[i.min(panes.len() - 1)];
+        }
+        ws.tabs
+            .sort_by_key(|t| tabs.iter().position(|&id| id == t.id));
+        ws.panes = panes.to_vec();
+        true
+    }
+
     /// Flip `pinned` on tab `id`. Does not reorder `tabs`. Stale id: no-op.
     pub fn toggle_pin(&mut self, id: TabId) {
         if let Some(t) = self.tab_mut(id) {
@@ -778,6 +805,39 @@ mod tests {
         assert_eq!((b.panes(), b.current().active), (&[2][..], 2));
         assert!(!b.unsplit(2), "one pane always stays");
         assert_eq!(b.current().tabs.len(), 3);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn arrange_reorders_tabs_and_panes_or_changes_nothing() {
+        let mut b = Browser::default();
+        for _ in 0..3 {
+            b.new_tab("https://example.org".into());
+        }
+        b.select(1);
+        assert!(b.arrange(&[3, 1, 4, 2], &[1]));
+        assert_eq!(tab_ids(b.current()), [3, 1, 4, 2]);
+        assert!(b.split_tab(2) && b.split_tab(4));
+        assert_eq!((b.panes(), b.current().active), (&[1, 2, 4][..], 4));
+        // Panes change places and keep the focus.
+        assert!(b.arrange(&[3, 4, 1, 2], &[4, 1, 2]));
+        assert_eq!((b.panes(), b.current().active), (&[4, 1, 2][..], 4));
+        // One is pulled out of the split, and the focus goes to its neighbor.
+        assert!(b.arrange(&[1, 2, 3, 4], &[1, 2]));
+        assert_eq!((b.panes(), b.current().active), (&[1, 2][..], 1));
+        assert_eq!(b.current().tabs.len(), 4);
+        let snapshot = b.clone();
+        for (tabs, panes) in [
+            (&[1, 2, 3][..], &[1, 2][..]),
+            (&[1, 2, 3, 3], &[1, 2]),
+            (&[1, 2, 3, 99], &[1, 2]),
+            (&[1, 2, 3, 4], &[]),
+            (&[1, 2, 3, 4], &[1, 1]),
+            (&[1, 2, 3, 4], &[1, 3]),
+        ] {
+            assert!(!b.arrange(tabs, panes));
+        }
+        assert_eq!(b, snapshot);
         assert_invariants(&b);
     }
 

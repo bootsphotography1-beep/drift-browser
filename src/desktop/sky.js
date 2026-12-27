@@ -196,7 +196,6 @@ const sky = (() => {
       [mine, other] = (night ? inks.reverse() : inks).map((ink) => ratio(luminance(ink), behind)),
       flip = mine < 3 && other > mine;
     shade(dim);
-    panes.style.setProperty("--say", inks[+flip]);
     disagree(on && flip);
   }
   const shade = (node) => put(node, { backgroundColor: VEIL, opacity: shadeOf(daylight.now) });

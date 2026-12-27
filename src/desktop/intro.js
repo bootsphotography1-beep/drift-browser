@@ -16,9 +16,8 @@ const film = (() => {
     WET = 0.996,
     COUNT = 46,
     SMALL = 0.62; // floe, next to the kanji
-  const n = el('<div id="film" aria-hidden="true" hidden><canvas class="air"></canvas><div class="mist"></div></div>'),
+  const n = el('<div id="film" aria-hidden="true" hidden><canvas class="air"></canvas></div>'),
     air = n.firstChild,
-    haze = n.lastChild,
     tintWash = el('<div class="tint-wash" aria-hidden="true"></div>'),
     dim = el('<i class="sky-dim"></i>'),
     c = air.getContext("2d"),
@@ -38,13 +37,10 @@ const film = (() => {
     light = ratio(0), // the ink thins and lets the evening through
     dive = ratio(1), // the camera, from the paper to its last position
     cover = ratio(0), // the paper itself
-    veil = ratio(0), // mist behind the setup's words
     fresh = ratio(1), // a newly painted landscape
     wind = ratio(0), // petals
     lookX = ratio(0), // where the camera leans once it has arrived, in window widths
     lookY = ratio(0);
-  haze.style.opacity = 0;
-  haze.style.visibility = "hidden";
   air.before(tintWash, dim);
   let land = null,
     old = null,
@@ -112,6 +108,8 @@ const film = (() => {
     dropLand(old);
     old = land;
     land = next;
+    n.style.setProperty("--ground", `linear-gradient(${next.p.sky[2]} 55%,${next.p.deep} 72%)`);
+    n.classList.add("grounded");
     paintedNight = dark;
     if (theme === prefs.theme) colors = inked(next.p);
     if (!reduced() && !sprites?.length) scatter();
@@ -543,8 +541,6 @@ const film = (() => {
     if (petals && !trial && !playing && e === 1 && !solid)
       scene.ambient(c, { x: (lookX.value * W) / 6, y: (lookY.value * H) / 6, w: W, h: H }, dpr, breath);
     if (petals && !trial) drawPetals(0.16, front || 9, vx, vy);
-    const v = veil.value;
-    put(haze, { opacity: v, visibility: v > 0.002 ? "visible" : "hidden" });
   }
 
   // Ink with one wet edge, drawn from the left up to t.
@@ -675,7 +671,6 @@ const film = (() => {
     if (again) {
       // The paper comes back over the evening before the camera does.
       wind.to(0, "step");
-      veil.to(0, "step");
       await cover.to(1, "glass");
       if (gone()) return;
       if (ready && !clumps?.length) scatter();
@@ -684,7 +679,7 @@ const film = (() => {
       rehearsed = false;
       rehearse().then(() => (rehearsed = true));
     }
-    for (const s of [gust, dive, wind, veil]) s.set(0);
+    for (const s of [gust, dive, wind]) s.set(0);
     closed = false;
     title.hidden = false;
     draw();
@@ -719,7 +714,8 @@ const film = (() => {
   function dismissSkip() {
     if (skip.hidden || skip.inert) return;
     skip.inert = true;
-    skip.animate([{ opacity: 1 }, { opacity: 0 }], reduced() ? FADE : { duration: 360, easing: floeCurve.CSS }).onfinish = () => {
+    // It may still be on its way in.
+    skip.animate({ opacity: [getComputedStyle(skip).opacity, 0] }, reduced() ? FADE : { duration: 360, easing: floeCurve.CSS }).onfinish = () => {
       skip.hidden = true;
       skip.inert = false;
     };
@@ -745,7 +741,7 @@ const film = (() => {
     breathe();
     leavePaper(done, take);
   }
-  // The poem starts on an empty stage, not over the last word of the film.
+  // The setup starts on an empty stage, not over the last word of the film.
   async function leavePaper(done, mine) {
     for (const from = performance.now(); cover.value > 0.06 && take === mine && performance.now() - from < 1600; ) await nextFrame();
     done();
@@ -793,6 +789,7 @@ const film = (() => {
     dropLand(draft);
     scene.clearCache();
     tintWash.style.opacity = "0";
+    n.classList.remove("grounded");
     ready = false;
     paintedNight = null;
     toneNight = null;
@@ -811,7 +808,6 @@ const film = (() => {
   night.addEventListener("change", () => n.hidden || paint());
   skip.onclick = cut;
   return {
-    veil,
     play,
     still,
     cut,

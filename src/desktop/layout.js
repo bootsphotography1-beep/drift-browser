@@ -11,6 +11,7 @@ const RAIL = 8,
   HEAD = 50,
   STRIP = 44,
   EDGE = 8,
+  BAND = 30, // the row of the traffic lights on macOS
   UNIT = 1000; // one pane slot, so a spring rests within a fraction of a pixel
 const toggle = $("toggle");
 const wideRail = () => Math.min(256, innerWidth - 32);
@@ -150,7 +151,10 @@ window.samplePage = (id,epoch,data) => {
 };
 function materialAt(peeking,side) {
   const web = views.filter(v=>v.kind==="web" && !v.leaving);
-  const active = peeking && glass && web.length;
+  // The host can lift the sidebar over pages, and only the sidebar. A pane that
+  // the chrome draws itself would vanish, so beside one the pages make way.
+  const local = state.mac && views.some(v=>v.kind && v.kind!=="web");
+  const active = peeking && glass && web.length && !local;
   let value = 0;
   if (state.mac) {
     value = active ? Math.round(side) : 0;
@@ -395,14 +399,17 @@ function layout() {
     const title = state.tabs.find((t) => t.id === guest)?.title;
     if (zone.textContent !== title) zone.textContent = title;
   }
-  // One web page fills the window. Tiles and Settings float on the glass.
+  // One page fills the window. On macOS that goes for a new tab and Settings
+  // too: a rounded corner would lie across the traffic lights. Tiles float.
   const alone = state.tabs.find((t) => t.id === state.panes[0])?.url,
-    flush = state.mac && count === 1 && guest === null && alone !== "about:blank" && alone !== "floe:settings";
-  const gap = flush ? 0 : EDGE;
+    single = state.mac && count === 1 && guest === null,
+    flush = single && alone !== "about:blank" && alone !== "floe:settings";
+  const gap = single ? 0 : EDGE;
   if (count !== tiles || guest !== null || inset.moving) aim(inset, gap, floeCurve.MS.page);
   else if (inset.target !== gap) inset.set(gap);
   tiles = count;
   document.body.classList.toggle("flush", flush);
+  document.body.classList.toggle("single", single);
   aim(zoned, guest !== null || views.some((v) => v.dropping) ? 1 : 0, "menu");
   document.body.classList.toggle("full", !!drag?.over && count === 4);
   if (!state.setup)
@@ -433,7 +440,8 @@ function rectOf([l, t, r, b], area, fx, fy) {
 }
 function area(open, up, wide, gap) {
   const x = gap + (wide - gap) * open * (1 - up),
-    y = mix(gap, HEAD + STRIP, up);
+    // Tiles start under the traffic lights, unless the sidebar is there for them.
+    y = mix(state.mac ? gap * mix(BAND / EDGE, 1, open) : gap, HEAD + STRIP, up);
   return { x, y, w: innerWidth - x - gap, h: innerHeight - y - gap };
 }
 const sideMat = $("mat-side"),
@@ -505,7 +513,8 @@ function drawPages(side, wide) {
     dpr = devicePixelRatio || 1,
     snap = held ? (x) => Math.round(x * dpr) / dpr : Math.round,
     right = main.x + main.w,
-    bottom = main.y + main.h;
+    bottom = main.y + main.h,
+    round = state.mac ? +((14 * clamp(inset.value / EDGE)).toFixed(1)) : 14;
   // WebKit takes a new size at once, under a picture of the old layout. The
   // picture dissolves while everything else moves.
   if (state.mac) {
@@ -542,8 +551,9 @@ function drawPages(side, wide) {
       transform: at2(x, y),
       visibility: b.e - b.l > 0.5 && b.d - b.u > 0.5 ? "visible" : "hidden",
       clipPath: trimmed
-        ? `inset(${cut.map((c) => c.toFixed(2) + "px").join(" ")} round ${b.l > b.x + 0.6 ? "0 14px 14px 0" : "14px"})`
+        ? `inset(${cut.map((c) => c.toFixed(2) + "px").join(" ")} round ${b.l > b.x + 0.6 ? `0 ${round}px ${round}px 0` : round + "px"})`
         : "",
+      borderRadius: state.mac ? round + "px" : "",
     });
     // A centered page stays centered in what can be seen of it.
     return { x: (r.w - v.W) / 2, y: (r.h - v.H) / 2 };
@@ -573,7 +583,7 @@ function drawPages(side, wide) {
         u = clamp(Math.round(b.u) - y, 0, H),
         e = clamp(Math.round(Math.min(b.e, right)) - x, l, W),
         d = clamp(Math.round(Math.min(b.d, bottom)) - y, u, H);
-      const placed = { id: v.id, x, y, width: W, height: H, clip: [l, u, W - e, H - d] };
+      const placed = { id: v.id, x, y, width: W, height: H, clip: [l, u, W - e, H - d], round };
       if (state.mac && held && !v.leaving && !gripping())
         placed.goal = [Math.round(size.w), Math.round(size.h), +wash.value.toFixed(3)];
       boxes.push(placed);
@@ -617,6 +627,20 @@ function drawZone() {
   });
 }
 
+/* Nothing gets marked while something is dragged across the pages. */
+let holding = false;
+function hold(on) {
+  if (on === holding) return;
+  holding = on;
+  document.body.classList.toggle("holding", on);
+  send({ hold: on });
+}
+addEventListener("selectstart", (e) => holding && e.preventDefault(), true);
+// The glass around the tiles moves the window, as a title bar does.
+$("surface").onmousedown = (e) => {
+  if (state?.mac && e.clientY < main.y) topBar.onmousedown(e);
+};
+
 /* ---------- dividers ---------- */
 const axis = (grip) => (grip === vertical ? splitX : splitY);
 function ratio(grip, value, ms) {
@@ -630,10 +654,17 @@ for (const grip of [vertical, horizontal]) {
     if (e.button !== 0) return;
     grip.setPointerCapture(e.pointerId);
     panes.classList.add("resizing");
+    hold(true);
+  };
+  // Pressing a divider starts no selection. It still takes the keyboard.
+  grip.onmousedown = (e) => {
+    e.preventDefault();
+    grip.focus({ preventScroll: true });
   };
   // 1:1 while held, soft past the limits, then back to the nearest one.
   grip.onlostpointercapture = () => {
     panes.classList.remove("resizing");
+    hold(false);
     ratio(grip, axis(grip).value / 10, floeCurve.MS.row);
   };
   grip.onpointermove = (e) => {
@@ -693,21 +724,68 @@ function pickUp() {
   ghost.replaceChildren(cell.mark.cloneNode(true), text("span", cell.label.textContent));
   ghost.firstChild.removeAttribute("style");
   ghost.style.width = width + "px";
-  Object.assign(drag, { moved: true, grabX: drag.x - r.x, grabY: drag.y - r.y });
+  Object.assign(drag, { moved: true, width, grabX: Math.min(drag.x - r.x, width - 16), grabY: drag.y - r.y });
   carry.s.set(1);
   carry.s.to(reduced() ? 1 : 1.03, "press");
   carry.o.to(1, "press");
   cell.o.to(0.44, "menu");
   document.body.classList.add("dragging");
+  hold(true);
+  requestAnimationFrame(creep);
 }
-function endDrag(dropped) {
+// Open the place in the list that the tab in the hand is nearest to.
+function sortDrag() {
+  if (!drag?.moved) return;
+  if (drag.over || !cells.has(drag.id)) return rearrange(null);
+  const list = tabList.getBoundingClientRect();
+  rearrange(placeNear(drag.id, carry.x.value + drag.width / 2 - list.x, carry.y.value + 18 - list.y));
+}
+// A long list scrolls while the tab is held near one of its ends.
+function creep() {
+  if (!drag?.moved) return;
+  requestAnimationFrame(creep);
+  const last = drag.trail.at(-1),
+    list = $("scroll"),
+    r = list.getBoundingClientRect(),
+    top = TOP(),
+    at = last && (top ? last.x : last.y),
+    [from, to] = top ? [r.left, r.right] : [r.top, r.bottom],
+    near = Math.min(36, (to - from) / 4);
+  if (!last || drag.over) return;
+  const push = at < from + near ? at - from - near : at > to - near ? at - to + near : 0,
+    was = top ? list.scrollLeft : list.scrollTop;
+  if (!push) return;
+  list.scrollBy(top ? clamp(push / 3, -12, 12) : 0, top ? 0 : clamp(push / 3, -12, 12));
+  if ((top ? list.scrollLeft : list.scrollTop) !== was) sortDrag();
+}
+// The list keeps its new order until the host has it as well.
+let settling;
+function keepOrder(id) {
+  const { tabs, panes } = arranged || {},
+    { grid, rest } = listed(state.tabs, null);
+  if (!tabs || String(tabs) + "|" + panes === String([...grid, ...rest]) + "|" + state.panes) return void (arranged = null);
+  const mine = arranged;
+  send({ arrange: [tabs, panes] });
+  clearTimeout(settling);
+  settling = setTimeout(() => {
+    if (arranged !== mine || drag) return;
+    arranged = null;
+    renderTabs();
+  }, 700);
+}
+function endDrag(dropped, sorted) {
   if (!drag) return;
   const d = drag;
   drag = null;
   document.body.classList.remove("dragging");
+  hold(false);
   if (d.moved) {
+    if (sorted) keepOrder(d.id);
+    else arranged = null;
     const cell = d.cell,
-      back = cells.get(d.id) === cell && cell.n.getBoundingClientRect(),
+      g = cells.get(d.id) === cell && tabGeometry().get(d.id),
+      list = tabList.getBoundingClientRect(),
+      back = g && { x: list.x + g.x, y: list.y + g.y },
       [vx, vy] = release(d);
     carry.s.to(1, "press");
     if (dropped || !back) {
@@ -759,10 +837,11 @@ tabList.onpointermove = (e) => {
   }
   carry.x.set(e.clientX - drag.grabX);
   carry.y.set(e.clientY - drag.grabY);
-  const over = inViewport(e);
-  if (over === drag.over) return;
+  const over = inViewport(e),
+    crossed = over !== drag.over;
   drag.over = over;
-  layout();
+  sortDrag();
+  if (crossed) layout();
 };
 tabList.onpointerup = (e) => {
   if (!drag || drag.pointer !== e.pointerId) return;
@@ -786,10 +865,10 @@ tabList.onpointerup = (e) => {
       layout();
     }, 600);
   }
-  endDrag(fits);
+  endDrag(fits, moved && !drop);
   if (drop) send({ dropTab: id });
 };
-tabList.onlostpointercapture = tabList.onpointercancel = cancelDrag;
+tabList.onlostpointercapture = tabList.onpointercancel = () => cancelDrag();
 window.addEventListener("blur", cancelDrag);
 
 if (floating) {

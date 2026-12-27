@@ -1,0 +1,9 @@
+<title>Fields</title><style>*{margin:0}input,p{display:block;width:300px;height:50px;box-sizing:border-box}</style>
+<input id=plain><input id=secret type=password><input id=own><p id=words>Drift ice moves with wind and current.</p>
+<script>
+let keys = [], undone = 0, passkey = "";
+addEventListener("keydown", e => e.metaKey && keys.push((e.shiftKey ? "shift " : "") + e.key.toLowerCase()));
+// Like an editor that keeps a history of its own.
+own.onkeydown = e => { if (e.metaKey && e.key === "z") { e.preventDefault(); undone++; } };
+navigator.credentials.get({ publicKey: { challenge: new Uint8Array(16) } }).then(() => passkey = "given", e => passkey = e.name);
+</script>

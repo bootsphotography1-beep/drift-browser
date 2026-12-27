@@ -1,6 +1,6 @@
-/* The setup over the film's evening: a poem, three pages on one sheet of glass,
-   and a last page without any. Sheet, pages and buttons share one box, so
-   nothing but the words changes place when a page turns. */
+/* The setup over the film's evening: three pages on one sheet of glass, and a
+   last page with the search field of a new tab. Sheet, pages and buttons share
+   one box, so nothing but the words changes place when a page turns. */
 .preparing-tab > .pane {
   width: 80%;
   height: 90%;
@@ -14,12 +14,6 @@
 .preparing-tab #scenery {
   animation: prepare-evening .8s var(--s);
   transform: scale(1.025);
-}
-/* At this endpoint the outgoing mask is completely opaque. Compile both
-   directions while the poem is at rest, before the first page moves. */
-.preparing-tab #letter .poem {
-  mask-image: linear-gradient(90deg, transparent 46%, #000 54%);
-  mask-position: 100% 0;
 }
 @keyframes prepare-evening {
   from { opacity: .1; filter: blur(26px) saturate(1.2) }
@@ -74,17 +68,6 @@
   opacity: 0;
   transition: opacity 220ms cubic-bezier(.65, 0, .35, 1);
 }
-#film .mist {
-  inset: 0;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  -webkit-mask-image: none;
-  mask-image: none;
-  /* A dark window has turned its daylight down already and needs less of it. */
-  background: radial-gradient(48% 42% at 50% 50%, color-mix(in srgb, var(--canvas) var(--mist), transparent), color-mix(in srgb, var(--canvas) calc(var(--mist) * .6), transparent) 58%, transparent);
-  --mist: 74%;
-}
-[data-night] #film .mist { --mist: 40% }
 #letter .sheet .fall {
   box-shadow: 0 2px 4px var(--shadow), 0 50px 90px -40px var(--fall), 0 20px 44px -22px var(--fall);
 }
@@ -113,7 +96,7 @@
   transform: translateX(12px);
 }
 /* Glass under a faint parent sees nothing and is skipped, so it is faint itself. */
-#letter .sheet.ready {
+#letter :is(.sheet, .slip).ready {
   opacity: 1 !important;
   transform: translateY(10px);
   --on: 0.006 !important;
@@ -139,12 +122,17 @@
   text-wrap: pretty;
   color: var(--ink);
 }
-/* The words that can change are set in italics, as in a printed poem. */
-#letter .w {
+/* The words that can change are set in italics. A full stop stays with its word. */
+#letter .phrase {
+  white-space: nowrap;
+}
+#letter :is(.w, .tail) {
   display: inline-block;
+}
+#letter .w {
   color: var(--accent);
 }
-#letter :is(.w:not([lang]), em) {
+#letter .w:not([lang]) {
   font-style: italic;
 }
 /* Kanji fill their whole square. A little smaller, they stand as tall as the
@@ -430,168 +418,74 @@
   box-shadow: inset 0 1px #ffffff2e, 0 10px 18px -12px var(--ink);
   color: var(--canvas);
 }
+/* A cherry blossom. One petal turns pink with every page. */
 #letter .steps {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-#letter .steps i {
-  position: relative;
-  width: 26px;
-  height: 2px;
-  border-radius: 1px;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--ink) 20%, transparent);
-}
-#letter .steps i::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--ink);
-  transform: translateX(-101%);
-  transition: transform 0.42s var(--s) 0.2s;
-}
-#letter .steps .on::after {
-  transform: none;
-}
-
-/* ---------- the poem ---------- */
-#letter .poem .in {
-  align-items: center;
-  justify-content: center;
-  height: var(--h);
-  margin: 0;
-  width: min(1120px, calc(100vw - 32px));
-  padding: 0;
-}
-#letter .lines {
   display: grid;
-  width: 100%;
-  font-size: clamp(30px, min(5.7vw, 10vh), 72px);
-  font-weight: 400;
-  line-height: 1.15;
-  text-align: center;
+  place-items: center;
 }
-#letter .lines p {
-  grid-area: 1/1;
-  align-self: center;
-  font: inherit;
-  letter-spacing: inherit;
-  color: var(--ink);
-  text-wrap: normal;
-}
-#letter .begin {
-  position: absolute;
-  top: calc(50% + clamp(56px, 11.5vh, 98px));
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px 12px;
-  opacity: 0;
-}
-#letter .begin .txt {
-  padding: 0 16px;
-  color: var(--ink);
-}
-#letter .skip {
-  position: absolute;
-  right: 22px;
-  bottom: 18px;
-  height: 40px;
-  padding: 0 16px;
-  border-radius: 12px;
-  color: #fbf4ea; /* it stands in the dark grass at the foot, by day and by night */
-  transition: background-color 0.2s var(--s);
-}
-@media (hover: hover) and (pointer: fine) {
-  #letter .skip:hover {
-    background: #ffffff24;
-  }
-}
-
-#letter .lines .ink {
-  display: inline-block;
-}
-
-/* ---------- take me to ---------- */
-#letter .go .in {
-  justify-content: center;
-  height: var(--h);
-  margin: 0;
-  width: min(1120px, calc(100vw - 48px));
-  padding-inline: 0;
-  padding-top: 0;
+#letter .steps svg {
+  width: 32px;
+  height: 32px;
   overflow: visible;
 }
-#letter .go label {
+#letter .steps path {
+  fill: var(--ink);
+  opacity: 0.2;
+  transition: fill 0.5s var(--s) 0.2s, opacity 0.5s var(--s) 0.2s;
+}
+#letter .steps .on {
+  fill: light-dark(#dd7d99, #f2a9bd);
+  opacity: 1;
+}
+
+/* ---------- the last page ---------- */
+/* The field of a new tab, where a new tab has it. The setup ends and it stays.
+   Its glass is a slab of its own under the page, like the sheet: a backdrop sees
+   nothing through a page that is masked while it turns. */
+#letter :is(.slip, .go form) {
+  --fw62: min(620px, 90vw);
+  position: absolute;
+  top: calc(46.5vh - 31px);
+  left: calc(50% - var(--fw62) / 2);
+  width: var(--fw62);
+  height: 62px;
+  border-radius: 20px;
+}
+#letter .slip {
+  isolation: isolate;
+  pointer-events: none;
+}
+#letter .go form {
   display: flex;
-  align-items: baseline;
-  justify-content: center;
-  gap: 0.26em;
-  font-size: clamp(32px, min(6.4vw, 10.8vh), 72px);
-  font-weight: 400;
-  line-height: 1.2;
-  white-space: nowrap;
-  color: var(--ink);
+  align-items: center;
+  gap: 14px;
+  padding: 0 22px;
+  font: var(--fw) 17px/24px var(--fu);
 }
-/* The blank is as long as an empty line on paper and grows with the words. */
-#letter .blank {
-  position: relative;
-  display: inline-grid;
-  flex: 0 1 auto;
-  min-width: 5.9em;
-  max-width: 100%;
-}
-#letter .blank > * {
-  grid-area: 1/1;
+#letter .go input {
+  flex: 1;
   min-width: 0;
-  font: inherit;
-  font-style: italic;
-  letter-spacing: inherit;
-}
-#letter .size {
-  padding-right: 0.16em;
-  overflow: hidden;
-  visibility: hidden;
-  white-space: pre;
-}
-/* An empty line still has a baseline. */
-#letter .size::before {
-  content: "\200b";
-}
-#letter .blank input {
-  /* Only the words decide how long the line is. */
-  width: 0;
-  min-width: 100%;
-  padding-right: 0.18em;
+  height: 100%;
   outline: 0;
-  color: var(--accent);
-  caret-color: var(--accent);
+  text-overflow: ellipsis;
+  -webkit-user-select: text;
   user-select: text;
 }
-#letter .blank::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: 0.15em;
-  left: 0;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--ink);
-  transition: background-color 0.24s var(--s);
-}
-#letter .blank:focus-within::after {
-  background: var(--accent);
-}
-#letter .go .in {
-  position: relative;
+#letter .go input::placeholder {
+  color: var(--glass-muted);
+  opacity: 1;
 }
 #letter .go p {
-  margin-top: 22px;
+  position: absolute;
+  top: calc(46.5vh + 45px);
+  max-width: min(620px, 90vw);
+  margin: 0;
   text-align: center;
-  color: var(--ink);
 }
 #letter .go .bad {
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--canvas) 86%, transparent);
   color: var(--danger);
   font-weight: 600;
 }
@@ -606,12 +500,6 @@
 }
 
 @media (max-width: 700px) {
-  #letter .go label {
-    flex-wrap: wrap;
-  }
-  #letter .blank {
-    flex: 1 1 100%;
-  }
   #letter .foot {
     grid-template-columns: auto 1fr auto;
   }
@@ -659,10 +547,9 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  #letter .steps i::after,
+  #letter .steps path,
   #letter .inks :is(.opt, .sw),
-  #letter .shot,
-  #letter .blank::after {
+  #letter .shot {
     transition: none;
   }
 }

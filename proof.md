@@ -521,3 +521,18 @@ On both systems, in Personal and in a container, a page signs in with a page on 
 `cargo fmt --check`, clippy with `-D warnings` and tests pass (78 + 15 on Windows, 78 + 19 on macOS 27). All 12 UI suites pass on the Windows release build. `tools/macos-popups.sh` passed three times on macOS 27, once with `live`: Google showed its sign-in form without `disallowed_useragent`, and Apple's sign-in page loaded.
 
 Not checked: signing in with a real account, a real site's "Sign in with Apple" button, passkeys and security keys, popups on the Mac's real screen (it was locked), several screens and full screen.
+
+## Setup, splits, edit keys and passkeys on the Mac, 27 December 2026
+
+Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `30e2e61`
+
+- **Setup** starts at the ink. The old word was laid over the new one from the wrong corner, and a late answer from the host could bring it back for a moment. Now neither moves (0 px in four changes on the Mac, about 40 frames each) and choices are numbered. The blossom lights 1, 3, 4 and 5 petals.
+- **Dark bar at the bottom.** Not reproduced on this build or on `30e2e61`, at any glass level or window size tried. The film now has an opaque ground of its own, so the dark surface of the window can no longer show under it.
+- **Top left corner.** A single page or Settings fills the window to its edges. Tiles begin below the traffic lights when the sidebar is hidden, and native pages have the same round corners as local ones.
+- **Splits.** The dark pane after closing Settings came from the floating sidebar on the Mac, which hid every pane that was not a web page. Tabs of a split share one card. Tabs can be dragged in the sidebar and the top bar. Real drags of a divider and a tab on the Mac marked no text.
+- **Edit keys.** ⌘A, C, V, X, Z and ⇧⌘Z work in a page, a password field, a popup and floe's own field, and a page sees each once. The first version did nothing in pages, because tao's view answered for the page. `tools/macos-popups.sh` found that.
+- **Google's second step.** The Bluetooth error needs an entitlement from Apple to fix fully. Until then floe says that it has no passkeys. See `docs/architecture.md`.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (79 + 15 on Windows, 79 + 20 on macOS 27). All 13 UI suites pass on the Windows release build, `--arrange` being new. `--setup` failed now and then under load until choices were numbered, and then passed three times. `tools/macos-popups.sh` passes, also with `live`.
+
+Not checked: a real Google account with 2-Step Verification, the dark bar on the screen where it was seen, the keys in an active window with a physical keyboard, a physical trackpad and VoiceOver.

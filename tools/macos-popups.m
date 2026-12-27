@@ -1,5 +1,6 @@
 // Run with tools/macos-popups.sh. Loaded into a debug build of floe, it presses
-// the buttons of tools/fixtures/site.html with real events.
+// the buttons of tools/fixtures/site.html with real events, and the keys of the
+// Edit menu in the fields of tools/fixtures/fields.html.
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
@@ -161,6 +162,138 @@ static void lifecycle(WKWebView *chrome, NSString *user, NSString *place) {
     printf("PASS popups in %s: opener, message, close, store, user agent, link and ownership\n", place.UTF8String);
 }
 
+// The app never becomes active, so the window with the keyboard is named here.
+// Copies go to a pasteboard of this run and not to the one of whoever uses the Mac.
+static NSWindow *front;
+static NSPasteboard *board;
+static id inFront(id self, SEL name) { return front; }
+static BOOL always(id self, SEL name) { return YES; }
+static BOOL isFront(id self, SEL name) { return self == front; }
+static void keyboard(NSWindow *window) {
+    if (front == window) return;
+    NSWindow *before = front;
+    front = window;
+    [before resignKeyWindow];
+    [window becomeKeyWindow];
+}
+static id general(id self, SEL name) { return board; }
+static id (*anyBoard)(id, SEL, NSString *);
+static id named(id self, SEL name, NSString *which) {
+    return [which isEqual:NSPasteboardNameGeneral] ? board : anyBoard(self, name, which);
+}
+static void command(WKWebView *view, NSString *key, BOOL shift) {
+    int code = [@{@"a": @0, @"c": @8, @"v": @9, @"x": @7, @"z": @6}[key] intValue];
+    onMain(^{
+        [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+            modifierFlags:NSEventModifierFlagCommand | (shift ? NSEventModifierFlagShift : 0)
+            timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber context:nil
+            characters:key charactersIgnoringModifiers:shift ? key.uppercaseString : key
+            isARepeat:NO keyCode:code] atStart:NO];
+    });
+    usleep(150000);
+}
+static void focus(WKWebView *view, NSString *field) {
+    onMain(^{ keyboard(view.window); [view.window makeFirstResponder:view]; });
+    js(view, [NSString stringWithFormat:@"%@.focus();0", field]);
+}
+static void copied(NSString *text) {
+    until([@"copied " stringByAppendingString:text], ^BOOL {
+        return [[board stringForType:NSPasteboardTypeString] isEqual:text]; });
+}
+static void clear(void) { onMain(^{ [board clearContents]; }); }
+
+// Undo, redo, cut, copy, paste and select all in one field of a view.
+static void edits(WKWebView *view, NSString *field, NSString *text) {
+    NSString *(^is)(NSString *) = ^(NSString *value) {
+        return [NSString stringWithFormat:@"%@.value==='%@'", field, value]; };
+    js(view, [NSString stringWithFormat:@"%@.value='%@';0", field, text]);
+    focus(view, field);
+    clear();
+    command(view, @"a", NO); command(view, @"c", NO);
+    copied(text);
+    check(view, is(text));
+    clear();
+    command(view, @"x", NO);
+    copied(text);
+    check(view, is(@""));
+    command(view, @"z", NO); check(view, is(text));
+    command(view, @"z", YES); check(view, is(@""));
+    command(view, @"v", NO); check(view, is(text));
+}
+static void fields(WKWebView *view, NSString *place) {
+    edits(view, @"plain", @"ice floe");
+    NSArray *keys = js(view, @"keys");
+    expect([NSString stringWithFormat:@"the page sees every key once: %@", keys],
+        [keys isEqual:@[@"a", @"c", @"x", @"z", @"shift z", @"v"]]);
+    // A password can be pasted and replaced, and never copied.
+    focus(view, @"secret");
+    command(view, @"v", NO); check(view, @"secret.value==='ice floe'");
+    clear();
+    command(view, @"a", NO); command(view, @"c", NO); command(view, @"x", NO);
+    expect(@"a password stays", [js(view, @"secret.value") isEqual:@"ice floe"]
+        && ![board stringForType:NSPasteboardTypeString]);
+    onMain(^{ [board setString:@"new" forType:NSPasteboardTypeString]; });
+    command(view, @"v", NO); check(view, @"secret.value==='new'");
+    // A page that handles a key itself keeps it.
+    focus(view, @"own");
+    command(view, @"v", NO); check(view, @"own.value==='new'");
+    command(view, @"z", NO); check(view, @"undone===1");
+    expect(@"the menu leaves a handled key alone", [js(view, @"own.value") isEqual:@"new"]);
+    // This build may not use passkeys, so no page hears that it can.
+    check(view, @"passkey==='NotSupportedError' && !('PublicKeyCredential' in window)");
+    printf("PASS edit keys and no passkeys in %s\n", place.UTF8String);
+}
+static void editing(WKWebView *chrome) {
+    onMain(^{
+        board = [NSPasteboard pasteboardWithUniqueName];
+        for (NSString *name in @[@"keyWindow", @"mainWindow"])
+            method_setImplementation(class_getInstanceMethod(NSApplication.class, NSSelectorFromString(name)), (IMP)inFront);
+        method_setImplementation(class_getInstanceMethod(NSApplication.class, @selector(isActive)), (IMP)always);
+        method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(isKeyWindow)), (IMP)isFront);
+        Class boards = object_getClass(NSPasteboard.class);
+        method_setImplementation(class_getInstanceMethod(boards, @selector(generalPasteboard)), (IMP)general);
+        anyBoard = (void *)method_setImplementation(
+            class_getInstanceMethod(boards, @selector(pasteboardWithName:)), (IMP)named);
+        // AppKit adds dictation, emoji and more after these.
+        NSMutableArray *titles = [NSMutableArray new];
+        for (NSMenuItem *item in [NSApp.mainMenu itemWithTitle:@"Edit"].submenu.itemArray
+                ?: NSApp.mainMenu.itemArray.lastObject.submenu.itemArray) [titles addObject:item.title];
+        expect([NSString stringWithFormat:@"the Edit menu: %@", titles],
+            [[titles subarrayWithRange:NSMakeRange(0, MIN(8, titles.count))] isEqual:@[@"Undo", @"Redo", @"", @"Cut", @"Copy", @"Paste", @"Delete", @"Select All"]]);
+    });
+    js(chrome, [NSString stringWithFormat:@"send({go:'http://127.0.0.1:%@/fields'});0", port]);
+    check(chrome, @"active().title==='Fields' && !active().loading");
+    __block WKWebView *page;
+    until(@"the fields", ^BOOL { page = find(mainWindow, ^BOOL(WKWebView *v) {
+        return [v.title isEqual:@"Fields"] && !v.hiddenOrHasHiddenAncestor; }); return page != nil; });
+    fields(page, @"a page");
+    // While a divider or a tab is dragged, nothing in a page can be marked.
+    NSString *mark = @"getSelection().selectAllChildren(words), String(getSelection())";
+    js(chrome, @"hold(true);0");
+    check(page, @"getComputedStyle(words).webkitUserSelect==='none'");
+    js(chrome, @"hold(false);0");
+    check(page, @"getComputedStyle(words).webkitUserSelect!=='none'");
+    expect(@"text can be marked again", [js(page, mark) length] > 0);
+
+    js(chrome, [NSString stringWithFormat:@"send({go:'http://127.0.0.1:%@/site'});0", port]);
+    check(chrome, @"active().title==='Site' && !active().loading");
+    until(@"the site", ^BOOL { page = find(mainWindow, ^BOOL(WKWebView *v) {
+        return [v.title isEqual:@"Site"] && !v.hiddenOrHasHiddenAncestor; }); return page != nil; });
+    js(page, @"sized.onclick=()=>popup=open('/fields','fields',size);0");
+    press(page, 20, 25);
+    __block WKWebView *popup;
+    until(@"the fields in a popup", ^BOOL {
+        popup = popupWindow() ? find(popupWindow(), ^BOOL(WKWebView *v) { return [v.title isEqual:@"Fields"]; }) : nil;
+        return popup != nil; });
+    fields(popup, @"a popup");
+    onMain(^{ [popupWindow() performClose:nil]; });
+    gone();
+    js(chrome, @"send('new');0");
+    check(chrome, @"!!document.querySelector('.start input')");
+    edits(chrome, @"document.querySelector('.start input')", @"ice floe");
+    printf("PASS edit keys in floe's own field\n");
+}
+
 static void live(WKWebView *chrome) {
     js(chrome, [NSString stringWithFormat:@"send({go:'http://127.0.0.1:%@/site'});0", port]);
     check(chrome, @"active().title==='Site' && !active().loading");
@@ -209,6 +342,7 @@ __attribute__((constructor)) static void begin(void) {
         js(chrome, @"send({addWorkspace:['work',null]});0");
         check(chrome, @"state.spaces.at(-1)[1]==='work' && state.current===state.spaces.at(-1)[0]");
         lifecycle(chrome, @"work", @"a container");
+        editing(chrome);
         if ([NSProcessInfo.processInfo.environment[@"FLOE_LIVE"] isEqual:@"live"]) live(chrome);
         js(chrome, @"send({deleteContainer:state.current});0");
         check(chrome, @"state.spaces.length===1");

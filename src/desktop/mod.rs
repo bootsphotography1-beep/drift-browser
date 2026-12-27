@@ -194,8 +194,14 @@ enum Command {
     Layout(Vec<Placement>),
     DropTab(TabId),
     Unsplit(TabId),
+    /// The tabs in their new order, and the panes in theirs.
+    Arrange(Vec<TabId>, Vec<TabId>),
+    /// Something is dragged across the pages, and nothing in them gets marked.
+    Hold(bool),
     Settings,
     Preferences(Preferences),
+    /// Preferences picked by hand, and which pick of that window it is.
+    Choose(Preferences, u32),
     Replay,
     Glass(bool),
     /// The color of the paper, for the outermost pixel of the window.
@@ -288,6 +294,10 @@ struct Bounds {
     height: u32,
     #[serde(default)]
     clip: [u32; 4],
+    /// Corner radius of a tile on macOS. Windows cuts its own.
+    #[serde(default)]
+    #[cfg_attr(windows, allow(dead_code))]
+    round: f64,
 }
 impl Bounds {
     fn rect(self) -> Rect {
@@ -385,6 +395,7 @@ struct Shell {
     placed: Vec<Placement>,
     setup: bool,
     prefs: Preferences,
+    chosen: u32,
     menu: Option<Menu>,
     material: Option<platform::Material>,
     startup_url: Option<String>,
@@ -430,7 +441,9 @@ impl Shell {
         #[cfg(target_os = "macos")]
         let builder = {
             use wry::WebViewBuilderExtDarwin;
-            let builder = WebViewBuilder::new().with_user_agent(platform::DESKTOP);
+            let builder = WebViewBuilder::new()
+                .with_user_agent(platform::DESKTOP)
+                .with_initialization_script_for_main_only(platform::passkeys(), false);
             match profile {
                 Some(key) => builder.with_data_store_identifier(key),
                 None => builder,
@@ -717,7 +730,7 @@ impl Shell {
             "canRestore": self.closed.as_ref().is_some_and(|(id,_)| *id==ws.id),
             "current": ws.id, "active": ws.active, "panes": self.visible(),
             "slots": layout::slots(self.visible().len()),
-            "setup": self.setup, "prefs":self.prefs,
+            "setup": self.setup, "prefs":self.prefs, "chosen": self.chosen,
             "material":self.material.is_some(),"containers":supported,
             "menu":menu, "near": near.collect::<Vec<_>>(),
             "mac": cfg!(target_os="macos"),
@@ -803,8 +816,8 @@ impl Shell {
             x: (size.width - 664).max(0) / 2,
             y: (size.height - 276) / 2,
             width: size.width.clamp(1, 664) as u32,
-            clip: [0; 4],
             height: 276,
+            ..Default::default()
         }
         .rect()
     }
@@ -952,6 +965,7 @@ impl Shell {
                     | Command::DarkMode(_)
                     | Command::Go(_)
                     | Command::Preferences(_)
+                    | Command::Choose(..)
                     | Command::Glass(_)
                     | Command::Edge(_)
                     | Command::Font(_)
@@ -974,6 +988,7 @@ impl Shell {
                 | Command::Glass(_)
                 | Command::Edge(_)
                 | Command::Font(_)
+                | Command::Hold(_)
         ) {
             self.hide_palette()?;
         }
@@ -1061,6 +1076,10 @@ impl Shell {
             Command::Replay => {
                 self.setup = true;
                 self.sync()?;
+            }
+            Command::Choose(prefs, nth) => {
+                self.chosen = nth;
+                self.handle(Event::Command(Command::Preferences(prefs)))?;
             }
             Command::Preferences(prefs) => {
                 let path = preferences::path().ok_or("No preferences directory")?;
@@ -1157,6 +1176,16 @@ impl Shell {
             Command::Unsplit(id) => {
                 if self.model.unsplit(id) {
                     self.sync()?;
+                }
+            }
+            Command::Arrange(tabs, panes) => {
+                self.model.arrange(&tabs, &panes);
+                self.sync()?;
+            }
+            Command::Hold(on) => {
+                let script = format!("({})({on})", include_str!("hold.js").trim_end());
+                for page in self.placed.iter().filter_map(|p| self.pages.get(&p.id)) {
+                    page.view.evaluate_script(&script)?;
                 }
             }
             Command::DropTab(id) => {
@@ -1588,6 +1617,7 @@ fn new_shell(
         idle: Idle::new(Duration::from_secs(120), 2),
         placed: Vec::new(),
         prefs,
+        chosen: 0,
         material,
         menu: None,
         setup: !prefs.onboarded,
@@ -1717,7 +1747,10 @@ pub fn run() -> Result<()> {
                 if matches!(event, Event::Command(Command::Motion(_))) {
                     *flow = ControlFlow::Poll;
                 }
-                let saved = matches!(event, Event::Command(Command::Preferences(_)));
+                let saved = matches!(
+                    event,
+                    Event::Command(Command::Preferences(_) | Command::Choose(..))
+                );
                 #[cfg(windows)]
                 let result = match event {
                     Event::Asked => shell.answer(target),

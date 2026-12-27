@@ -8,6 +8,8 @@ body {
 }
 body {
   margin: 0;
+  /* WebKit knows only the prefixed name. Words can be marked in fields alone. */
+  -webkit-user-select: none;
   user-select: none;
   --inset: 54px;
   --controls: 126px;
@@ -190,6 +192,7 @@ button svg:not(.dab),
 #address {
   outline: none;
   flex: 1;
+  -webkit-user-select: text;
   user-select: text;
   height: 100%;
 }
@@ -221,13 +224,15 @@ button svg:not(.dab),
   background: transparent;
   border-color: transparent;
 }
-#film,
-#film .mist {
+#film {
   position: absolute;
   inset: 0;
-}
-#film {
   overflow: clip;
+}
+/* The ground of the picture. The surface of the window turns dark as the glass
+   gets frosted, and may not show along an edge the landscape does not cover. */
+#film.grounded {
+  background: var(--ground);
 }
 #panes > :is(#film, #title, #gale) {
   pointer-events: none;
@@ -260,15 +265,6 @@ button svg:not(.dab),
   [data-film] {
     display: none;
   }
-}
-/* The words are in focus, so the country right behind them is not. A breath of
-   paper in the blur keeps them easy to read. */
-/* Larger than the window, so it has faded out completely before its own edge. */
-#film .mist {
-  inset: -20%;
-  background: radial-gradient(34% 30% at 50% 50%, color-mix(in srgb, var(--canvas) 66%, transparent), color-mix(in srgb, var(--canvas) 48%, transparent) 55%, transparent);
-  backdrop-filter: blur(17px) saturate(1.2);
-  mask-image: radial-gradient(44% 40% at 50% 50%, #000 42%, rgb(0 0 0/0.6) 68%, transparent);
 }
 #title {
   position: absolute;

@@ -402,7 +402,7 @@ window.render = (next) => {
   const prev = state;
   state = next;
   if (prev && prev.prefs.theme !== next.prefs.theme) ink();
-  prefs = { ...state.prefs };
+  prefs = newest(state);
   if (state.setup) prefs.onboarded = false;
   root.dataset.theme = prefs.theme;
   root.dataset.font = prefs.font;
@@ -442,6 +442,8 @@ window.render = (next) => {
   }
   if (!prev || prev.prefs.sidebar_mode !== prefs.sidebar_mode || prev.setup !== state.setup)
     railMode = prefs.sidebar_mode === "push" ? "wide" : "hover";
+  // The host has the order that a tab was dropped in.
+  if (arranged && !drag && (prev?.current !== state.current || String(state.tabs.map((t) => t.id)) === String(arranged.tabs))) arranged = null;
   showContainers(!prev);
   renderTabs();
   syncViews(prev);

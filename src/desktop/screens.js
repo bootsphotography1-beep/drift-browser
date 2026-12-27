@@ -46,7 +46,6 @@ async function setup(on) {
   if (reduced()) film.still();
   else await film.play();
   if (generation !== run || !state.setup) return;
-  film.veil.to(0,"brush");
   showLetter();
 }
 function claritySlider() {
@@ -63,7 +62,7 @@ function paintClarity(value, surface = root, solid = value / 100) {
   const own = surface.matches(".pane,.row") ? "--drag" : "--solid";
   if (value === null) surface.style.removeProperty(own);
   else surface.style.setProperty(own, solid);
-  if (surface.matches(".row,.lit,.slide,#field")) return;
+  if (surface.matches(".row,.lit,.card,.slide,#field")) return;
   const amount = (value - 50) / 50;
   // Clear glass over a sky of the other tone would leave its words unreadable.
   const shift = sky.clash ? mix(.1, .18, value / 100) : amount * (amount < 0 ? .4 : .18);
@@ -122,12 +121,17 @@ function change(key, value) {
 /* A choice made by hand. New colors spread from the control that was used, as
    ink does from the point of a brush. */
 let wiping = 0;
+// Choices are numbered, and the host says which one it has seen last. Until that
+// is the newest, its answers are older than what is shown here and are left out.
+let chosen = 0,
+  mine;
+const newest = (next) => ({ ...(chosen && next.chosen !== chosen ? mine : next.prefs) });
 function choose(k, v, from) {
   const act = () => {
-    prefs = change(k, v);
+    prefs = mine = change(k, v);
     if (k === "theme") ink();
     applyPreferences();
-    send({ preferences: prefs });
+    send({ choose: [prefs, ++chosen] });
   };
   // A root snapshot captures every landscape canvas twice on Retina screens.
   // The swatches and tint already animate without freezing the live scene.
@@ -153,7 +157,7 @@ function wireChoices(view) {
   slider.oninput = () => {
     surfaces ??= state.setup
       ? view.querySelectorAll(".sheet > .ice")
-      : document.querySelectorAll(".mat, #surface, .pane.sheet, .set .row, .start .ice, .slab .ice, .lit, #field, #dock .slide");
+      : document.querySelectorAll(".mat, #surface, .pane.sheet, .set .row, .start .ice, .slab .ice, .lit, .card, #field, #dock .slide");
     previewClarity = slider.valueAsNumber;
     slider.setAttribute("aria-valuetext", clarityLabel(previewClarity));
     for (const surface of surfaces) paintClarity(previewClarity, surface);
@@ -188,7 +192,7 @@ function wireChoices(view) {
   });
 }
 function startPage(id) {
-  const page = el(`<div class="start"><div class="col"><h2 class="disp">take me to</h2><form><input aria-label="Search or enter address" placeholder="${ENGINES[prefs.search]} or address" autocomplete="off" spellcheck="false"></form></div></div>`);
+  const page = el(`<div class="start"><div class="col"><form><input aria-label="Search or enter address" placeholder="${ENGINES[prefs.search]} or address" autocomplete="off" spellcheck="false"></form></div></div>`);
   const input = page.querySelector("input");
   const form = page.querySelector("form");
   form.prepend(glyph("search"));
@@ -200,32 +204,25 @@ function startPage(id) {
   };
   return page;
 }
-/* A new tab comes into focus: the words first, then the slab under them. After
-   the setup both are already there. Its last line stays where it is, and the
-   blank thickens into the field. */
+/* A new tab brings in its slab. After the setup the slab is already there, and
+   only glides from the middle of the window to the middle of the page. */
 let handoff = null;
 function arrive(page, quietly) {
-  const words = page.querySelector("h2"),
-    form = page.querySelector("form"),
+  const form = page.querySelector("form"),
     inside = [...form.children].slice(1),
     from = handoff,
     easing = floeCurve.CSS;
   handoff = null;
   if (reduced()) return page.animate({ opacity: [0, 1] }, FADE);
   if (from) return queueMicrotask(() => { // the pane gets its place later in this turn
-    const a = words.getBoundingClientRect(),
-      b = form.getBoundingClientRect(),
-      time = { duration: 820, easing, fill: "backwards" },
-      mid = (r) => [r.x + r.width / 2, r.y + r.height / 2],
-      [ax, ay] = mid(a), [bx, by] = mid(b), [fx, fy] = mid(from.words), [lx, ly] = mid(from.line);
-    words.animate([{ transform: `translate(${fx - ax}px,${fy - ay}px) scale(${from.words.width / a.width})` }, { transform: "none" }], time);
-    form.animate([{ transform: `translate(${lx - bx}px,${ly - by}px) scale(${from.line.width / b.width},.05)` }, { transform: "none" }], time);
-    for (const n of inside) n.animate({ opacity: [0, 0, 1] }, time);
+    const to = form.getBoundingClientRect(),
+      x = from.x + from.width / 2 - to.x - to.width / 2,
+      y = from.y + from.height / 2 - to.y - to.height / 2;
+    form.animate([{ transform: `translate(${x}px,${y}px) scale(${from.width / to.width},1)` }, { transform: "none" }], { duration: 820, easing, fill: "backwards" });
   });
-  const time = { duration: quietly ? 760 : 420, easing, fill: "backwards" };
-  words.animate([{ opacity: 0, ...blurred(12), transform: "translateY(8px)" }, { opacity: 1, ...blurred(0), transform: "none" }], time);
-  form.animate([{ "--on": 0, transform: "translateY(10px) scale(.955,.9)" }, { "--on": 1, transform: "none" }], { ...time, delay: quietly ? 120 : 50 });
-  for (const n of inside) n.animate({ opacity: [0, 0, 1] }, { ...time, delay: quietly ? 120 : 50 });
+  const time = { duration: quietly ? 760 : 420, delay: quietly ? 120 : 50, easing, fill: "backwards" };
+  form.animate([{ "--on": 0, transform: "translateY(10px) scale(.955,.9)" }, { "--on": 1, transform: "none" }], time);
+  for (const n of inside) n.animate({ opacity: [0, 0, 1] }, time);
 }
 function syncMotion() { film.breathe(); }
 document.addEventListener("visibilitychange", syncMotion);

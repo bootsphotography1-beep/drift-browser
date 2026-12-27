@@ -129,6 +129,8 @@ body.mac.glass.flush:not(.native-glass) :is(#mat-side, #mat-top) { background: n
 body.mac.glass.native-glass #mat-side { background: var(--cover); border: 0; border-radius: 0; box-shadow: none }
 body.mac.flush .pane.remote { border-radius: 0; box-shadow: none }
 body.mac.flush .skel { border-radius: 0 }
+/* Settings alone fill the window as a page does. */
+body.mac.single .pane.sheet { box-shadow: none }
 body.mac.flush #mat-side { border: 0; border-radius: 0 }
 body.mac.glass.palette :is(#bar, #menu) { background: var(--cover); -webkit-backdrop-filter: none; backdrop-filter: none }
 body.mac.glass.palette .slab .ice { --tint: var(--cover) }
