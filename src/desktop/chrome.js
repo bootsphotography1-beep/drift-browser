@@ -2,6 +2,7 @@ const glyphNames = {
   back:"arrow-left", forward:"arrow-right", reload:"refresh-cw", close:"x",
   maximize:"square", restore:"square", minimize:"minus", settings:"settings-2",
   split:"columns-2", sidebar:"panel-left", sleep:"history", layers:"globe",
+  next:"skip-forward", sound:"volume-2", muted:"volume-x",
 };
 function glyph(name) {
   const key = glyphNames[name] || name || "search";
@@ -446,6 +447,7 @@ window.render = (next) => {
   if (arranged && !drag && (prev?.current !== state.current || String(state.tabs.map((t) => t.id)) === String(arranged.tabs))) arranged = null;
   showContainers(!prev);
   renderTabs();
+  player.show(state.sound);
   syncViews(prev);
   applyPreferences();
   const tiled = state.panes.length > 1,

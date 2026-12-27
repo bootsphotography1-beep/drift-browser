@@ -2,12 +2,13 @@ use super::{Event, Proxy, Result, TabId};
 use floe::filter::Filter;
 use std::rc::Rc;
 use webview2_com::{
-    take_pwstr, AcceleratorKeyPressedEventHandler, FaviconChangedEventHandler,
-    GetFaviconCompletedHandler, Microsoft::Web::WebView2::Win32::*,
+    take_pwstr, AcceleratorKeyPressedEventHandler, ExecuteScriptCompletedHandler,
+    FaviconChangedEventHandler, FrameCreatedEventHandler, GetFaviconCompletedHandler,
+    IsDocumentPlayingAudioChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
     WebResourceRequestedEventHandler,
 };
 use windows::{
-    core::{w, Interface, PWSTR},
+    core::{w, Interface, BOOL, HSTRING, PWSTR},
     Win32::System::Com::{IStream, STREAM_SEEK_END, STREAM_SEEK_SET},
     Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
 };
@@ -99,6 +100,110 @@ pub fn sample(view: &WebView, proxy: Proxy, id: TabId, epoch: u32) -> Result<()>
         )?;
     }
     Ok(())
+}
+
+/// Tells the shell when a page can be heard, and knows its embedded frames.
+pub struct Ears(Frames);
+type Frames = Rc<std::cell::RefCell<Vec<ICoreWebView2Frame2>>>;
+
+impl Ears {
+    /// None on runtimes before 1.0.1072, where the page's own events have to do.
+    pub fn new(view: &WebView, proxy: Proxy, id: TabId) -> Option<Self> {
+        let core = view.webview().cast::<ICoreWebView2_8>().ok()?;
+        let frames = Frames::default();
+        // Embedded players are on another site, which the page cannot reach.
+        let known = Rc::downgrade(&frames);
+        unsafe {
+            core.add_FrameCreated(
+                &FrameCreatedEventHandler::create(Box::new(move |_, args| {
+                    let (Some(known), Some(args)) = (known.upgrade(), args) else {
+                        return Ok(());
+                    };
+                    let mut known = known.borrow_mut();
+                    known.retain(|frame| {
+                        let mut gone = BOOL::default();
+                        frame.IsDestroyed(&mut gone).is_ok() && !gone.as_bool()
+                    });
+                    known.push(args.Frame()?.cast()?);
+                    Ok(())
+                })),
+                &mut 0,
+            )
+            .ok()?;
+            core.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |view, _| {
+                    let Some(view) = view else { return Ok(()) };
+                    let mut on = BOOL::default();
+                    view.cast::<ICoreWebView2_8>()?
+                        .IsDocumentPlayingAudio(&mut on)?;
+                    let _ = proxy.send_event(Event::Sound(id, on.as_bool()));
+                    Ok(())
+                })),
+                &mut 0,
+            )
+            .ok()?;
+        }
+        Some(Self(frames))
+    }
+}
+
+/// Ask the page to do something with its media, then every frame in it if the
+/// page itself had nothing to do.
+pub fn press(
+    view: &WebView,
+    ears: Option<&Ears>,
+    name: &str,
+    done: impl Fn(bool) + 'static,
+) -> Result<()> {
+    let code = HSTRING::from(super::ask(name));
+    let frames = ears.map(|ears| ears.0.clone()).unwrap_or_default();
+    let done = Rc::new(done);
+    let script = code.clone();
+    let answered = ExecuteScriptCompletedHandler::create(Box::new(move |_, answer| {
+        // Drop the borrow first. A frame may be created while these run.
+        let inside = frames.borrow().clone();
+        if answer == "true" || inside.is_empty() {
+            done(answer == "true");
+            return Ok(());
+        }
+        let left = Rc::new(std::cell::Cell::new((inside.len(), false)));
+        for frame in inside {
+            let (left, done) = (left.clone(), done.clone());
+            let answered = move |yes: bool| {
+                let (count, any) = left.get();
+                left.set((count - 1, any || yes));
+                if count == 1 {
+                    done(any || yes);
+                }
+            };
+            let failed = answered.clone();
+            let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_, answer| {
+                answered(answer == "true");
+                Ok(())
+            }));
+            if unsafe { frame.ExecuteScript(&script, &handler) }.is_err() {
+                failed(false);
+            }
+        }
+        Ok(())
+    }));
+    unsafe { view.webview().ExecuteScript(&code, &answered) }?;
+    Ok(())
+}
+
+/// Mute the whole page, its frames included. False on runtimes that cannot.
+pub fn mute(view: &WebView, on: bool) -> bool {
+    view.webview()
+        .cast::<ICoreWebView2_8>()
+        .is_ok_and(|core| unsafe { core.SetIsMuted(on) }.is_ok())
+}
+
+/// For a page that goes away. Muting works at once, also when its script is busy.
+pub fn silence(view: &WebView) {
+    if !mute(view, true) {
+        let _ = view.evaluate_script(&super::ask("mute"));
+    }
+    let _ = view.evaluate_script(&super::ask("pause"));
 }
 
 /// Put a view above its siblings.

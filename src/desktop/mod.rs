@@ -81,6 +81,7 @@ use floe::{
     layout,
     model::{Browser, TabId, MAX_PANES},
     preferences::{self, Font, Preferences},
+    sound::Sound,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -138,6 +139,9 @@ const SHARPEN: &str = "matchMedia('(prefers-reduced-motion: reduce)').matches||\
 /// Space for the shadow beside the container menu.
 const MENU_ROOM: i32 = 8;
 const TICK: Duration = Duration::from_secs(5);
+/// A closed page may glide away for this long. The chrome stops drawing in a
+/// covered window, so the host does not wait for it.
+const GLIDE: Duration = Duration::from_millis(600);
 
 fn trace(message: &str) {
     if std::env::var_os("FLOE_DIAGNOSTICS").is_some() {
@@ -229,6 +233,21 @@ enum Command {
     /// Where the command view is opaque enough to need glass under it.
     Slab([f64; 6]),
     Font(Font),
+    Media(TabId, Media),
+}
+
+/// The buttons of the mini player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Media {
+    Toggle,
+    Next,
+    Mute,
+}
+
+/// Asks the page in `observe.js`, and answers whether something there did it.
+fn ask(action: &str) -> String {
+    format!("!dispatchEvent(new CustomEvent('floe:media',{{cancelable:true,detail:'{action}'}}))")
 }
 
 fn shortcut(c: char) -> Option<Command> {
@@ -277,6 +296,10 @@ enum Event {
     Sample(TabId, u32, String),
     #[cfg(target_os = "macos")]
     DeleteFailed,
+    /// The engine hears this tab, or no longer does.
+    Sound(TabId, bool),
+    /// Whether the page did what the mini player asked.
+    Did(TabId, &'static str, bool),
     Popup(u32, popup::News),
     /// A link in this tab wants a tab of its own.
     #[cfg(target_os = "macos")]
@@ -339,6 +362,10 @@ struct Snapshot {
 }
 
 struct Page {
+    /// Empty where the engine cannot say what is heard.
+    ears: Option<platform::Ears>,
+    /// When its tab was closed.
+    closed: Option<Instant>,
     frame: platform::Frame,
     /// The tab whose page opened this one and may still talk to it.
     opener: Option<TabId>,
@@ -368,6 +395,15 @@ impl Page {
     }
 }
 
+impl Drop for Page {
+    /// The view belongs to the engine as well, which may hold on to it. Leave it
+    /// with nothing to play.
+    fn drop(&mut self) {
+        platform::silence(&self.view);
+        let _ = self.view.load_url(BLANK);
+    }
+}
+
 /// The command view and the top container menu share one child webview. It is
 /// allocated on first use and kept briefly for repeated commands.
 struct Palette {
@@ -394,6 +430,7 @@ struct Shell {
     model: Browser,
     auto_load_pins: HashSet<TabId>,
     idle: Idle,
+    sound: Sound,
     icons: icons::Icons,
     filter: Rc<Filter>,
     placed: Vec<Placement>,
@@ -492,8 +529,11 @@ impl Shell {
         popup::listen(&view, &self.popups, route.clone(), id, move || {
             Event::Shut(id)
         })?;
+        let ears = platform::Ears::new(&view, route.clone(), id);
         platform::install(&view, self.filter.clone(), route, id)?;
         Ok(Page {
+            ears,
+            closed: None,
             frame: platform::Frame::new(&view)?,
             opener,
             #[cfg(target_os = "macos")]
@@ -616,7 +656,9 @@ impl Shell {
         let protected: Vec<_> = self
             .pages
             .iter()
-            .filter(|(id, p)| p.playing || p.dirty || !p.ready || self.awaited(**id))
+            .filter(|(id, p)| {
+                p.playing || p.dirty || !p.ready || self.awaited(**id) || self.sound.needs(**id)
+            })
             .map(|(&id, _)| id)
             .collect();
         let stale = self
@@ -633,7 +675,21 @@ impl Shell {
                 // Page drops here. The OS can reclaim its renderer.
             }
         }
+        let (pages, model) = (&self.pages, &self.model);
+        self.sound
+            .retain(|id| pages.contains_key(&id) && model.tab(id).is_some());
         !stale.is_empty()
+    }
+
+    /// Drop closed pages that the chrome did not let go of in time. Returns when
+    /// to look again.
+    fn bury(&mut self, now: Instant) -> Option<Instant> {
+        self.pages
+            .retain(|_, p| p.closed.is_none_or(|at| now < at + GLIDE));
+        self.pages
+            .values()
+            .filter_map(|p| Some(p.closed? + GLIDE))
+            .min()
     }
 
     fn persist(&self) -> Result<()> {
@@ -650,6 +706,13 @@ impl Shell {
         let placed = &self.placed;
         self.pages
             .retain(|id, _| self.model.tab(*id).is_some() || placed.iter().any(|p| p.id == *id));
+        // The others still glide away, and nobody wants to hear them do it.
+        for (id, page) in &mut self.pages {
+            if page.closed.is_none() && self.model.tab(*id).is_none() {
+                page.closed = Some(Instant::now());
+                platform::silence(&page.view);
+            }
+        }
         self.snapshots.retain(|id, _| self.model.tab(*id).is_some());
         self.popups.retain(|id| self.model.tab(id).is_some());
         let open: HashSet<TabId> = (self.model.workspaces.iter())
@@ -730,7 +793,16 @@ impl Shell {
         });
         // A swipe in the top bar brings the next container's tabs in with it.
         let near = self.near().map(|w| json!([w.id, w.active, tabs(w)]));
+        // It may play in a container that is not shown.
+        let sound = self.sound.now().and_then(|now| {
+            let tab = self.model.tab(now.id)?;
+            Some(json!({
+                "id": now.id, "playing": now.playing, "muted": now.muted,
+                "title": tab.title, "url": tab.url, "icon": self.icons.key(now.id, &tab.url),
+            }))
+        });
         json!({
+            "sound": sound,
             "canRestore": self.closed.as_ref().is_some_and(|(id,_)| *id==ws.id),
             "current": ws.id, "active": ws.active, "panes": self.visible(),
             "slots": layout::slots(self.visible().len()),
@@ -747,6 +819,8 @@ impl Shell {
     fn render(&self) -> Result<()> {
         let state = self.state();
         let tabs = (self.near().chain([self.model.current()])).flat_map(|w| &w.tabs);
+        let heard = self.sound.now().and_then(|now| self.model.tab(now.id));
+        let tabs = tabs.chain(heard);
         let icons = self.icons.deliver(tabs.map(|t| (t.id, t.url.as_str())));
         self.chrome
             .evaluate_script(&format!("{icons}window.render({state})"))?;
@@ -899,6 +973,9 @@ impl Shell {
         // Model changes are persisted synchronously. Never await a web process
         // here. A stalled renderer must not keep the window alive.
         self.popups.retain(|_| false);
+        for page in self.pages.values() {
+            platform::silence(&page.view);
+        }
         self.transition = None;
         self.transition = Some(Transition::start(
             &self.window,
@@ -1321,6 +1398,31 @@ impl Shell {
                     self.sync()?;
                 }
             }
+            Command::Media(id, action) => {
+                let Some(now) = self.sound.now().filter(|now| now.id == id) else {
+                    return Ok(());
+                };
+                let Some(page) = self.pages.get(&id) else {
+                    return Ok(());
+                };
+                let name = match action {
+                    Media::Toggle if now.playing => "pause",
+                    Media::Toggle => "play",
+                    Media::Next => "next",
+                    Media::Mute => {
+                        if !platform::mute(&page.view, !now.muted) {
+                            let name = if now.muted { "unmute" } else { "mute" };
+                            page.view.evaluate_script(&ask(name))?;
+                        }
+                        self.sound.mute(id, !now.muted);
+                        return self.render();
+                    }
+                };
+                let sender = self.proxy.for_window(self.window.id());
+                platform::press(&page.view, page.ears.as_ref(), name, move |done| {
+                    let _ = sender.send_event(Event::Did(id, name, done));
+                })?;
+            }
             Command::Select(id) => {
                 self.model.select(id);
                 self.sync()?;
@@ -1401,6 +1503,25 @@ impl Shell {
                     .evaluate_script("window.notice('WebKit could not erase all site data.')")?)
             }
             Event::Popup(id, news) => return self.popup(id, news),
+            Event::Sound(id, on) => {
+                if self.pages.contains_key(&id) && self.model.tab(id).is_some() {
+                    self.sound.hear(id, on);
+                    self.render()?;
+                }
+                return Ok(());
+            }
+            Event::Did(id, name, done) => {
+                match (name, done) {
+                    _ if !self.pages.contains_key(&id) || self.model.tab(id).is_none() => {}
+                    ("pause", true) => self.sound.hold(id),
+                    ("play", true) => self.sound.resume(id),
+                    ("next", false) => self
+                        .chrome
+                        .evaluate_script("window.notice('This page has no next track.')")?,
+                    _ => {}
+                }
+                return self.render();
+            }
             #[cfg(target_os = "macos")]
             Event::Link(opener, url) => {
                 if self.model.current().tabs.iter().any(|t| t.id == opener)
@@ -1430,7 +1551,8 @@ impl Shell {
             Event::Icon(id, url, bytes) => {
                 if self.model.tab(id).is_some() && self.icons.set(id, &url, bytes.as_deref()) {
                     self.save_icons();
-                    if self.model.current().tabs.iter().any(|t| t.id == id) {
+                    let heard = self.sound.now().is_some_and(|now| now.id == id);
+                    if heard || self.model.current().tabs.iter().any(|t| t.id == id) {
                         self.render()?;
                     }
                 }
@@ -1444,7 +1566,8 @@ impl Shell {
         let visible = self.visible().contains(&id);
         let on_screen = self.on_screen(id);
         // Its row in the list shows the title, the icon and whether it loads.
-        let listed = self.model.current().tabs.iter().any(|t| t.id == id);
+        let listed = self.model.current().tabs.iter().any(|t| t.id == id)
+            || self.sound.now().is_some_and(|now| now.id == id);
         let focused = self.model.current().active == id;
         let Some(page) = self.pages.get_mut(&id) else {
             return Ok(());
@@ -1481,7 +1604,16 @@ impl Shell {
                 }
             }
             Event::Page(_, Observation::Dirty) => page.dirty = true,
-            Event::Page(_, Observation::Playing(playing)) => page.playing = playing,
+            Event::Page(_, Observation::Playing(playing)) => {
+                page.playing = playing;
+                if page.ears.is_none() {
+                    self.sound.hear(id, playing);
+                }
+                if playing {
+                    self.sound.resume(id);
+                }
+                self.render()?;
+            }
             Event::Page(_, Observation::Scroll(y)) => {
                 page.scroll = y;
                 #[cfg(windows)]
@@ -1523,6 +1655,10 @@ impl Shell {
                     page.scroll = 0;
                     page.playing = false;
                     page.dirty = false;
+                    self.sound.release(id);
+                    if page.ears.is_none() {
+                        self.sound.hear(id, false);
+                    }
                 }
                 if finished {
                     self.persist()?;
@@ -1643,6 +1779,7 @@ fn new_shell(
         auto_load_pins,
         filter: Rc::new(Filter::default()),
         icons: icons::Icons::load(),
+        sound: Sound::default(),
         idle: Idle::new(Duration::from_secs(120), 2),
         placed: Vec::new(),
         prefs,
@@ -1702,6 +1839,9 @@ pub fn run() -> Result<()> {
         let now = Instant::now();
         let mut wake = next;
         shells.retain(|_, shell| {
+            if let Some(next) = shell.bury(now) {
+                wake = wake.min(next);
+            }
             if let Some(t) = &mut shell.transition {
                 if t.advance(now) {
                     if t.closing {
@@ -1817,6 +1957,7 @@ mod tests {
             r#""new""#,
             r#"{"go":"https://example.org"}"#,
             r#"{"close":1}"#,
+            r#"{"media":[1,"toggle"]}"#,
         ] {
             assert!(serde_json::from_str::<Observation>(input).is_err());
             assert!(serde_json::from_str::<Command>(input).is_ok());
@@ -1851,6 +1992,21 @@ mod tests {
             serde_json::from_str(r#"{"slab":[8,8,648,260,16,1]}"#),
             Ok(Command::Slab([8., _, _, _, 16., 1.]))
         ));
+    }
+
+    #[test]
+    fn the_mini_player_names_its_tab_and_its_button() {
+        for (text, action) in [
+            ("toggle", Media::Toggle),
+            ("next", Media::Next),
+            ("mute", Media::Mute),
+        ] {
+            assert!(matches!(
+                serde_json::from_str(&format!(r#"{{"media":[7,"{text}"]}}"#)),
+                Ok(Command::Media(7, got)) if got == action
+            ));
+        }
+        assert!(serde_json::from_str::<Command>(r#"{"media":[7,"alert(1)"]}"#).is_err());
     }
 
     #[test]

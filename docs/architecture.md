@@ -21,6 +21,16 @@ Each window has a local chrome view, zero to four visible page views, and one op
 
 `tools/perf.py --popups` and `tools/macos-popups.sh` press the buttons of `tools/fixtures/site.html` in the real app on each system.
 
+### Closed tabs and the mini player
+
+Closing a tab silences its page before anything else happens: media pauses, full screen and picture in picture end, and the view is muted. The view then glides away with its card. The chrome says when it has gone, but a covered window draws no frames, so the host drops the view after 600 ms (`GLIDE`) whether or not the chrome has answered. Dropping a `Page` silences it again and loads `about:blank`, because the engine may hold on to the view.
+
+`src/sound.rs` keeps the tabs that can be heard, in the order they began. The last one is in the mini player at the foot of the sidebar, also when its container is not shown, and it does not go to sleep. WebView2 reports sound itself. WebKit does so only through `_isPlayingAudio` and mutes only through `_setPageMuted:`, both private, so each is looked up before use. Without them the page's own events and a script stand in.
+
+Play, pause and next go to `observe.js` as a `floe:media` event. It uses the site's own Media Session handler, then YouTube's next button, then the media element. On Windows the frames of other sites are asked as well. On macOS a script cannot reach those frames: they can be paused and muted, but not resumed or skipped. The player is not shown with tabs on top.
+
+`tools/perf.py --sound` and `tools/macos-popups.sh audio` close playing tabs in every way and press each button.
+
 ## Chrome and window layout
 
 The six inks in `tokens.css` follow the saved light, dark or system appearance. The transparent chrome exposes Liquid Glass (`NSGlassEffectView`, macOS 26 and newer) or an AppKit vibrancy material on older systems, or the Windows 11 transient backdrop. On macOS `--veil` tints that glass and `--cover` tints whatever floats on it. Both follow the clarity slider. Solid paper takes over when requested, on unsupported systems, or when reduced transparency, additional contrast or forced colors are active. The OS still owns traffic lights on macOS. Windows uses Tao window controls. The build assembles the local document and embeds the setup's typefaces, Lucide outlines and a small letter preview. Only a blank pane requests the light or dark landscape from Rust. A 480 ms fade clears the background and releases its image when the last blank pane leaves. With glass on, Settings stand in front of the same picture, out of focus.

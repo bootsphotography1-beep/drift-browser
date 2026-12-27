@@ -33,6 +33,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write((PAGES / f"{self.path[1:]}.html").read_bytes())
             return
+        if self.path.startswith("/media"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write((PAGES / "media.html").read_bytes())
+            return
         if self.path in ("/login/school", "/login/work", "/account"):
             identity = self.headers.get("Cookie", "anonymous")
             self.send_response(200)
@@ -344,10 +350,8 @@ def verify(app):
         8,
     ]
     assert all(abs(a - b) <= 0.1 for a, b in zip(actual, expected)), (actual, expected)
-    assert app.js(
-        "Object.keys(LUCIDE).length===24 && !$('scenery').dataset.phase"
-    )
-    print("PASS sidebar 24 dimensions, 24 icons and scenery cleared", actual)
+    assert app.js("Object.keys(LUCIDE).length===29 && !$('scenery').dataset.phase")
+    print("PASS sidebar 24 dimensions, 29 icons and scenery cleared", actual)
 
 
 def stress(app, url, rounds, soak):
@@ -2191,6 +2195,158 @@ def widgets(exe, url):
             app.cleanup()
 
 
+def sound(exe, url):
+    """Closed tabs go silent, and the mini player works on the tab that plays."""
+    media = url.replace("/fixture", "/media")
+
+    def pages(app):
+        with urllib.request.urlopen(f"http://127.0.0.1:{app.port}/json/list") as f:
+            return [t["url"] for t in json.load(f) if "/media" in t["url"]]
+
+    def play(app, query=""):
+        j = app.js
+        j("send('new');send({go:" + json.dumps(media + query) + "})")
+        app.check(
+            f"active().url.endsWith({json.dumps('/media' + query)}) && !active().loading"
+        )
+        app.check("state.sound?.id===state.active && state.sound.playing")
+        app.check("!$('player').hidden && floeCurve.resting")
+        return j("state.active")
+
+    shown = "(()=>{const r=$('player').getBoundingClientRect(),i=$('player').querySelector('.in');return [r.x,r.y,r.right,r.bottom,+getComputedStyle(i).opacity]})()"
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        j = app.js
+        try:
+            app.attach()
+            app.rpc("Emulation.setFocusEmulationEnabled", enabled=True)
+            # The starter tabs are real sites, and closing a tab would wake one.
+            j("send('closeAll')")
+            app.check(
+                "state.tabs.length===1 && active().url==='about:blank' && floeCurve.resting"
+            )
+            assert j("$('player').hidden && $('player').inert")
+
+            # 1. every way to close a tab
+            for how, before, close in (
+                ("in front", "", "click"),
+                ("in the background", "send('new')", "click"),
+                ("in a split", "send('split')", "click"),
+                ("with all others", "", "send('closeAll')"),
+            ):
+                tab = play(app)
+                j(before + ";0")
+                time.sleep(0.4)
+                start = time.monotonic()
+                j(f"cells.get({tab}).close.click()" if close == "click" else close)
+                app.check("!state.sound")
+                app.check("$('player').hidden")
+                hidden = time.monotonic() - start
+                wait_for(lambda: not pages(app))
+                print(
+                    f"PASS closed {how}: player gone {hidden:.2f} s, page gone {time.monotonic() - start:.2f} s"
+                )
+
+            # 2. the chrome stops drawing in a covered window
+            tab = play(app)
+            j("send('split')")
+            app.check("state.panes.length===2 && floeCurve.resting")
+            j("window.raf=requestAnimationFrame;window.requestAnimationFrame=()=>1;0")
+            start = time.monotonic()
+            j(f"send({{close:{tab}}})")
+            wait_for(lambda: not pages(app), 3)
+            print(
+                f"PASS closed without a frame from the chrome: page gone {time.monotonic() - start:.2f} s"
+            )
+            j("window.requestAnimationFrame=raf;0")
+            app.close()
+        finally:
+            app.cleanup()
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        j = app.js
+        try:
+            app.attach()
+            app.rpc("Emulation.setFocusEmulationEnabled", enabled=True)
+            # The starter tabs are real sites, and closing a tab would wake one.
+            j("send('closeAll')")
+            app.check(
+                "state.tabs.length===1 && active().url==='about:blank' && floeCurve.resting"
+            )
+            # 3. the bar and its buttons, from another tab
+            tab = play(app)
+            page = Target(app.port, "/media")
+            x, y, right, bottom, opacity = j(shown)
+            assert (
+                x >= 8
+                and right <= 248
+                and bottom > j("innerHeight") - 80
+                and opacity == 1
+            ), (x, y, right, bottom)
+            assert j("$('player').querySelector('.label').textContent") == "Tone"
+            j("send('new')")
+            app.check("active().url==='about:blank' && floeCurve.resting")
+            time.sleep(0.5)
+            window_shot(app, "target/player")
+            click(app, "#player .toggle")
+            app.check(
+                "state.sound && !state.sound.playing && $('player').querySelector('.toggle').title==='Play'"
+            )
+            assert page.js("player.paused")
+            time.sleep(3.5)  # longer than the engine and the bar wait for silence
+            assert j("!$('player').hidden && !!state.sound"), "a paused player stays"
+            click(app, "#player .toggle")
+            app.check("state.sound.playing")
+            page.check("!player.paused")
+            click(app, "#player .next")
+            page.check("skipped===1")
+            app.check("$('player').querySelector('.label').textContent==='Second tone'")
+            click(app, "#player .mute")
+            app.check("state.sound.muted && $('player').classList.contains('muted')")
+            assert page.js("!player.paused && !player.muted"), (
+                "the page is muted by the engine"
+            )
+            click(app, "#player .mute")
+            app.check("!state.sound.muted")
+            print("PASS play, pause, next and mute from another tab")
+
+            # 4. the icon leads back, also from another container
+            click(app, "#player .jump")
+            app.check(f"state.active==={tab}")
+            home = j("state.current")
+            j("send({addWorkspace:['work',null]})")
+            app.check(f"state.current!=={home} && state.sound?.id==={tab}")
+            click(app, "#player .jump")
+            app.check(f"state.current==={home} && state.active==={tab}")
+            print("PASS the icon opens the tab that plays")
+
+            # 5. the page stops by itself, and the last tab to start is shown
+            other = play(app, "?single")
+            click(app, "#player .next")
+            app.check("$('message').textContent.includes('no next track')")
+            j(f"send({{close:{other}}})")
+            app.check(f"state.sound?.id==={tab}")
+            page.js("player.pause()")
+            app.check("!state.sound && $('player').hidden")
+            page.ws.close()
+            print(
+                "PASS the last tab to start is shown, and a page that stops hides the bar"
+            )
+
+            # 6. a player embedded from another site
+            play(app, "?embed")
+            click(app, "#player .toggle")
+            app.check("state.sound && !state.sound.playing")
+            time.sleep(3)
+            click(app, "#player .toggle")
+            app.check("state.sound.playing")
+            print("PASS a player in a frame of another site")
+            assert not app.errors, app.errors[:1]
+        finally:
+            app.cleanup()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", default="target/release/floe.exe")
@@ -2213,6 +2369,7 @@ def main():
     parser.add_argument("--scenery", action="store_true")
     parser.add_argument("--popups", action="store_true")
     parser.add_argument("--widgets", action="store_true")
+    parser.add_argument("--sound", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
@@ -2221,7 +2378,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, sound)
         if getattr(args, f.__name__)
     ]
     if chosen:

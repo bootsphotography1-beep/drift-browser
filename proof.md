@@ -536,3 +536,15 @@ Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `30e2e61`
 `cargo fmt --check`, clippy with `-D warnings` and tests pass (79 + 15 on Windows, 79 + 20 on macOS 27). All 13 UI suites pass on the Windows release build, `--arrange` being new. `--setup` failed now and then under load until choices were numbered, and then passed three times. `tools/macos-popups.sh` passes, also with `live`.
 
 Not checked: a real Google account with 2-Step Verification, the dark bar on the screen where it was seen, the keys in an active window with a physical keyboard, a physical trackpad and VoiceOver.
+
+## Closed tabs and the mini player, 27 December 2026
+
+Branch `feat/floe-audio-mini-player-2026-12-27` · parent `9d0546f`
+
+- **Closed tabs.** On `9d0546f`, closing a tile of a split while the Mac window was covered left its page playing for as long as it was watched (6 s), view and web process alive. The host waited for a frame that a covered window never draws. Now that page is silent in 0.01 s, its view gone in 0.61 s and its process in 0.64 s. The other closes on the Mac are silent within 0.02 s. They were already released on `9d0546f`.
+- **On Windows** closed pages are gone in 0.23 to 0.43 s, and in 0.79 s when the chrome draws nothing.
+- **Mini player.** Play, pause, next, mute and the jump to the tab work from another tab and another container, and in a player from another site. Its limits are in `docs/architecture.md`.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (85 + 20 on Windows, 85 + 25 on macOS 27). All 15 UI suites pass on the Windows debug build, `--sound` being new. `--ui`, `--tiling` and `--scenery` each failed at least once with others running beside them. `--ui` did so on `9d0546f` too. `tools/macos-popups.sh audio` passes. `tools/macos-popups.sh` stops at the size of the popup, on `9d0546f` as well; past that line everything passes.
+
+Not checked: the everyday case in which the sound was noticed, closing during picture in picture or full screen, next on the live YouTube and Spotify sites, runtimes without native mute, the player's look on the Mac, VoiceOver and the Windows release build.

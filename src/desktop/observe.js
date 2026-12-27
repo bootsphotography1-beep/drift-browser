@@ -16,6 +16,48 @@
       send({ playing: playing.size > 0 });
     }, true);
   }
+  /* The mini player asks through this event and reads whether somebody took it.
+     A page can only send it to itself. Players such as Spotify's keep their
+     audio out of the document, and answer to the media keys instead. */
+  const keys = {};
+  let held = [];
+  if (window.MediaSession) {
+    const set = MediaSession.prototype.setActionHandler;
+    MediaSession.prototype.setActionHandler = function (name, fn) {
+      set.call(this, name, fn);
+      keys[name] = fn;
+    };
+  }
+  const press = name => typeof keys[name] === "function" && (keys[name]({ action: name }), true);
+  const acts = {
+    pause() {
+      const on = [...playing].filter(m => !m.paused && !m.muted && m.volume);
+      if (!on.length) return press("pause");
+      held = on;
+      on.forEach(m => m.pause());
+      return true;
+    },
+    play() {
+      const off = held.filter(m => m.isConnected && m.paused);
+      held = [];
+      if (!off.length) return press("play");
+      off.forEach(m => m.play().catch(() => {}));
+      return true;
+    },
+    next() {
+      if (press("nexttrack")) return true;
+      const button = /(^|\.)youtube\.com$/.test(location.hostname) &&
+        document.querySelector(".ytp-next-button, ytmusic-player-bar .next-button");
+      button && button.click();
+      return !!button;
+    },
+    // Only for engines that cannot mute a whole page.
+    mute: () => [...playing].map(m => (m.muted = true)).length > 0,
+    unmute: () => [...playing].map(m => (m.muted = false)).length > 0,
+  };
+  addEventListener("floe:media", e => {
+    if (Object.hasOwn(acts, e.detail) && acts[e.detail]()) e.preventDefault();
+  });
   let pending = false;
   addEventListener("scroll", () => {
     if (pending) return;
