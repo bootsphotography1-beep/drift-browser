@@ -146,8 +146,8 @@ function sharpen(node, from = 0.96) {
   if (reduced() || !node.offsetParent) return;
   node.animate(
     [
-      { opacity: 0, filter: "blur(4px)", transform: `scale(${from})` },
-      { opacity: 1, filter: "blur(0)", transform: "none" },
+      { opacity: 0, ...blurred(4), transform: `scale(${from})` },
+      { opacity: 1, ...blurred(0), transform: "none" },
     ],
     { duration: 220, easing: floeCurve.CSS },
   );

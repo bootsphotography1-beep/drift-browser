@@ -111,9 +111,22 @@ const palette = S(
       opacity: o,
       transform: o < 1 ? `translateY(${((1 - o) * 6).toFixed(2)}px) scale(${mix(0.985, 1, o).toFixed(4)})` : "",
     });
+    if (!state || state.menu) return;
+    const k = mix(0.985, 1, o),
+      w = (innerWidth - 16) * k,
+      h = (innerHeight - 16) * k;
+    underlay((innerWidth - w) / 2, (innerHeight - h) / 2 + (1 - o) * 6, w, h, 16, clamp(o));
   },
   "ratio",
 );
+/* A command view lies over a page, which only the system can blur. The host
+   keeps a sheet of glass under the panel and moves it with every frame. */
+let slabbed = "";
+function underlay(...shape) {
+  if (!floating || !state?.mac) return;
+  const key = JSON.stringify(shape.map((n) => +n.toFixed(2)));
+  if (key !== slabbed) send({ slab: JSON.parse((slabbed = key)) });
+}
 let exiting = false;
 function finish(action) {
   if (!floating) {
@@ -401,6 +414,7 @@ window.render = (next) => {
     paintClarity(transparent ? prefs.clarity : 50, root, transparent ? prefs.clarity / 100 : 1);
     // This view is kept between uses, so start clean every time.
     exiting = false;
+    slabbed = "";
     mode = "";
     containers.reset();
     palette.set(0);

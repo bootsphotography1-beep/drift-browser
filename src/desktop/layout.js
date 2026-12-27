@@ -19,11 +19,15 @@ const drawer = floeCurve.make(0, drawLater),
   room = floeCurve.make(0, drawLater),
   tabsUp = S(0, drawLater, "ratio"),
   splitX = floeCurve.make(500, drawLater),
-  splitY = floeCurve.make(500, drawLater);
+  splitY = floeCurve.make(500, drawLater),
+  inset = floeCurve.make(EDGE, drawLater), // around the pages
+  wash = floeCurve.make(0, drawLater); // what is left of the pages' old layout
 let railMode = "hover",
   hovering = false,
   hoverTimer,
   started = false,
+  tiles = 0,
+  goalKey = "",
   lastLayout = "",
   main = { x: RAIL, y: HEAD, w: 0, h: 0 };
 
@@ -101,6 +105,12 @@ function leaveSidebar() {
     if (!drag) updateWidth();
   }, 160);
 }
+// On macOS a page covers the strip above, so the host watches the edge.
+window.rim = (on) => {
+  if (!state.mac || TOP() || state.setup || drag) return;
+  if (on) peekSidebar();
+  else if (hovering) leaveSidebar();
+};
 $("edge").onpointerenter = $("edge").onclick = peekSidebar;
 $("edge").onpointerleave = leaveSidebar;
 sidebar.onpointerenter = () => clearTimeout(hoverTimer);
@@ -385,6 +395,14 @@ function layout() {
     const title = state.tabs.find((t) => t.id === guest)?.title;
     if (zone.textContent !== title) zone.textContent = title;
   }
+  // One web page fills the window. Tiles and Settings float on the glass.
+  const alone = state.tabs.find((t) => t.id === state.panes[0])?.url,
+    flush = state.mac && count === 1 && guest === null && alone !== "about:blank" && alone !== "floe:settings";
+  const gap = flush ? 0 : EDGE;
+  if (count !== tiles || guest !== null || inset.moving) aim(inset, gap, floeCurve.MS.page);
+  else if (inset.target !== gap) inset.set(gap);
+  tiles = count;
+  document.body.classList.toggle("flush", flush);
   aim(zoned, guest !== null || views.some((v) => v.dropping) ? 1 : 0, "menu");
   document.body.classList.toggle("full", !!drag?.over && count === 4);
   if (!state.setup)
@@ -413,10 +431,10 @@ function rectOf([l, t, r, b], area, fx, fy) {
     h: spot(b, my, area.h) - 4 * clamp(2 - b) - y,
   };
 }
-function area(open, up, wide) {
-  const x = EDGE + (wide - EDGE) * open * (1 - up),
-    y = mix(EDGE, HEAD + STRIP, up);
-  return { x, y, w: innerWidth - x - EDGE, h: innerHeight - y - EDGE };
+function area(open, up, wide, gap) {
+  const x = gap + (wide - gap) * open * (1 - up),
+    y = mix(gap, HEAD + STRIP, up);
+  return { x, y, w: innerWidth - x - gap, h: innerHeight - y - gap };
 }
 const sideMat = $("mat-side"),
   topMat = $("mat-top");
@@ -426,7 +444,7 @@ function drawNow() {
     t = tabsUp.value,
     wide = wideRail(),
     side = wide * p * (1 - t);
-  main = area(room.value, t, wide);
+  main = area(room.value, t, wide, inset.value);
 
   // Side tabs leave in the first third, top tabs arrive in the last half.
   const up = t >= 0.45;
@@ -482,12 +500,22 @@ function drawPages(side, wide) {
   const moving = views.flatMap((v) => v.e),
     held =
       zoned.target === 1 ||
-      !still(drawer, room, tabsUp, splitX, splitY, ...moving);
-  const goal = area(TOP() ? 0 : room.target, tabsUp.target, wide),
+      !still(drawer, room, tabsUp, inset, wash, splitX, splitY, ...moving);
+  const goal = area(TOP() ? 0 : room.target, tabsUp.target, wide, inset.target),
     dpr = devicePixelRatio || 1,
     snap = held ? (x) => Math.round(x * dpr) / dpr : Math.round,
     right = main.x + main.w,
     bottom = main.y + main.h;
+  // WebKit takes a new size at once, under a picture of the old layout. The
+  // picture dissolves while everything else moves.
+  if (state.mac) {
+    const key = JSON.stringify([goal, splitX.target, splitY.target, views.map(goals)]);
+    if (key !== goalKey && goalKey && held && !gripping()) {
+      wash.set(1);
+      wash.to(0, floeCurve.MS.page);
+    }
+    goalKey = key;
+  }
   // Place a box and cut it to the page area and to the sidebar's edge.
   const box = (v, r, size) => {
     const live = gripping() && !v.leaving;
@@ -545,7 +573,10 @@ function drawPages(side, wide) {
         u = clamp(Math.round(b.u) - y, 0, H),
         e = clamp(Math.round(Math.min(b.e, right)) - x, l, W),
         d = clamp(Math.round(Math.min(b.d, bottom)) - y, u, H);
-      boxes.push({ id: v.id, x, y, width: W, height: H, clip: [l, u, W - e, H - d] });
+      const placed = { id: v.id, x, y, width: W, height: H, clip: [l, u, W - e, H - d] };
+      if (state.mac && held && !v.leaving && !gripping())
+        placed.goal = [Math.round(size.w), Math.round(size.h), +wash.value.toFixed(3)];
+      boxes.push(placed);
     }
   }
   const serialized = JSON.stringify(boxes);

@@ -123,6 +123,13 @@ impl Proxy {
 }
 const SETTINGS: &str = "floe:settings";
 const BLANK: &str = "about:blank";
+// WebKit draws a changing blur in software and can leave a magenta line along
+// it, so a page only fades in there.
+#[cfg(target_os = "macos")]
+const SHARPEN: &str = "matchMedia('(prefers-reduced-motion: reduce)').matches||\
+    document.documentElement?.animate({opacity:[0,1]},\
+    {duration:240,easing:'cubic-bezier(.65,0,.35,1)'});0";
+#[cfg(windows)]
 const SHARPEN: &str = "matchMedia('(prefers-reduced-motion: reduce)').matches||\
     document.documentElement?.animate({filter:['blur(7px)','blur(0)']},\
     {duration:240,easing:'cubic-bezier(.65,0,.35,1)'});0";
@@ -210,6 +217,8 @@ enum Command {
     Sky(String),
     Restore,
     Peek(u32),
+    /// Where the command view is opaque enough to need glass under it.
+    Slab([f64; 6]),
     Font(Font),
 }
 
@@ -242,6 +251,9 @@ enum Observation {
 enum Event {
     #[cfg(target_os = "macos")]
     Swipe(f64, f64, i8),
+    /// The pointer reached the left edge, or left the sidebar behind.
+    #[cfg(target_os = "macos")]
+    Rim(bool),
     #[cfg(target_os = "macos")]
     SwipeAllowed(u64, TabId, i8),
     Command(Command),
@@ -290,6 +302,11 @@ struct Placement {
     id: TabId,
     #[serde(flatten)]
     bounds: Bounds,
+    /// The size the page will have once a running change has landed, and how
+    /// much of its old layout is still seen. Given only while something moves,
+    /// and only on macOS.
+    #[serde(default)]
+    goal: Option<[f64; 3]>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -451,10 +468,10 @@ impl Shell {
     /// gap and a new page never flashes at an old size. The chrome keeps a
     /// closing page in the list until it has glided away.
     fn layout(&mut self, next: Vec<Placement>) -> Result<()> {
-        for Placement { id, bounds } in &next {
+        for Placement { id, bounds, goal } in &next {
             if let Some(page) = self.pages.get(id) {
                 page.frame
-                    .place(&page.view, *bounds, self.window.scale_factor())?;
+                    .place(&page.view, *bounds, self.window.scale_factor(), *goal)?;
                 if page.revealed && !self.on_screen(*id) {
                     page.frame.show(&page.view, true)?;
                 }
@@ -466,6 +483,14 @@ impl Shell {
                 continue;
             }
             if let Some(page) = self.pages.get(&id) {
+                #[cfg(target_os = "macos")]
+                if self.motion != Some(true) && self.elsewhere(id) {
+                    // Another container takes the window. Its page is already
+                    // there, and this one fades out over it.
+                    let next = (self.placed.iter()).find_map(|p| self.pages.get(&p.id));
+                    page.frame.leave(&page.view, next.map(|p| &p.frame))?;
+                    continue;
+                }
                 page.frame.show(&page.view, false)?;
             }
             if self.model.tab(id).is_none() {
@@ -473,6 +498,12 @@ impl Shell {
             }
         }
         Ok(())
+    }
+
+    /// An open tab that belongs to another container.
+    #[cfg(target_os = "macos")]
+    fn elsewhere(&self, id: TabId) -> bool {
+        self.model.tab(id).is_some() && self.model.current().tabs.iter().all(|t| t.id != id)
     }
 
     fn sleep_hidden(&mut self) -> bool {
@@ -748,6 +779,10 @@ impl Shell {
         if let Some(palette) = self.palette.as_mut().filter(|p| p.shown) {
             palette.shown = false;
             palette.view.set_visible(false)?;
+            #[cfg(target_os = "macos")]
+            if let Some(material) = &self.material {
+                material.slab(&palette.view, false, [0.; 6]);
+            }
             palette.hidden_since = Some(Instant::now());
         }
         Ok(())
@@ -799,6 +834,14 @@ impl Shell {
                 }
             }
             self.peek = width;
+            return Ok(());
+        }
+        if let Command::Slab(_shape) = command {
+            #[cfg(target_os = "macos")]
+            if let (Some(material), Some(palette)) = (&self.material, &self.palette) {
+                let on = self.prefs.glass && palette.shown;
+                material.slab(&palette.view, on, _shape);
+            }
             return Ok(());
         }
         if let Command::Motion(reduced) = command {
@@ -1018,6 +1061,7 @@ impl Shell {
             | Command::Quit
             | Command::Motion(_)
             | Command::Peek(_)
+            | Command::Slab(_)
             | Command::Daylight(_)
             | Command::Sky(_) => {}
             Command::Unsplit(id) => {
@@ -1183,6 +1227,10 @@ impl Shell {
             Event::Command(action) => return self.command(action),
             #[cfg(target_os = "macos")]
             Event::Swipe(x, y, step) => return self.swipe(x, y, step),
+            #[cfg(target_os = "macos")]
+            Event::Rim(on) => {
+                return Ok(self.chrome.evaluate_script(&format!("window.rim({on})"))?)
+            }
             #[cfg(target_os = "macos")]
             Event::SwipeAllowed(space, tab, step) => {
                 if self.model.current().id == space && self.on_screen(tab) {
@@ -1587,6 +1635,21 @@ mod tests {
         assert!(matches!(
             serde_json::from_str(r#"{"layout":[]}"#),
             Ok(Command::Layout(none)) if none.is_empty()
+        ));
+    }
+
+    #[test]
+    fn a_moving_page_names_its_final_size() {
+        let Ok(Command::Layout(next)) = serde_json::from_str(
+            r#"{"layout":[{"id":3,"x":0,"y":0,"width":1220,"height":800,"goal":[964,800,0.5]},{"id":4,"x":0,"y":0,"width":9,"height":9}]}"#,
+        ) else {
+            panic!("layout did not parse");
+        };
+        assert_eq!(next[0].goal, Some([964., 800., 0.5]));
+        assert_eq!(next[1].goal, None);
+        assert!(matches!(
+            serde_json::from_str(r#"{"slab":[8,8,648,260,16,1]}"#),
+            Ok(Command::Slab([8., _, _, _, 16., 1.]))
         ));
     }
 

@@ -404,8 +404,11 @@
   justify-self: start;
   margin-left: -10px;
   color: var(--ink);
+  transition: opacity 0.32s var(--s), visibility 0.32s var(--s);
 }
 #letter .next {
+  position: relative;
+  overflow: hidden;
   justify-self: end;
   display: flex;
   align-items: center;
@@ -579,6 +582,9 @@
 }
 #letter .blank:focus-within::after {
   background: var(--accent);
+}
+#letter .go .in {
+  position: relative;
 }
 #letter .go p {
   margin-top: 22px;

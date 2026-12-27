@@ -485,6 +485,27 @@ def click(app, selector):
         )
 
 
+# Every word of the setup, frame by frame: how much of it is seen, with the
+# opacity of everything around it. A word that comes or goes in a single frame
+# is a pop. Time is the clock that animations run on, so a late frame is not
+# taken for one. A page behind a moving mask is brushed in, so it is left out.
+WORDS = """(()=>{
+  const SEEN='#letter,#title,#skip',pops=[];let before=new Map(),last=0,frames=0;
+  const look=n=>{let o=1,brushed=false;for(let e=n.parentElement;e&&e!==document.body;e=e.parentElement){
+    const s=getComputedStyle(e);if(s.maskImage&&s.maskImage!=='none')brushed=true;
+    if(s.display==='none'||(e===n.parentElement&&s.visibility==='hidden'))return[0,brushed];o*=+s.opacity}
+    return[o<.01?0:o,brushed]};
+  (function scan(){
+    const now=document.timeline.currentTime,dt=now-last,words=new Map();last=now;frames++;
+    for(const root of document.querySelectorAll(SEEN)){const w=document.createTreeWalker(root,4);
+      for(let n;n=w.nextNode();){const t=n.data.trim();if(!t)continue;const [o,b]=look(n),old=words.get(t);
+        words.set(t,[Math.max(o,old?.[0]||0),b||!!old?.[1]])}}
+    if(frames>1)for(const t of new Set([...words.keys(),...before.keys()])){
+      const [a,m]=before.get(t)||[0,false],[b,k]=words.get(t)||[0,false];
+      if(!m&&!k&&Math.abs(b-a)>Math.max(.34,.02*dt))pops.push([t.slice(0,48),+a.toFixed(2),+b.toFixed(2),Math.round(dt)])}
+    before=words;window.words={frames,pops};if(!window.wordsDone)requestAnimationFrame(scan)})()})();0"""
+
+
 def setup(exe, url):
     """The poem, the wind between the pages, three choices, and the last page."""
     turns = []
@@ -527,6 +548,7 @@ def setup(exe, url):
                 "}).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-hidden']});0",
             )
             j = app.js
+            j(WORDS)
             app.check("poem.seen.length===4")
             seen, most, read = j("[poem.seen,poem.most,poem.read]")
             assert len(set(seen)) == 4 and read == 1, (seen, read)
@@ -586,6 +608,10 @@ def setup(exe, url):
             app.rpc("Input.insertText", text="ftp://nowhere")
             key(app, "Enter", 13, "\r")
             app.check("!!document.querySelector('#go-hint.bad') && state.setup")
+            time.sleep(0.5)
+            words = j("window.wordsDone=true,words")
+            assert words["frames"] > 200 and not words["pops"], words
+            print("PASS no word of the setup appears or leaves at once:", words["frames"], "frames")
             j("document.querySelector('.blank input').select()")
             app.rpc("Input.insertText", text=url)
             key(app, "Enter", 13, "\r")

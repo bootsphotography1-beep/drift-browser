@@ -496,3 +496,16 @@ Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `cdebbcb`
 The new background costs about 49 MiB on a new tab and 39 MiB after leaving it, mostly in the GPU process. CPU was measured on the release build just before a last change to how its canvases are drawn, and memory on a debug build after it. Dragging the clarity slider, the first handoff and the worst setup page turn are slower than before.
 
 Not checked: screens above 100% scaling, screen readers, a real clock running through a whole day, the live Google suite and the memory soak.
+
+## Four macOS findings, 27 December 2026
+
+Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `85d416c`
+
+- **Pink line on closing a tab.** A CSS blur that changes every frame makes WebKit leave a magenta strip along the blurred row: 6 of 60 captured frames at `85d416c`. The pink landscape also showed through the gutter while it faded. macOS now animates only opacity and position there. Frames with such a blur, same script: 109 before, 0 now.
+- **Glass.** On macOS 27 every `NSVisualEffectView` material came out flat gray in a capture, with floe's own tint removed. `NSGlassEffectView` showed the blurred desktop. It now lies under the window, the peeking sidebar, the palette and the container menu, with vibrancy as the fallback before macOS 26. The tints over it follow Glass Clarity.
+- **Setup text.** 10 words or lines appeared or left within one frame on the Mac. Now 0. `--setup` checks this from now on.
+- **Page frame.** A single web page reaches the window's edges. It used to be resized abruptly once the sidebar had stopped (1204 to 956 px). It now takes its final size once, at the start, under a picture of the old layout that dissolves with the slide. Switching containers cross-fades.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (78 + 12 on Windows, 78 + 16 on macOS 27). `--setup`, `--handoff`, `--icons`, `--stores`, `--ui`, `--craft`, `--lifecycle`, `--borders`, `--tiling`, `--scenery` and `--google` pass on the Windows release build. The first `--setup` run failed on the new check's own frame timing. After that was corrected it passed three times.
+
+Not checked: the finished build on the Mac's real screen, which was locked. Its glass was judged from floe's web views drawn over colors captured from the system's glass, and the pink line from the blur count, not from new captures. Also not checked: macOS before 26, reduced transparency, a physical trackpad and VoiceOver.

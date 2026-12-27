@@ -264,7 +264,13 @@ impl Frame {
         Ok(())
     }
 
-    pub fn place(&self, view: &WebView, rect: super::Bounds, scale: f64) -> Result<()> {
+    pub fn place(
+        &self,
+        view: &WebView,
+        rect: super::Bounds,
+        scale: f64,
+        _: Option<[f64; 3]>,
+    ) -> Result<()> {
         use windows::Win32::{
             Foundation::HWND,
             Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},

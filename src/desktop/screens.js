@@ -223,7 +223,7 @@ function arrive(page, quietly) {
     for (const n of inside) n.animate({ opacity: [0, 0, 1] }, time);
   });
   const time = { duration: quietly ? 760 : 420, easing, fill: "backwards" };
-  words.animate([{ opacity: 0, filter: "blur(12px)", transform: "translateY(8px)" }, { opacity: 1, filter: "blur(0)", transform: "none" }], time);
+  words.animate([{ opacity: 0, ...blurred(12), transform: "translateY(8px)" }, { opacity: 1, ...blurred(0), transform: "none" }], time);
   form.animate([{ "--on": 0, transform: "translateY(10px) scale(.955,.9)" }, { "--on": 1, transform: "none" }], { ...time, delay: quietly ? 120 : 50 });
   for (const n of inside) n.animate({ opacity: [0, 0, 1] }, { ...time, delay: quietly ? 120 : 50 });
 }

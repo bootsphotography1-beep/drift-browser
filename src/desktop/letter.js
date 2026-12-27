@@ -15,6 +15,15 @@ const FONTS = {
   pencil: { face: "Klee One" },
 };
 
+/* The faces of the setup are in the page, but WebKit reads one only when words
+   first need it. They are asked for early and waited for, though never for long. */
+let faces;
+function typefaces() {
+  const wanted = [["40px Junicode", "floe"], ["italic 40px Junicode", "floe"], ['40px "Shippori Mincho"', "流氷"]];
+  faces ||= Promise.all(wanted.map(([font, words]) => document.fonts.load(font, words))).catch(() => {});
+  return Promise.race([faces, new Promise((done) => setTimeout(done, 600))]);
+}
+
 const letterUI = (() => {
   /* ---------- the words that follow the choices ---------- */
   const kanji = () => `<span lang="ja">${THEMES[prefs.theme].kanji}</span>`;
@@ -175,15 +184,15 @@ const letterUI = (() => {
   function recite(i) {
     clearTimeout(timer);
     const last = i === verse.length - 1,
-      calm = reduced() || state.mac,
+      calm = reduced(),
       time = { duration: calm ? 160 : 900, easing: calm ? "ease" : floeCurve.CSS, fill: "both" };
     for (const old of lines.children) {
       if (old.gone) continue;
       const now = getComputedStyle(old);
       old.gone = old.animate(
         [
-          { opacity: now.opacity, filter: calm ? "none" : "blur(0)" },
-          { opacity: 0, filter: calm ? "none" : "blur(4px)" },
+          { opacity: now.opacity, transform: "none", ...(calm ? {} : blurred(0)) },
+          { opacity: 0, transform: calm || softens ? "none" : "translateY(-8px)", ...(calm ? {} : blurred(4)) },
         ],
         { ...time, duration: calm ? 160 : 520 },
       );
@@ -194,7 +203,13 @@ const letterUI = (() => {
     const n = el(`<p>${verse[i]}</p>`);
     lines.append(n);
     if (calm) n.animate({ opacity: [0, 1] }, time);
-    else {
+    else if (!softens) {
+      // WebKit moves the whole line as one layer, so its letters keep their places.
+      n.animate(
+        [{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }],
+        { ...time, duration: 760, delay: i ? 160 : 60 },
+      );
+    } else {
       // Word by word, keeping spaces as real text nodes so WebKit kerns cleanly.
       const parts = [],
         wordsToInk = [];
@@ -235,7 +250,7 @@ const letterUI = (() => {
     gaze();
     if (skip.inert !== last) {
       skip.inert = last;
-      skip.animate({ opacity: [last ? 1 : 0, last ? 0 : 1] }, { duration: 300, fill: "forwards" });
+      skip.animate({ opacity: [last ? 1 : 0, last ? 0 : 1] }, { duration: calm ? 160 : 300, easing: calm ? "ease" : floeCurve.CSS, fill: "forwards" });
     }
     if (begin.inert === last) {
       begin.inert = !last;
@@ -361,8 +376,9 @@ const letterUI = (() => {
         a.style.opacity = clamp(1 - v * 2);
         b.style.opacity = clamp(v * 2 - 1);
       } else a.style.maskPosition = b.style.maskPosition = x;
-      a.style.transform = `translateX(${Math.round(26 * v * sign)}px)`;
-      b.style.transform = `translateX(${Math.round(-26 * (1 - v) * sign)}px)`;
+      // Words that move by whole pixels tremble. Only the glass needs that.
+      a.style.transform = `translateX(${(26 * v * sign).toFixed(2)}px)`;
+      b.style.transform = `translateX(${(-26 * (1 - v) * sign).toFixed(2)}px)`;
       sheet.style.setProperty("--on", mix(paper(from), paper(to), v).toFixed(3));
       if (paper(from) !== paper(to)) sheet.style.transform = `translateY(${Math.round((1 - mix(paper(from), paper(to), v)) * 22)}px)`; // integer px prevents WebKit seam lines
       foot.style.opacity = mix(from ? 1 : 0, to ? 1 : 0, v).toFixed(3);
@@ -375,15 +391,16 @@ const letterUI = (() => {
     for (const n of node.querySelectorAll(".w")) {
       const now = words[n.dataset.w]();
       if (n.textContent === now) continue;
-      const first = !n.textContent;
-      n.textContent = now;
-      if (!first && !reduced()) n.animate({ opacity: [0, 1] }, { duration: 320, easing: floeCurve.CSS });
+      if (n.textContent) reword(n, now);
+      else n.textContent = now; // it is written before its page is ever seen
     }
   }
   function say(problem) {
     const last = at === PAGES.length;
-    label.textContent = !last ? "Next" : input.value.trim() ? "Go" : "Open a new tab";
-    back.style.visibility = at > 1 ? "visible" : "hidden";
+    relabel(!last ? "Next" : input.value.trim() ? "Go" : "Open a new tab");
+    const behind = at > 1;
+    back.style.visibility = behind ? "visible" : "hidden"; // eased in letter.css
+    back.style.opacity = behind ? 1 : 0;
     const count = PAGES.length - Number(!glass);
     step.setAttribute("aria-label", `Page ${Math.min(at, count)} of ${count}`);
     // One mark for each page, filled up to this one.
@@ -392,7 +409,21 @@ const letterUI = (() => {
       d.classList.toggle("on", i < at);
     });
     hint.classList.toggle("bad", !!problem);
-    hint.textContent = problem || "";
+    reword(hint, problem || "");
+  }
+  // The button is as wide as its word, and takes the next width with it.
+  function relabel(word) {
+    if (label.textContent === word) return;
+    const from = foot.inert || !shown ? 0 : next.offsetWidth;
+    if (!from) {
+      label.textContent = word; // nobody has seen it yet
+      return;
+    }
+    for (const a of next.getAnimations()) if (a.id === "width") a.cancel();
+    reword(label, word);
+    if (reduced() || next.offsetWidth === from) return;
+    const wide = next.animate({ width: [from + "px", next.offsetWidth + "px"] }, { duration: SWAP.in, easing: floeCurve.CSS });
+    wide.id = "width";
   }
 
   /* ---------- leaving ---------- */
@@ -476,7 +507,13 @@ const letterUI = (() => {
     film.veil.to(1, "brush");
     node.tabIndex = -1;
     node.focus({ preventScroll: true });
-    recite(0);
+    // A typeface that arrives late would drop into the middle of the first line.
+    const mine = verse;
+    typefaces().then(() => {
+      if (!shown || verse !== mine || lines.children.length) return;
+      recite(0);
+      skip.animate({ opacity: [0, 1] }, reduced() ? FADE : { duration: 640, delay: 420, easing: floeCurve.CSS, fill: "backwards" });
+    });
   }
   function hide() {
     if (!shown || !node) return;

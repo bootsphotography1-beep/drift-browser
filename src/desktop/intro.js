@@ -664,8 +664,9 @@ const film = (() => {
   async function run(gone, again) {
     playing = true;
     open();
+    typefaces();
     skip.hidden = false;
-    enter(skip, 0);
+    skip.animate({ opacity: [0, 1] }, reduced() ? FADE : { duration: 640, easing: floeCurve.CSS });
     light.set(0);
     words.set(0);
     unfurl();
@@ -690,6 +691,7 @@ const film = (() => {
     // The landscape is painted behind the empty page, but nobody waits long for it.
     for (let left = 60; !(ready && rehearsed) && left > 0 && !gone(); left--) await rest(30);
     await rest(again ? 160 : 300);
+    await typefaces();
     if (gone()) return;
     await words.to(1, "write");
     await rest(650);
@@ -717,7 +719,7 @@ const film = (() => {
   function dismissSkip() {
     if (skip.hidden || skip.inert) return;
     skip.inert = true;
-    skip.animate([{ opacity: 1 }, { opacity: 0 }], reduced() ? FADE : timing("step")).onfinish = () => {
+    skip.animate([{ opacity: 1 }, { opacity: 0 }], reduced() ? FADE : { duration: 360, easing: floeCurve.CSS }).onfinish = () => {
       skip.hidden = true;
       skip.inert = false;
     };

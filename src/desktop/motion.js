@@ -23,13 +23,18 @@ const batch = (draw) => {
     });
   };
 };
+/* WebKit draws a blur that changes with every frame in software, and leaves a
+   magenta line along its layer. On macOS nothing is animated through a blur:
+   opacity and transform do the same work on the compositor. */
+const softens = !navigator.platform.includes("Mac");
+const blurred = (px) => (softens ? { filter: `blur(${px}px)` } : {});
 // Skip writes that would not change anything.
 const written = new WeakMap();
 function put(node, styles) {
   let last = written.get(node);
   if (!last) written.set(node, (last = {}));
   for (const key in styles) {
-    if (last[key] === styles[key]) continue;
+    if (last[key] === styles[key] || (key === "filter" && !softens)) continue;
     last[key] = styles[key];
     node.style[key] = styles[key];
   }
@@ -68,6 +73,34 @@ function leave(node, token = "menu") {
   node.leaving = gone;
   gone.onfinish = gone.oncancel = end;
 }
+/* Words that change in place. The new ones are there at once, for a screen reader
+   and for the next change, and rise in while a copy of the old ones goes. */
+function reword(node, value) {
+  if (node.textContent === value) return;
+  const host = node.parentNode,
+    seen = node.textContent && node.offsetParent && !document.hidden;
+  if (!seen || reduced()) {
+    node.textContent = value;
+    if (value && node.isConnected) node.animate({ opacity: [0, 1] }, reduced() ? FADE : { duration: SWAP.in, easing: floeCurve.CSS });
+    return;
+  }
+  const from = node.getBoundingClientRect(),
+    at = host.getBoundingClientRect(),
+    // A quick second change starts from however much of the word has arrived.
+    now = +getComputedStyle(node).opacity,
+    old = node.cloneNode(true);
+  node.textContent = value;
+  old.removeAttribute("id");
+  old.removeAttribute("role");
+  old.setAttribute("aria-hidden", "true");
+  old.classList.add("ghosted");
+  Object.assign(old.style, { left: from.x - at.x - host.clientLeft + "px", top: from.y - at.y - host.clientTop + "px", width: Math.ceil(from.width) + "px" });
+  host.append(old);
+  old.animate([{ opacity: now, transform: "none" }, { opacity: 0, transform: "translateY(-6px)" }], { duration: SWAP.out, easing: floeCurve.CSS, fill: "forwards" })
+    .finished.catch(() => {}).then(() => old.remove());
+  if (value) node.animate([{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }], { duration: SWAP.in, delay: SWAP.lag, easing: floeCurve.CSS, fill: "backwards" });
+}
+const SWAP = { out: 200, in: 320, lag: 80 };
 function stay(node) {
   const gone = node.leaving;
   node.leaving = null;
@@ -90,7 +123,7 @@ function wordmark(cls = "") {
     out.setAttribute("class", "out");
     inn.setAttribute("class", "in");
     out.style.maskPosition = inn.style.maskPosition = `${(1 - c) * 100}% 50%`;
-    out.style.filter = inn.style.filter = soft > 0.05 ? `blur(${soft.toFixed(2)}px)` : "";
+    if (softens) out.style.filter = inn.style.filter = soft > 0.05 ? `blur(${soft.toFixed(2)}px)` : "";
     inn.style.visibility = c > 0 ? "visible" : "hidden";
   };
   const c = S(0, paint, "ratio");

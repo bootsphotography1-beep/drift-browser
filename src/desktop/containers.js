@@ -112,6 +112,7 @@ const containers = (() => {
     put(n, { visibility: v > 0.004 ? "visible" : "hidden" });
     if (v <= 0.004) {
       if (!floating) put($("scroll"), { filter: "", opacity: 1 });
+      else if (state?.menu) underlay(0, 0, 0, 0, 0, 0);
       return;
     }
     const cut = [
@@ -128,6 +129,10 @@ const containers = (() => {
       height: Math.max(0, full - cut[0] - cut[2]) + "px",
       borderRadius: radius,
     });
+    if (floating) {
+      const w = size.w - cut[1] - cut[3], h = full - cut[0] - cut[2];
+      underlay(6 + cut[3], 2 + cut[0], Math.max(0, w), Math.max(0, h), parseFloat(radius), clamp(reduced() ? t : t * 6));
+    }
     slab.style.setProperty("--on", reduced() ? t : clamp(t * 6).toFixed(3));
     put(panel, {
       height: full + "px",

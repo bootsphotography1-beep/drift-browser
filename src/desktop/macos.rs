@@ -134,6 +134,7 @@ pub fn raise(view: &WebView) -> Result<()> {
 
 pub fn shortcuts(_: &WebView, proxy: Proxy) -> Result<()> {
     trackpad(proxy.clone())?;
+    rim(proxy.clone())?;
     // The app-local monitor follows the focused Tao window.
     let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
         // AppKit provides a valid event for the duration of the callback.
@@ -213,6 +214,46 @@ fn trackpad(proxy: Proxy) -> Result<()> {
     }
     .ok_or("AppKit could not observe trackpad gestures")?;
     Ok(())
+}
+
+/// The widest a floating sidebar gets, and the strip that calls it in.
+const SIDEBAR: f64 = 256.;
+const RIM: f64 = 8.;
+
+/// A page covers the window to its left edge, so the chrome never sees the
+/// pointer arrive there. Watch for it here, and for it leaving the sidebar.
+fn rim(proxy: Proxy) -> Result<()> {
+    let near = std::cell::Cell::new(false);
+    let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
+        // AppKit provides a valid event for the duration of the callback.
+        let x = unsafe { event.as_ref() }.locationInWindow().x;
+        if let Some(on) = crossed(near.get(), x) {
+            near.set(on);
+            let _ = proxy.send_event(Event::Rim(on));
+        }
+        event.as_ptr()
+    });
+    unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::MouseMoved, &handler)
+    }
+    .ok_or("AppKit could not observe the pointer")?;
+    Ok(())
+}
+
+fn crossed(near: bool, x: f64) -> Option<bool> {
+    match near {
+        false if (0. ..RIM).contains(&x) => Some(true),
+        true if !(0. ..=SIDEBAR).contains(&x) => Some(false),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_left_edge_calls_the_sidebar_once() {
+    assert_eq!(crossed(false, 40.), None);
+    assert_eq!(crossed(false, 3.), Some(true));
+    assert_eq!(crossed(true, 120.), None);
+    assert_eq!(crossed(true, 300.), Some(false));
 }
 
 impl super::Shell {
@@ -382,12 +423,72 @@ fn download(mut urls: Vec<String>, done: Found) {
 }
 
 use objc2::{rc::Retained, MainThreadOnly};
-use objc2_app_kit::NSView;
+use objc2_app_kit::{NSImage, NSImageScaling, NSImageView, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
+use std::cell::RefCell;
+use wry::WryWebView;
 
 /// A viewport that clips the left edge of a full-width WKWebView during
 /// sidebar overlay. Moving the viewport to a new window retains the page.
-pub struct Frame(Retained<NSView>);
+pub struct Frame {
+    view: Retained<NSView>,
+    turn: Rc<RefCell<Turn>>,
+}
+
+/// A page that is taking a new width. WebKit lays a page out again in one
+/// step, which is seen as a jump while the sidebar moves. A picture of the
+/// page at its old width covers that step and dissolves along with the movement.
+#[derive(Default)]
+struct Turn {
+    /// Changes whenever a running step is replaced.
+    epoch: u32,
+    /// The size to take once the picture has arrived.
+    want: Option<NSSize>,
+    picture: Option<Retained<NSImageView>>,
+    /// How much of the picture is still seen, from 1 to 0.
+    shade: f64,
+    /// Left and top edge of the page, from the viewport's top left corner.
+    origin: (f64, f64),
+}
+
+impl Turn {
+    fn drop_picture(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.want = None;
+        if let Some(old) = self.picture.take() {
+            old.removeFromSuperview();
+        }
+    }
+}
+
+/// Seconds a page takes to leave for another container.
+const DISSOLVE: f64 = 0.26;
+
+/// Less than this of a picture is not worth keeping.
+const FAINT: f64 = 0.004;
+
+/// AppKit's origin is at the bottom. Pages hang from the top of the viewport.
+fn hang(viewport: &NSView, view: &NSView, (left, top): (f64, f64), size: NSSize) {
+    let y = viewport.bounds().size.height - top - size.height;
+    view.setFrame(NSRect::new(NSPoint::new(left, y), size));
+}
+
+/// Take a view to nothing on floe's curve, then call `done`.
+fn dissolve(view: &NSView, done: impl Fn() + 'static) {
+    use objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext};
+    use objc2_quartz_core::CAMediaTimingFunction;
+    let changes = RcBlock::new(|context: NonNull<NSAnimationContext>| {
+        // AppKit owns the context for the duration of the callback.
+        let context = unsafe { context.as_ref() };
+        context.setDuration(DISSOLVE);
+        context.setTimingFunction(Some(&CAMediaTimingFunction::functionWithControlPoints(
+            0.65, 0., 0.35, 1.,
+        )));
+        view.animator().setAlphaValue(0.);
+    });
+    let done = RcBlock::new(done);
+    NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
+}
 
 impl Frame {
     pub fn new(view: &WebView) -> Result<Self> {
@@ -401,17 +502,58 @@ impl Frame {
         }
         parent.addSubview(&frame);
         frame.addSubview(&page);
-        Ok(Self(frame))
+        Ok(Self {
+            view: frame,
+            turn: Rc::default(),
+        })
     }
 
     pub fn show(&self, view: &WebView, visible: bool) -> Result<()> {
-        self.0.setHidden(!visible);
+        self.turn.borrow_mut().drop_picture();
+        self.view.setAlphaValue(1.);
+        self.view.setHidden(!visible);
         view.set_visible(visible)?;
         Ok(())
     }
 
-    pub fn place(&self, view: &WebView, b: super::Bounds, _: f64) -> Result<()> {
-        let parent = unsafe { self.0.superview() }.ok_or("Missing page container")?;
+    /// Fade out over the page that takes this one's place, then hide.
+    pub fn leave(&self, view: &WebView, over: Option<&Self>) -> Result<()> {
+        if self.view.isHidden() {
+            return self.show(view, false);
+        }
+        let epoch = {
+            let mut turn = self.turn.borrow_mut();
+            turn.drop_picture();
+            turn.epoch
+        };
+        if let (Some(over), Some(parent)) = (over, unsafe { self.view.superview() }) {
+            parent.addSubview_positioned_relativeTo(
+                &self.view,
+                NSWindowOrderingMode::Above,
+                Some(&over.view),
+            );
+        }
+        let (turn, frame, page) = (self.turn.clone(), self.view.clone(), view.webview());
+        dissolve(&self.view, move || {
+            if turn.borrow().epoch == epoch {
+                frame.setHidden(true);
+                page.setHidden(true);
+                frame.setAlphaValue(1.);
+            }
+        });
+        Ok(())
+    }
+
+    /// `goal` is the size a page has once a running change has landed, and how
+    /// much of its old layout is still seen.
+    pub fn place(
+        &self,
+        view: &WebView,
+        b: super::Bounds,
+        _: f64,
+        goal: Option<[f64; 3]>,
+    ) -> Result<()> {
+        let parent = unsafe { self.view.superview() }.ok_or("Missing page container")?;
         let [left, top, right, bottom] = b.clip;
         let width = b.width.saturating_sub(left + right);
         let height = b.height.saturating_sub(top + bottom);
@@ -420,22 +562,91 @@ impl Frame {
         } else {
             parent.bounds().size.height - f64::from(b.y) - f64::from(b.height) + f64::from(bottom)
         };
-
-        self.0.setFrame(NSRect::new(
+        self.view.setFrame(NSRect::new(
             NSPoint::new(f64::from(b.x) + f64::from(left), y),
             NSSize::new(f64::from(width), f64::from(height)),
         ));
-        view.webview().setFrame(NSRect::new(
-            NSPoint::new(-f64::from(left), -f64::from(bottom)),
-            NSSize::new(f64::from(b.width), f64::from(b.height)),
-        ));
+
+        let page = view.webview();
+        let [w, h, shade] = goal.unwrap_or([b.width.into(), b.height.into(), 0.]);
+        let size = NSSize::new(w.max(1.), h.max(1.));
+        let now = page.frame().size;
+        let mut turn = self.turn.borrow_mut();
+        turn.origin = (-f64::from(left), -f64::from(top));
+        turn.shade = shade.clamp(0., 1.);
+        if turn.shade <= FAINT && turn.want.is_none() {
+            turn.drop_picture();
+        } else if let Some(picture) = &turn.picture {
+            hang(&self.view, picture, turn.origin, picture.frame().size);
+            picture.setAlphaValue(turn.shade);
+        }
+        if turn.want.is_some() && (goal.is_some() || turn.want == Some(size)) {
+            // The picture is on its way. Keep the old size until it is here.
+            turn.want = Some(size);
+            hang(&self.view, &page, turn.origin, now);
+        } else if goal.is_some() && now != size && now.width > 1. && !self.view.isHidden() {
+            turn.drop_picture();
+            turn.want = Some(size);
+            hang(&self.view, &page, turn.origin, now);
+            let epoch = turn.epoch;
+            drop(turn);
+            self.picture(&page, epoch);
+        } else {
+            if now != size {
+                turn.drop_picture();
+            }
+            hang(&self.view, &page, turn.origin, size);
+        }
         Ok(())
+    }
+
+    fn picture(&self, page: &Retained<WryWebView>, epoch: u32) {
+        use objc2_web_kit::WKSnapshotConfiguration;
+        let Some(main) = MainThreadMarker::new() else {
+            return;
+        };
+        // Any strip a wider page has not painted yet has the page's own color.
+        if let Some(layer) = self.view.layer() {
+            let paper = unsafe { page.underPageBackgroundColor() };
+            layer.setBackgroundColor(Some(&paper.CGColor()));
+        }
+        let (turn, frame, web) = (self.turn.clone(), self.view.clone(), page.clone());
+        let taken = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+            let mut now = turn.borrow_mut();
+            if now.epoch != epoch {
+                return;
+            }
+            let Some(size) = now.want.take() else {
+                return;
+            };
+            let origin = now.origin;
+            // WebKit owns the picture for the duration of the callback. One that
+            // arrives after everything has landed is of no use.
+            let image = unsafe { image.as_ref() }.filter(|_| now.shade > FAINT);
+            let old = image.map(|image| {
+                let old = NSImageView::initWithFrame(NSImageView::alloc(main), web.frame());
+                old.setImageScaling(NSImageScaling::ScaleAxesIndependently);
+                old.setImage(Some(image));
+                old.setAlphaValue(now.shade);
+                frame.addSubview(&old);
+                old
+            });
+            now.picture = old;
+            drop(now);
+            hang(&frame, &web, origin, size);
+        });
+        unsafe {
+            let config = WKSnapshotConfiguration::new(main);
+            config.setAfterScreenUpdates(false);
+            page.takeSnapshotWithConfiguration_completionHandler(Some(&config), &taken);
+        }
     }
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        self.0.removeFromSuperview();
+        self.turn.borrow_mut().drop_picture();
+        self.view.removeFromSuperview();
     }
 }
 
@@ -478,12 +689,56 @@ pub fn delete_store(
 }
 
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSAutoresizingMaskOptions, NSGlassEffectView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode,
 };
+
+/// One sheet of system glass. Liquid Glass is there from macOS 26. Before that
+/// it is the vibrant material that blurs what lies behind it.
+struct Glass {
+    view: Retained<NSView>,
+    liquid: Option<Retained<NSGlassEffectView>>,
+}
+impl Glass {
+    fn new(main: MainThreadMarker, bounds: NSRect, blending: NSVisualEffectBlendingMode) -> Self {
+        if objc2::available!(macos = 26.0) {
+            let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(main), bounds);
+            glass.setCornerRadius(0.);
+            return Self {
+                view: Retained::into_super(glass.clone()),
+                liquid: Some(glass),
+            };
+        }
+        let blur = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(main), bounds);
+        blur.setMaterial(NSVisualEffectMaterial::HUDWindow);
+        blur.setBlendingMode(blending);
+        // Glass that turns to flat gray with every click elsewhere is no glass.
+        blur.setState(NSVisualEffectState::Active);
+        Self {
+            view: Retained::into_super(blur),
+            liquid: None,
+        }
+    }
+    fn round(&self, radius: f64) {
+        if let Some(glass) = &self.liquid {
+            glass.setCornerRadius(radius);
+            return;
+        }
+        self.view.setWantsLayer(true);
+        if let Some(layer) = self.view.layer() {
+            layer.setCornerRadius(radius);
+            layer.setMasksToBounds(true);
+        }
+    }
+}
+
+/// `base` shows the desktop behind the window. The other two lie over a web
+/// page: `front` under a floating sidebar, `slab` under the command view.
 pub struct Material {
-    base: Retained<NSVisualEffectView>,
-    front: Retained<NSView>,
+    base: Glass,
+    front: Glass,
+    slab: Glass,
     rail: Retained<NSView>,
 }
 impl Material {
@@ -491,49 +746,33 @@ impl Material {
         let main = MainThreadMarker::new()?;
         let web = chrome.webview();
         let parent = unsafe { web.superview() }?;
-        let layer =
-            NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(main), parent.bounds());
-        layer.setMaterial(NSVisualEffectMaterial::Sidebar);
-        layer.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        layer.setState(NSVisualEffectState::FollowsWindowActiveState);
-        layer.setAutoresizingMask(
+        let bounds = parent.bounds();
+        let base = Glass::new(main, bounds, NSVisualEffectBlendingMode::BehindWindow);
+        base.view.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         parent.addSubview_positioned_relativeTo(
-            &layer,
-            objc2_app_kit::NSWindowOrderingMode::Below,
+            &base.view,
+            NSWindowOrderingMode::Below,
             Some(&web),
         );
         // Keep the page as a sibling, behind a clipped strip of trusted
         // chrome while floating. Hit testing outside the strip stays in WebKit.
-        let rail = NSView::initWithFrame(NSView::alloc(main), parent.bounds());
+        let rail = NSView::initWithFrame(NSView::alloc(main), bounds);
         if objc2::available!(macos = 14.0) {
             rail.setClipsToBounds(true);
         }
-        let front: Retained<NSView> = if objc2::available!(macos = 26.0) {
-            use objc2_app_kit::NSGlassEffectView;
-            let glass =
-                NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(main), parent.bounds());
-            glass.setCornerRadius(14.);
-            Retained::into_super(glass)
-        } else {
-            let blur =
-                NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(main), parent.bounds());
-            blur.setMaterial(NSVisualEffectMaterial::Sidebar);
-            blur.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
-            blur.setState(NSVisualEffectState::Active);
-            Retained::into_super(blur)
-        };
+        let within = || Glass::new(main, bounds, NSVisualEffectBlendingMode::WithinWindow);
         Some(Self {
-            base: layer,
-            front,
+            base,
+            front: within(),
+            slab: within(),
             rail,
         })
     }
     pub fn peek(&self, chrome: &WebView, width: u32, glass: bool) -> Result<()> {
-        use objc2_app_kit::NSWindowOrderingMode;
-        let parent = unsafe { self.base.superview() }.ok_or("No window for glass")?;
+        let parent = unsafe { self.base.view.superview() }.ok_or("No window for glass")?;
         let web = chrome.webview();
         let raised = unsafe { self.rail.superview() }.is_some();
         if width == 0 || !glass {
@@ -541,19 +780,19 @@ impl Material {
                 parent.addSubview_positioned_relativeTo(
                     &web,
                     NSWindowOrderingMode::Above,
-                    Some(&self.base),
+                    Some(&self.base.view),
                 );
-                self.front.removeFromSuperview();
+                self.front.view.removeFromSuperview();
                 self.rail.removeFromSuperview();
                 web.setFrame(parent.bounds());
             }
         } else {
             let mut rect = parent.bounds();
             rect.size.width = f64::from(width);
-            self.front.setFrame(rect);
+            self.front.view.setFrame(rect);
             self.rail.setFrame(rect);
             if !raised {
-                parent.addSubview(&self.front);
+                parent.addSubview(&self.front.view);
                 parent.addSubview(&self.rail);
                 self.rail.addSubview(&web);
             }
@@ -561,10 +800,63 @@ impl Material {
         }
         Ok(())
     }
+    /// Glass under the command view, which is a web view of its own. The
+    /// numbers are x, y, width, height, corner radius and opacity in that view.
+    pub fn slab(&self, over: &WebView, glass: bool, [x, y, w, h, radius, alpha]: [f64; 6]) {
+        let over = over.webview();
+        let parent =
+            unsafe { over.superview() }.filter(|_| glass && alpha > 0. && w > 1. && h > 1.);
+        let Some(parent) = parent else {
+            return self.slab.view.removeFromSuperview();
+        };
+        let host = over.frame();
+        let top = if parent.isFlipped() {
+            host.origin.y + y
+        } else {
+            host.origin.y + host.size.height - y - h
+        };
+        self.slab.view.setFrame(NSRect::new(
+            NSPoint::new(host.origin.x + x, top),
+            NSSize::new(w, h),
+        ));
+        self.slab.round(radius.min(h / 2.));
+        self.slab.view.setAlphaValue(alpha.min(1.));
+        if unsafe { self.slab.view.superview() }.is_none() {
+            parent.addSubview_positioned_relativeTo(
+                &self.slab.view,
+                NSWindowOrderingMode::Below,
+                Some(&over),
+            );
+        }
+    }
     pub fn set(&self, on: bool) -> bool {
-        self.base.setHidden(!on);
+        self.base.view.setHidden(!on);
         true
     }
     pub fn dark(&self, _: bool) {}
-    pub fn edge(&self, _: u32) {}
+    /// Glass follows the light or dark paper chosen in floe, not the system.
+    pub fn edge(&self, rgb: u32) {
+        let name = unsafe {
+            if dark_paper(rgb) {
+                NSAppearanceNameDarkAqua
+            } else {
+                NSAppearanceNameAqua
+            }
+        };
+        let look = NSAppearance::appearanceNamed(name);
+        for glass in [&self.base, &self.front, &self.slab] {
+            glass.view.setAppearance(look.as_deref());
+        }
+    }
+}
+
+fn dark_paper(rgb: u32) -> bool {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    u32::from(r) + u32::from(g) + u32::from(b) < 3 * 128
+}
+
+#[test]
+fn glass_follows_the_paper() {
+    assert!(dark_paper(0x11_0F_0D));
+    assert!(!dark_paper(0xFC_F8_F2));
 }

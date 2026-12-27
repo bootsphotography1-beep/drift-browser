@@ -53,6 +53,8 @@ body:not(.palette) aside > #space { display: none }
   animation: sk-in .5s var(--s) calc(100ms + var(--n, 0) * 60ms) both, sk 2.1s var(--s) calc(420ms + var(--n, 0) * 90ms) infinite;
 }
 @keyframes sk-in { from { opacity: 0; filter: blur(10px); transform: translateY(6px) } }
+@keyframes sk-rise { from { opacity: 0; transform: translateY(6px) } }
+.mac .sk { animation-name: sk-rise, sk }
 @keyframes sk { 78%, to { background-position: -60% 0, 0 0 } }
 .mark .sk { grid-area: 1/1; width: 16px; height: 16px }
 .sk.line { height: 8px; border-radius: 4px }
@@ -101,3 +103,35 @@ aside #bar > button:disabled { color: var(--faint) }
   box-shadow: inset 0 1px var(--stroke-top), inset 0 0 0 var(--hair) var(--stroke-slab), 0 1px 2px color-mix(in srgb, var(--shadow) 45%, transparent);
 }
 @media (prefers-reduced-motion: reduce) { .sk { opacity: .7 } }
+
+/* ---------- macOS: the system makes the glass ---------- */
+/* The host keeps one sheet of Liquid Glass behind the window, one under a
+   floating sidebar and one under the command view. The chrome lays a single
+   veil of paper on it: --veil where the desktop shines through, --cover where a
+   web page does. Both follow the clarity slider from clear glass to solid paper,
+   and nothing is stacked, so what is behind stays visible. */
+body.mac, body.mac :is(.mat, #surface, .slab) {
+  --veil: rgb(from var(--sidebar) r g b / calc(.28 + .36 * var(--solid) + .26 * var(--solid) * var(--solid)));
+  --cover: rgb(from var(--sidebar) r g b / calc(.42 + .26 * var(--solid) + .24 * var(--solid) * var(--solid)));
+}
+/* Quiet words stand on whatever the desktop shows, so they are a little stronger. */
+body.mac.glass { --secondary: var(--glass-muted) }
+body.mac.glass.palette { --muted: var(--glass-muted) }
+body.mac.glass .pane.sheet { --sheet-opacity: 68% }
+body.mac.glass #surface { background: var(--veil) }
+/* Over the evening the rail blurs the landscape itself. On a page it is clear,
+   and the pages meet it without a line, a curve or a shadow. */
+body.mac.glass:not(.native-glass) :is(#mat-side, #mat-top) {
+  background: linear-gradient(var(--veil), var(--veil)); border: 0; border-radius: 0; box-shadow: none;
+  -webkit-backdrop-filter: blur(calc(26px * var(--fog-scale))) saturate(1.5); backdrop-filter: blur(calc(26px * var(--fog-scale))) saturate(1.5);
+}
+body.mac.glass.flush:not(.native-glass) :is(#mat-side, #mat-top) { background: none; -webkit-backdrop-filter: none; backdrop-filter: none }
+body.mac.glass.native-glass #mat-side { background: var(--cover); border: 0; border-radius: 0; box-shadow: none }
+body.mac.flush .pane.remote { border-radius: 0; box-shadow: none }
+body.mac.flush .skel { border-radius: 0 }
+body.mac.flush #mat-side { border: 0; border-radius: 0 }
+body.mac.glass.palette :is(#bar, #menu) { background: var(--cover); -webkit-backdrop-filter: none; backdrop-filter: none }
+body.mac.glass.palette .slab .ice { --tint: var(--cover) }
+body.mac.glass.palette .slab .frost { -webkit-backdrop-filter: none; backdrop-filter: none }
+/* The evening comes and goes without a blur here. Only Settings put it out of focus. */
+.mac #scenery:not(.calm) { filter: none }
