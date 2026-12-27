@@ -9,7 +9,6 @@
 @font-face{font-family:"Work Sans";font-weight:700;src:url("assets/fonts/work-sans-bold.woff2") format("woff2")}
 @font-face{font-family:"Young Serif";font-weight:400;src:url("assets/fonts/young-serif-regular.woff2") format("woff2")}
 @font-face{font-family:"Zen Antique";font-weight:400;src:url("assets/fonts/floe-kanji.woff2") format("woff2")}
-#letter :is(.frosted,.paper,.web) {background:url("assets/sky-day.webp") center 60%/cover}
 /*STYLE*/</style>
 <body>
 <div id="surface"></div>
@@ -18,14 +17,12 @@
 <button id="edge" aria-label="Show tabs"></button>
 <div class="mat" id="mat-side"><i></i></div>
 <div class="mat" id="mat-top"></div>
-<div id="logo-slot" aria-hidden="true"><svg id="vec" viewBox="0 0 536 160"></svg></div>
 <header id="bar">
     <button data-icon="sidebar" id="toggle" aria-label="Hide sidebar"></button>
     <button data-icon="back" id="back" aria-label="Back"></button>
     <button data-icon="forward" id="forward" aria-label="Forward"></button>
     <button data-icon="reload" id="reload" aria-label="Reload"></button>
     <div id="field">
-      <button id="identity" aria-label="Switch container" hidden></button>
       <input id="address" aria-label="Address or search" autocomplete="off" spellcheck="false" placeholder="Search or enter address" aria-controls="results" role="combobox" aria-expanded="false">
       <button data-icon="search" id="find" aria-label="Search commands and tabs"></button>
     </div>
@@ -41,10 +38,13 @@
 
 <aside aria-label="Tabs">
   <button id="space" role="combobox" aria-haspopup="listbox" aria-expanded="false"></button>
-  <div id="scroll"><div id="tabs"></div></div>
-  <button data-icon="plus" id="new" aria-label="New tab"><span>New tab</span><kbd></kbd></button>
+  <div id="dock" role="group" aria-label="Containers"></div>
+  <div id="lane">
+    <div id="scroll"><div id="tabs"></div></div>
+    <button data-icon="plus" id="new" aria-label="New tab"><span>New tab</span><kbd></kbd></button>
+    <div id="top-drag"></div>
+  </div>
   <footer id="foot"><div id="marks"></div></footer>
-  <div id="top-drag"></div>
 </aside>
 <div id="panes">
     <div class="divider" id="vertical" role="separator" aria-label="Resize columns" aria-orientation="vertical" tabindex="0" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50" hidden></div>

@@ -80,7 +80,7 @@ use floe::{
     model::{Browser, TabId, MAX_PANES},
     preferences::{self, Font, Preferences},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     cell::Cell,
@@ -123,6 +123,11 @@ impl Proxy {
 }
 const SETTINGS: &str = "floe:settings";
 const BLANK: &str = "about:blank";
+const SHARPEN: &str = "matchMedia('(prefers-reduced-motion: reduce)').matches||\
+    document.documentElement?.animate({filter:['blur(7px)','blur(0)']},\
+    {duration:240,easing:'cubic-bezier(.65,0,.35,1)'});0";
+/// Space for the shadow beside the container menu.
+const MENU_ROOM: i32 = 8;
 const TICK: Duration = Duration::from_secs(5);
 
 fn trace(message: &str) {
@@ -157,7 +162,7 @@ enum Command {
     Pin(TabId),
     Split,
     Workspace(u64),
-    AddWorkspace(String),
+    AddWorkspace(String, Option<String>),
     Go(String),
     Back,
     Forward,
@@ -174,7 +179,7 @@ enum Command {
     Glass(bool),
     /// The color of the paper, for the outermost pixel of the window.
     Edge(u32),
-    ContainerMenu(i32),
+    ContainerMenu(Menu),
     CreateContainer,
     MoveTab(TabId, u64),
     EditContainer(u64, String, String),
@@ -249,6 +254,15 @@ impl Bounds {
     }
 }
 
+/// The container label in the top bar. Its menu grows out of this rectangle.
+#[derive(Debug, Copy, Clone, Deserialize, Serialize)]
+struct Menu {
+    x: i32,
+    width: u32,
+    /// Opens on the form for a new container.
+    create: bool,
+}
+
 /// Where the chrome wants one page. A page that is absent is hidden.
 #[derive(Debug, Copy, Clone, Deserialize)]
 struct Placement {
@@ -271,6 +285,7 @@ struct Page {
     view: WebView,
     ready: bool,
     revealed: bool,
+    loading: bool,
     dirty: bool,
     playing: bool,
     scroll: u32,
@@ -280,6 +295,8 @@ struct Page {
 impl Page {
     fn reveal(&mut self, visible: bool) -> Result<()> {
         if !self.revealed {
+            // The page takes over from its skeleton by coming into focus.
+            self.view.evaluate_script(SHARPEN)?;
             self.frame.show(&self.view, visible)?;
             self.revealed = true;
         }
@@ -314,7 +331,7 @@ struct Shell {
     placed: Vec<Placement>,
     setup: bool,
     prefs: Preferences,
-    menu_x: Option<i32>,
+    menu: Option<Menu>,
     material: Option<platform::Material>,
     detached: bool,
     startup_url: Option<String>,
@@ -388,6 +405,7 @@ impl Shell {
             view,
             ready: false,
             revealed: false,
+            loading: true,
             dirty: false,
             playing: false,
             scroll: 0,
@@ -498,30 +516,57 @@ impl Shell {
         self.render()
     }
 
+    /// The other containers, while tabs are on top and there are any.
+    fn near(&self) -> impl Iterator<Item = &floe::model::Workspace> {
+        let here = self.model.current().id;
+        let swipes = self.prefs.tab_position == preferences::TabPosition::Top
+            && !self.detached
+            && platform::containers(&self.chrome);
+        (self.model.workspaces.iter()).filter(move |w| swipes && w.id != here)
+    }
+
     fn state(&self) -> serde_json::Value {
         let ws = self.model.current();
         let supported = platform::containers(&self.chrome);
+        let tabs = |ws: &floe::model::Workspace| {
+            ws.tabs
+                .iter()
+                .map(|t| {
+                    let page = self.pages.get(&t.id);
+                    let web = t.url != BLANK && t.url != SETTINGS;
+                    json!({
+                        "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned,
+                        "icon": self.icons.key(t.id, &t.url),
+                        "loading": page.is_some_and(|p| p.loading),
+                        "fresh": page.is_some_and(|p| !p.revealed),
+                        "asleep": page.is_none() && web
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let menu = self.menu.map(|menu| Menu {
+            x: menu.x - self.menu_left(),
+            ..menu
+        });
+        // A swipe in the top bar brings the next container's tabs in with it.
+        let near = self.near().map(|w| json!([w.id, w.active, tabs(w)]));
         json!({
             "canRestore": self.closed.as_ref().is_some_and(|(id,_)| *id==ws.id),
             "current": ws.id, "active": ws.active, "panes": self.visible(),
             "slots": layout::slots(self.visible().len()),
             "setup": self.setup, "prefs":self.prefs,
             "material":self.material.is_some(),"containers":supported && !self.detached,
-            "detached":self.detached, "menu":self.menu_x.is_some(),
+            "detached":self.detached, "menu":menu, "near": near.collect::<Vec<_>>(),
             "mac": cfg!(target_os="macos"),
             "maximized": self.window.is_maximized(),
-            "spaces": self.model.workspaces.iter().filter(|s|supported || s.profile.is_none()).map(|s| json!([s.id, s.name, s.color])).collect::<Vec<_>>(),
-            "tabs": ws.tabs.iter().map(|t| json!({
-                "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned,
-                "icon": self.icons.key(t.id, &t.url),
-                "asleep": !self.pages.contains_key(&t.id) && t.url!=BLANK && t.url!=SETTINGS
-            })).collect::<Vec<_>>(),
+            "spaces": self.model.workspaces.iter().filter(|s|supported || s.profile.is_none()).map(|s| json!([s.id, s.name, s.color, s.tabs.len()])).collect::<Vec<_>>(),
+            "tabs": tabs(ws),
         })
     }
 
     fn render(&self) -> Result<()> {
         let state = self.state();
-        let tabs = self.model.current().tabs.iter();
+        let tabs = (self.near().chain([self.model.current()])).flat_map(|w| &w.tabs);
         let icons = self.icons.deliver(tabs.map(|t| (t.id, t.url.as_str())));
         self.chrome
             .evaluate_script(&format!("{icons}window.render({state})"))?;
@@ -566,17 +611,28 @@ impl Shell {
         Ok(())
     }
 
+    fn menu_left(&self) -> i32 {
+        let width = self
+            .window
+            .inner_size()
+            .to_logical::<i32>(self.window.scale_factor())
+            .width;
+        self.menu.map_or(0, |menu| {
+            (menu.x - MENU_ROOM).clamp(0, (width - 280).max(0))
+        })
+    }
+
     fn palette_bounds(&self) -> Rect {
         let size = self
             .window
             .inner_size()
             .to_logical::<i32>(self.window.scale_factor());
-        if let Some(x) = self.menu_x {
+        if self.menu.is_some() {
             return Bounds {
-                x: x.clamp(0, (size.width - 264).max(0)),
-                y: 44,
-                width: 264,
-                height: (size.height - 48).clamp(1, 436) as u32,
+                x: self.menu_left(),
+                y: 0,
+                width: 280,
+                height: (size.height - 4).clamp(1, 480) as u32,
                 ..Default::default()
             }
             .rect();
@@ -642,7 +698,7 @@ impl Shell {
     }
 
     fn hide_palette(&mut self) -> Result<()> {
-        self.menu_x = None;
+        self.menu = None;
         if let Some(palette) = self.palette.as_mut().filter(|p| p.shown) {
             palette.shown = false;
             palette.view.set_visible(false)?;
@@ -818,8 +874,8 @@ impl Shell {
                 self.chrome.focus()?;
                 self.chrome.evaluate_script("window.editContainer()")?;
             }
-            Command::ContainerMenu(x) => {
-                self.menu_x = Some(x);
+            Command::ContainerMenu(menu) => {
+                self.menu = Some(menu);
                 self.open_palette()?;
             }
             Command::MoveTab(id, workspace) => {
@@ -1020,10 +1076,17 @@ impl Shell {
                 self.model.switch(id);
                 self.sync()?;
             }
-            Command::AddWorkspace(name) => {
+            Command::AddWorkspace(name, color) => {
                 let name = name.trim();
                 if !self.detached && platform::containers(&self.chrome) && !name.is_empty() {
                     let id = self.model.add_workspace(name.chars().take(40).collect());
+                    if let Some(ws) = self.model.workspaces.iter_mut().find(|w| w.id == id) {
+                        if let Some(color) =
+                            color.filter(|c| floe::model::COLORS.contains(&c.as_str()))
+                        {
+                            ws.color = color;
+                        }
+                    }
                     self.model.switch(id);
                     self.sync()?;
                 }
@@ -1065,6 +1128,8 @@ impl Shell {
         };
         let visible = self.visible().contains(&id);
         let on_screen = self.on_screen(id);
+        // Its row in the list shows the title, the icon and whether it loads.
+        let listed = self.model.current().tabs.iter().any(|t| t.id == id);
         let focused = self.model.current().active == id;
         let Some(page) = self.pages.get_mut(&id) else {
             return Ok(());
@@ -1091,7 +1156,11 @@ impl Shell {
                 self.render()?;
             }
             Event::Page(_, Observation::Interactive) if page.ready => {
+                let first = !page.revealed;
                 page.reveal(on_screen)?;
+                if first && listed {
+                    self.render()?;
+                }
             }
             Event::Page(_, Observation::Dirty) => page.dirty = true,
             Event::Page(_, Observation::Playing(playing)) => page.playing = playing,
@@ -1113,7 +1182,7 @@ impl Shell {
             Event::Title(_, title) if page.ready && !title.is_empty() => {
                 tab.title = title;
                 self.persist()?;
-                if visible {
+                if listed {
                     self.render()?;
                 }
             }
@@ -1123,6 +1192,7 @@ impl Shell {
                     return Ok(());
                 }
                 tab.url = url;
+                page.loading = !finished;
                 if finished {
                     trace("page load finished");
                     platform::icon(&page.view, &self.proxy, id)?;
@@ -1139,7 +1209,7 @@ impl Shell {
                 if finished {
                     self.persist()?;
                 }
-                if visible {
+                if listed {
                     self.render()?;
                 }
             }
@@ -1261,7 +1331,7 @@ fn new_shell(
         prefs,
         material,
         detached: false,
-        menu_x: None,
+        menu: None,
         setup: !prefs.onboarded,
         startup_url,
     })

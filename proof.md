@@ -319,3 +319,57 @@ Not checked: how setup, fonts and icons look on a Mac, screens above 100% scalin
 Setup and Settings show a round swatch beside the kanji. The heading of the ink page names the ink in kanji too. The reading and the color, such as "Gunjō, ultramarine", stay in each button's `aria-label`. `perf.py --setup` and `--ui` assert six inks without Latin letters and with a label. All four UI runs, clippy and the 74 + 9 Windows tests passed again.
 
 Not checked: this picker on a Mac, with a screen reader or in a high-contrast theme.
+
+# Craft overhaul: setup, Settings, containers and loading
+
+26 December 2026 · on top of `178cdb16`
+
+- Setup asks for the ink and the tab bar only, between the poem and "take me to ____". Font, sidebar, material, appearance and "Heard about floe" are in Settings.
+- With tabs on top the sidebar button is not in the document. Containers sit at the left of the strip and change by click, arrow keys, drag or a sideways swipe.
+- Settings is a list of sections and rows on three columns: icon, label, current value. Rows open in place. The dropdown and the dialog are gone.
+- The container menu grows out of its label, and "New container" grows into its form.
+- New tabs show skeletons for the icon, the name and the page, then swap to the real ones through a blur. A closed row fades before the gap closes.
+
+### Compared with 8e4f19f3
+
+Alternating runs of `tools/perf.py --cycles 4 --loops 6`, same PC, nothing else running from this task. The old build has one different sidebar offset, so its runs skip that one assertion.
+
+| Measurement | 8e4f19f3 | This build |
+| --- | ---: | ---: |
+| Release executable, bytes | 2,298,368 | 2,432,000 |
+| Median native ready, ms | 808.94 / 763.56 | 802.94 / 780.06 |
+| Median CDP ready, ms | 963.39 / 915.66 | 958.26 / 936.20 |
+| Initial host RSS, MiB | 24.52 / 24.54 | 24.40 / 24.43 |
+| Initial host private, MiB | 4.88 / 4.87 | 4.35 / 4.58 |
+| Initial tree private, MiB | 289.27 / 281.21 | 312.49 / 305.84 |
+| Tree private after motion, MiB | 385.95 / 388.48 | 386.64 / 384.19 |
+| Hide p95 / max, ms | 8.2 / 14.4, 8.4 / 18.5 | 7.9 / 13.6, 8.2 / 11.2 |
+| Show p95 / max, ms | 8.3 / 10.6, 7.3 / 8.5 | 7.2 / 7.6, 8.1 / 9.9 |
+| Glass hover p95 / max, ms | 7.6 / 24.5, 7.8 / 19.8 | 7.9 / 25.1, 8.4 / 24.2 |
+| Median close to exit, ms | 500.88 / 491.30 | 487.84 / 491.94 |
+
+The idle process tree is about 24 MiB larger. Most of it is GPU memory from the blur that brings a new page into focus. With one build and only that script changed, the GPU process held 109–111 MiB without it, 112–114 MiB with a plain fade and 127–129 MiB with the blur. The difference was 11 MiB after 21 seconds and 18 MiB with four pages. A smaller radius costs the same.
+
+### Checks
+
+`cargo fmt --check`, clippy with `-D warnings`, tests (74 + 9 on Windows, 73 + 10 on macOS), `ruff check` and `git diff --check` pass. `--setup`, `--icons`, `--ui`, `--lifecycle` and the new `--craft` pass on the release build.
+
+```text
+$ python tools/perf.py --craft
+bytes 2432000
+PASS settings: 11 rows on three columns, title never cut, ink wipe, container made in its own row
+PASS menu grows out of its label [38, 38, 131] and its row into the form
+PASS skeletons for icon, name and page, all gone when the page is there
+PASS closing: the row fades, then the gap closes
+PASS an address that cannot be opened shakes its field
+PASS swipe follows the fingers [2134, 1660] and rubber-bands past the end
+swipe frame ms {'n': 90, 'median': 6.95, 'p95': 9.6, 'max': 15.5}
+PASS click, arrow keys and a flick with momentum move exactly one container
+PASS the menu in the top bar makes a container too
+```
+
+`tools/perf.py --stress --rounds 5 --soak 130` closed 80 blank tabs and 15 real ones. Host RSS peaked at 25.08 MiB and was 24.65 MiB after 130 idle seconds. The process tree went from 582 to 381 MiB private and stayed there.
+
+The real page was also drawn by WebKit on a Mac at 1220 × 800 and 700 × 520, with side tabs, a hidden sidebar and top tabs: no script errors, the whole "Settings" title visible in each, a row that opens, and support for view transitions. That view had no window, so nothing moved.
+
+Not checked: motion, the swipe on a real trackpad and the ink wipe on a Mac, a real Mac window, pages that fail to load on a Mac (their skeletons stop after 12 seconds), screen readers and screens above 100% scaling.

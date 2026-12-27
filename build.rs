@@ -20,7 +20,6 @@ fn main() {
     ] {
         embed(&format!("assets/fonts/{face}.woff2"), "font/woff2");
     }
-    embed("assets/sky-day.webp", "image/webp");
     // Assemble the trusted document once, not at every window creation.
     let styles = concat!(
         include_str!("src/desktop/tokens.css"),
@@ -28,6 +27,8 @@ fn main() {
         include_str!("src/desktop/screens.css"),
         include_str!("src/desktop/chrome.css"),
         include_str!("src/desktop/quiet.css"),
+        include_str!("src/desktop/settings.css"),
+        include_str!("src/desktop/containers.css"),
         include_str!("src/desktop/letter.css")
     );
     let scripts = concat!(
@@ -55,6 +56,10 @@ fn main() {
         include_str!("src/desktop/lens.js"),
         "\n",
         include_str!("src/desktop/chrome.js"),
+        "\n",
+        include_str!("src/desktop/containers.js"),
+        "\n",
+        include_str!("src/desktop/settings.js"),
         "\n",
         include_str!("src/desktop/leaves.js"),
         "\n",

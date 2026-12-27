@@ -1,0 +1,68 @@
+/* The container menu is cut out of the label it grows from. */
+.hl { position: absolute; left: 6px; right: 6px; top: 0; height: 36px; border-radius: 8px; background: var(--selected) }
+.drop { position: absolute; z-index: 21; visibility: hidden; filter: drop-shadow(0 1px 1px var(--shadow)) drop-shadow(0 10px 18px var(--shadow)) }
+.panel { position: relative; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); overflow: hidden }
+.ls, .fm { position: absolute; inset: 0 0 auto; margin: 6px 0; font: 500 14px/20px var(--fu), sans-serif }
+.ls { padding: 0 6px; overflow: hidden auto; scrollbar-width: none }
+.o, .cap { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border-radius: 8px; text-align: left }
+.o .ck { margin-left: auto; width: 14px; height: 14px; color: var(--accent) }
+.o[aria-selected=true] { font-weight: 600 }
+.o.sep { margin-top: 9px; color: var(--muted) }
+.o.sep::before { content: ""; position: absolute; left: 10px; right: 10px; top: -5px; height: 1px; background: var(--line) }
+:is(.o, .cap, #space, .seed, #dock) .dab { flex: none; width: 12px; height: 12px; margin: 0 2px }
+:is(.o, .cap) > .i, .cap > svg[data-i] { width: 16px; height: 16px; flex: none }
+.fm { padding: 0 6px 6px }
+.cap { font: 600 14px/20px var(--fu), sans-serif; color: var(--ink) }
+.cap:active { transform: none }
+.rest { padding: 6px 10px 0 }
+.seed { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 10px; padding: 0 10px; pointer-events: none; font: 500 14px/20px var(--fu), sans-serif; white-space: nowrap; overflow: hidden }
+body:not(.palette) .seed { font: 500 12px/16px var(--fu), sans-serif; color: var(--secondary) }
+
+/* The top bar: drops of color, one name, one highlight. */
+#space, #new { outline-offset: -2px }
+#dock { display: none }
+#lane { display: contents }
+.top #dock { position: relative; display: block; flex: none; height: 36px; touch-action: none; font: 600 14px/20px var(--fu), sans-serif }
+#dock button { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 7px; border-radius: 8px; overflow: hidden; color: var(--ink) }
+#dock button:active { transform: none }
+/* These are placed frame by frame. A transition would trail behind. */
+#new, #dock button, .cap { transition: background-color .14s var(--s) }
+#new:active { transform: none }
+#dock .dab { transition: transform .2s var(--s) }
+#dock span { flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left }
+#dock .slide { position: absolute; left: 0; top: 0; height: 36px; border-radius: 8px; background: var(--hover) }
+body:not(.palette) aside > #space { display: none }
+.top #lane { position: relative; display: flex; flex: 1; align-items: center; gap: 2px; min-width: 0; height: 100%; overflow: clip }
+.top #lane.swiping { mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 24px), transparent) }
+.strip { position: absolute; left: 0; top: 0; width: 100%; height: 44px; pointer-events: none }
+.strip .act { display: none }
+.more-tabs { position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 38px; height: 36px; color: var(--secondary) }
+.top aside { gap: 10px }
+.popup #space { position: absolute; top: 4px; height: 36px; opacity: 0; pointer-events: none }
+
+/* What is still on its way. */
+.sk { display: block; border-radius: 5px; background: color-mix(in srgb, var(--ink) 11%, transparent); animation: sk-in .24s var(--s) calc(120ms + var(--n, 0) * 55ms) both, sk 1.5s var(--s) calc(360ms + var(--n, 0) * 55ms) infinite alternate }
+@keyframes sk-in { from { opacity: 0 } }
+@keyframes sk { to { opacity: .42 } }
+.mark .sk { grid-area: 1/1; width: 16px; height: 16px }
+.sk.line { height: 8px; border-radius: 4px }
+.select .sk.line { display: none; position: absolute; left: 36px; top: 14px; --n: 1.6 }
+.naming .select .sk.line { display: block }
+.naming .label { visibility: hidden }
+.skel { position: absolute; inset: 0; background: var(--raised); overflow: hidden }
+.skel .sheet { width: min(640px, calc(100% - 64px)); margin: clamp(40px, 12vh, 104px) auto 0; transition: opacity .3s var(--s) }
+.skel .dim { opacity: .4 }
+.skel .sk { height: 12px; margin-bottom: 14px; border-radius: 6px }
+.skel .title { width: 62%; height: 30px; margin-bottom: 18px; border-radius: 8px }
+.skel .by { width: 24%; margin-bottom: 40px }
+.skel .short { width: 71%; margin-bottom: 32px }
+.skel .block { height: clamp(90px, 24vh, 190px); margin-bottom: 32px; border-radius: 10px }
+.skel .late { position: absolute; inset: auto 0 clamp(24px, 9vh, 72px); display: flex; align-items: center; justify-content: center; gap: 12px }
+.skel .late p { font: 500 14px/20px var(--fu), sans-serif; color: var(--ink) }
+.skel .late button { height: 34px; padding: 0 8px; border-radius: 8px; font: 600 14px/20px var(--fu), sans-serif; color: var(--accent) }
+@media (hover: hover) and (pointer: fine) {
+  .skel .late button:hover { background: var(--hover) }
+  #dock button:not([aria-pressed=true]):hover .dab { transform: scale(1.25) }
+  #dock button[aria-pressed=true]:hover { background: var(--hover) }
+}
+@media (prefers-reduced-motion: reduce) { .sk { opacity: .7 } }

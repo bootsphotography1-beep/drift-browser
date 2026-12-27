@@ -92,22 +92,6 @@ body.mac {
   display: block;
   width: 536px;
 }
-#logo-slot {
-  position: absolute;
-  top: 11px;
-  left: calc(var(--inset) - 43px);
-  width: 32px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-  z-index: 6;
-}
-#vec {
-  width: 34px;
-  height: 10px;
-  overflow: visible;
-}
 button {
   cursor: default;
   transition:
@@ -137,9 +121,7 @@ button svg:not(.dab),
 #field,
 .select,
 #space,
-#identity,
-#new,
-.bx button {
+#new {
   display: flex;
   align-items: center;
 }
@@ -160,7 +142,7 @@ button svg:not(.dab),
 #bar button,
 #controls button,
 .act {
-  border-radius: 9px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
   color: var(--muted);
@@ -212,16 +194,6 @@ button svg:not(.dab),
 }
 #address::placeholder {
   color: var(--muted);
-}
-#field #identity {
-  display: flex;
-  gap: 5px;
-  width: auto;
-  max-width: 36%;
-  padding-right: 10px;
-  font-size: 12px;
-  color: var(--container);
-  font-weight: 700;
 }
 #message {
   position: absolute;
@@ -288,18 +260,6 @@ button svg:not(.dab),
     display: none;
   }
 }
-/* Tiles are thin paper over the evening. The progress floe crosses a dark bank. */
-.filming .opt {
-  background: color-mix(in srgb, var(--raised) 58%, transparent);
-}
-.filming .opt[aria-checked="true"] {
-  background: color-mix(in srgb, color-mix(in srgb, var(--accent) 16%, var(--raised)) 78%, transparent);
-}
-.filming .prog {
-  --wave: light-dark(#fff6ea, #ffe3c8);
-  --mark: var(--wave);
-  --line: rgb(255 246 234/0.36);
-}
 /* Mist in the color of the paper keeps the words easy to read. */
 /* Larger than the window, so it has faded out completely before its own edge. */
 #film .mist {
@@ -350,12 +310,11 @@ aside {
   z-index: 3;
 }
 #space,
-#new,
-.bx button {
+#new {
   gap: 10px;
   white-space: nowrap;
   overflow: hidden;
-  border-radius: 9px;
+  border-radius: 8px;
   flex: none;
   height: 36px;
   padding: 0 12px;
@@ -395,7 +354,7 @@ aside {
   position: absolute;
   top: 0;
   left: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   height: 36px;
   min-width: 0;
   transition: background-color 140ms var(--ease-s);
@@ -408,8 +367,6 @@ aside {
   top: 0;
   left: 0;
   height: 36px;
-  border-radius: 9px;
-  background: var(--tab-active);
   pointer-events: none;
 }
 .rule {
@@ -418,11 +375,6 @@ aside {
   left: 0;
   background: var(--line);
   pointer-events: none;
-}
-@media (prefers-color-scheme: light) {
-  .lit {
-    box-shadow: 0 1px 2px var(--shadow);
-  }
 }
 .tab:focus-within {
   outline-offset: -2px;
@@ -434,22 +386,17 @@ aside {
   height: 100%;
   padding: 0 10px;
   outline-offset: -2px;
-  border-radius: 9px;
+  border-radius: 8px;
   touch-action: none;
   overflow: hidden;
 }
-:is(.select, #space, #identity, .o, .bx button, #results button) span {
+:is(.select, #space, .o, #results button) span {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.select .mark,
-.g {
+.select .mark {
   color: var(--secondary);
-  font-weight: 700;
-  flex: 0 0 18px;
-  text-align: center;
-  font-size: 15px;
 }
 .select .mark {
   transition: color 140ms var(--ease-s);
@@ -503,11 +450,6 @@ body:not(.wide, .top) .act {
 body:not(.wide, .top) .select {
   padding-right: 0 !important;
 }
-aside .drop {
-  top: 50px;
-  left: 6px;
-  right: 6px;
-}
 .top aside {
   inset: 0 0 auto;
   width: auto;
@@ -515,9 +457,6 @@ aside .drop {
   flex-direction: row;
   align-items: center;
   padding: 0 var(--controls) 0 var(--inset);
-}
-.top #space {
-  max-width: 22%;
 }
 .top #scroll {
   flex: 0 1 auto;
@@ -621,7 +560,7 @@ aside .drop {
   gap: 10px;
   height: 36px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--raised);
   box-shadow:
     0 0 0 1px var(--line),
@@ -645,110 +584,13 @@ aside .drop {
 .dragging {
   cursor: grabbing;
 }
-.beat.start {
-  visibility: visible;
-}
-.col {
-  grid-template-columns: minmax(0, 1fr);
-  padding: 26px 0 60px;
-}
-/* The mark itself floats above the window, so it can glide to the logo slot. */
-.art {
-  width: clamp(180px, min(41cqi, 47cqh), 355px);
-  aspect-ratio: 536/160;
-  margin: 0 auto;
-}
-.center .wm {
-  width: clamp(126px, min(32cqi, 32cqh), 244px);
-  margin: 16px auto 26px;
-}
-.sel .drop {
-  left: 0;
-  right: 0;
-  top: calc(100% + 6px);
-}
-.bx {
-  gap: 6px;
-}
-.bx button {
-  padding: 0 8px;
-  max-width: 100%;
-}
-.g {
-  font-size: 19px;
-  color: var(--accent);
-}
-#container-dialog {
-  background: var(--raised);
-  color: var(--ink);
-  padding: 22px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  width: min(420px, 90%);
-  box-shadow: 0 18px 50px -8px var(--shadow);
-}
-#container-dialog::backdrop {
-  background: var(--pressed);
-  animation: appear var(--spring-menu-ms) var(--spring-menu);
-  transition: opacity var(--spring-menu-ms) var(--spring-menu);
-}
-#container-dialog.closing::backdrop {
-  opacity: 0;
-}
-@keyframes appear {
-  from {
-    opacity: 0;
-  }
-}
-#container-dialog h2 {
-  margin: 0 0 18px;
-  font: 400 26px var(--fd);
-}
-#container-dialog input {
-  background: var(--sunken);
-  border-radius: 9px;
-  padding: 10px;
-  width: 100%;
-  user-select: text;
-}
-#container-dialog p {
-  font-size: 14px;
-  margin: 12px 0;
-  overflow-wrap: anywhere;
-}
-.colors,
-dialog footer {
-  display: flex;
-  gap: 6px;
-  margin-top: 12px;
-  align-items: center;
-  justify-content: flex-end;
-}
-.colors button {
-  height: 32px;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  flex: 1;
-}
-.colors button[aria-pressed="true"] {
-  box-shadow: inset 0 0 0 2px var(--focus);
-}
-.erase {
-  color: var(--danger);
-  margin-right: auto;
-}
 @media (hover: hover) and (pointer: fine) {
   :is(#bar, #controls) button:hover,
   .act:hover,
   .tab:not(.active):hover,
-  .opt:not([aria-checked="true"]):hover,
   .txt:hover,
-  .quiet:hover,
   #space:hover,
-  #new:hover,
-  .bx button:hover,
-  .colors button:hover {
+  #new:hover {
     background: var(--hover);
   }
   #controls #closeWindow:hover {
@@ -762,7 +604,7 @@ dialog footer {
   .regular .tab:hover .select {
     padding-right: 50px;
   }
-  .btn:not(.quiet):hover {
+  .btn:hover {
     box-shadow: inset 0 0 0 50px #ffffff17;
   }
 }
@@ -780,9 +622,6 @@ dialog footer {
   #drag-area {
     min-width: 10px;
   }
-  #field #identity span {
-    display: none;
-  }
   body:not(.mac) {
     --controls: 98px;
   }
@@ -791,12 +630,6 @@ dialog footer {
   }
 }
 @media (max-width: 560px) {
-  .top #space :is(span, .chev) {
-    display: none;
-  }
-  .top #space {
-    padding: 0 8px;
-  }
   .top aside {
     gap: 2px;
   }
@@ -808,35 +641,6 @@ dialog footer {
   .beat,
   .beat.start {
     width: calc(100% - 24px) !important;
-  }
-  .inks .k {
-    font-size: 27px;
-    line-height: 1.1;
-  }
-  .inks .opt {
-    padding: 8px;
-  }
-  .two .opt {
-    padding: 8px;
-  }
-  .sites {
-    display: flex;
-    flex-wrap: wrap;
-  }
-  .sites .opt {
-    height: 38px;
-    padding: 0 7px;
-    font-size: 13px;
-  }
-  .keys {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .set header .wm {
-    display: none;
-  }
-  .set h1 {
-    font-size: 38px;
   }
 }
 @container (max-height:470px) {
@@ -865,7 +669,7 @@ dialog footer {
   height: 100vh;
   opacity: 0;
 }
-.palette :is(#surface, .mat, .veil, #mark, #ghost, #controls, #logo-slot, #panes, #bar > button, #drag-area),
+.palette :is(#surface, .mat, .veil, #mark, #ghost, #controls, #panes, #bar > button, #drag-area),
 .palette:not(.popup) aside {
   display: none;
 }
@@ -907,19 +711,17 @@ dialog footer {
   height: 100%;
 }
 #results button {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
   height: 40px;
-  border-radius: 9px;
+  border-radius: 8px;
   padding: 0 10px;
 }
 #results .hl {
   inset: 0 0 auto;
-}
-#results button {
-  position: relative;
 }
 #results kbd {
   margin-left: auto;
@@ -938,23 +740,10 @@ dialog footer {
   inset: 0;
   width: auto;
 }
-.popup #space {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-.popup aside .drop {
-  top: 2px;
-}
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: opacity 160ms !important;
     animation: none !important;
-  }
-  .drop {
-    transition:
-      opacity 160ms,
-      visibility 160ms !important;
   }
 }
 
@@ -1021,29 +810,12 @@ dialog footer {
   body.mac:not(.top) {
     --inset: 126px;
   }
-  .mac:not(.top) #logo-slot {
-    left: calc(var(--inset) - 39px);
-  }
 }
 @container (max-width:350px) {
   .center .disp {
     font-size: 19px !important;
   }
-  .two .opt {
-    font-size: 14px;
-  }
   .btn {
     padding: 0 14px;
   }
-  .seg button {
-    height: auto;
-    min-height: 38px;
-    font-size: 13px;
-  }
-}
-
-.sel .drop.upward {
-  top: auto;
-  bottom: calc(100% + 6px);
-  transform-origin: 50% 100%;
 }

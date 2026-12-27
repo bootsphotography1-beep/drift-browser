@@ -10,16 +10,34 @@ window.siteIcon = (key, data) => siteIcons.set(key, data);
 const BLOSSOM = `<svg class="blossom" viewBox="-13 -12.6 26 26" aria-hidden="true">${[0, 72, 144, 216, 288]
   .map((a) => `<path transform="rotate(${a})" d="M0-1.6C-3.4-3.4-6.6-8.6-2.5-12.2L0-10L2.5-12.2C6.6-8.6 3.4-3.4 0-1.6Z"/>`)
   .join("")}</svg>`;
-/* A site's own icon, or a globe when it has none or is still arriving. A dark
-   icon on a dark sidebar gets a small sheet of paper to stand on,
-   and a white icon by day a piece of slate. */
-function drawMark(mark, tab) {
+const hostOf = (url) => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "";
+  }
+};
+/* A site's own icon, or a globe when it has none. While the site is on its way
+   a skeleton keeps the place, and what arrives comes into focus there. A dark
+   icon on a dark sidebar gets a small sheet of paper to stand on, and a white
+   icon by day a piece of slate. */
+function drawMark(mark, tab, busy) {
   const data = tab.icon && siteIcons.get(tab.icon),
-    kind = data ? tab.icon : tab.url === "about:blank" ? "blank" : tab.url === "floe:settings" ? "settings" : "none";
-  if (mark.dataset.icon === kind) return;
+    kind = data
+      ? tab.icon
+      : tab.url === "about:blank"
+        ? "blank"
+        : tab.url === "floe:settings"
+          ? "settings"
+          : busy
+            ? "busy"
+            : "none",
+    was = mark.dataset.icon;
+  if (was === kind) return;
   mark.dataset.icon = kind;
   mark.classList.remove("dim", "pale");
   if (kind === "blank") mark.innerHTML = BLOSSOM;
+  else if (kind === "busy") mark.innerHTML = '<i class="sk"></i>';
   else if (!data) mark.replaceChildren(glyph(kind === "settings" ? "settings" : "globe"));
   else {
     const img = new Image(16, 16);
@@ -35,6 +53,7 @@ function drawMark(mark, tab) {
     img.src = data;
     mark.replaceChildren(img);
   }
+  if (was === "busy") sharpen(mark.firstChild, 0.8);
 }
 const inkyCanvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
 function inky(img) {
@@ -85,32 +104,35 @@ const across = () => document.body.classList.contains("top");
 let room4tabs = 400, // width the top bar can give to tabs
   strip = { p: 0, wide: 238, side: 54 };
 
-function measureTabs() {
-  if (!across()) return;
+// Width the tabs of a container can have beside the switcher.
+function roomFor(at) {
   const css = getComputedStyle(sidebar),
     gap = parseFloat(css.columnGap) || 0;
-  room4tabs = Math.max(
+  return Math.max(
     38,
     sidebar.clientWidth -
       parseFloat(css.paddingLeft) -
       parseFloat(css.paddingRight) -
-      space.offsetWidth -
-      38 -
-      gap * 3 -
+      dockWidth(at) -
+      gap -
+      40 -
       Math.max(10, Math.min(22, innerWidth - 540)),
   );
 }
+function measureTabs() {
+  if (across()) room4tabs = roomFor(boxAt());
+}
 // Where every tab belongs for any open amount p.
-function tabGeometry() {
+function tabGeometry(tabs = state.tabs, space4 = room4tabs) {
   const { p, wide } = strip,
     g = new Map(),
     pins = [],
     rest = [];
-  for (const t of state.tabs) (t.pinned ? pins : rest).push(t.id);
+  for (const t of tabs) (t.pinned ? pins : rest).push(t.id);
   const n = pins.length;
   if (across()) {
     const x0 = n ? n * 44 + 11 : 0,
-      tw = clamp((room4tabs - x0) / Math.max(1, rest.length) - 2, 38, 190);
+      tw = clamp((space4 - x0) / Math.max(1, rest.length) - 2, 38, 190);
     pins.forEach((id, i) => g.set(id, { x: i * 44, y: 4, w: 38 }));
     rest.forEach((id, i) => g.set(id, { x: x0 + i * (tw + 2), y: 4, w: tw }));
     g.rule = n ? { x: n * 44 + 1, y: 12 } : null;
@@ -150,7 +172,9 @@ function makeCell(id) {
   c.label = text("span", "");
   c.label.className = "label";
   c.zz = glyph("sleep");
-  c.select.append(c.mark, c.label, c.zz);
+  c.sk = el('<i class="sk line" aria-hidden="true"></i>');
+  c.sk.style.width = 34 + ((id * 37) % 32) + "%";
+  c.select.append(c.mark, c.label, c.sk, c.zz);
   c.pin = button("", () => send({ pin: id }));
   c.pin.append(glyph("pin"));
   c.pin.className = "act pin";
@@ -167,24 +191,52 @@ function makeCell(id) {
   n.append(c.select, c.pin, c.close);
   return c;
 }
-function fillCell(c, tab) {
-  const title = tab.url === "about:blank" ? "New tab" : tab.title,
-    on = tab.id === state.active,
+const LATE = 12000; // a page that takes longer is not about to arrive
+function fillCell(c, tab, active = state.active) {
+  const host = hostOf(tab.url),
+    title = tab.url === "about:blank" ? "New tab" : tab.title || host,
+    on = tab.id === active,
     say = (node, words) => {
       if (node.title === words) return;
       node.title = words;
       node.setAttribute("aria-label", words);
     };
+  // Only what is not known yet gets a skeleton. A reload keeps its name and icon.
+  if (!tab.loading || c.url !== tab.url) c.since = performance.now();
+  if (tab.loading && !c.busy) c.late = setTimeout(() => settle(c), LATE);
+  // The icon follows the end of loading by a moment, so the globe waits for it.
+  if (!tab.loading && c.busy) {
+    clearTimeout(c.late);
+    c.late = setTimeout(() => settle(c), 450);
+  }
+  c.url = tab.url;
+  c.busy = tab.loading;
+  c.tab = tab;
+  if (tab.loading) c.hope = true;
+  const naming = tab.loading && c.hope && title === host,
+    named = c.n.classList.contains("naming") && !naming;
   c.pinned = tab.pinned;
-  drawMark(c.mark, tab);
+  drawMark(c.mark, tab, c.hope);
+  c.n.classList.toggle("naming", naming);
   c.n.classList.toggle("active", on);
   c.select.setAttribute("aria-current", on);
-  say(c.select, title + (tab.asleep ? " · Sleeping" : ""));
+  c.select.setAttribute("aria-busy", tab.loading);
+  say(c.select, title + (tab.asleep ? ", sleeping" : ""));
   say(c.pin, tab.pinned ? "Unpin this tab" : "Pin this tab");
   say(c.close, "Close " + title);
   c.close.hidden = tab.pinned;
   c.zz.style.display = tab.asleep ? "" : "none";
   if (c.label.textContent !== title) c.label.textContent = title;
+  if (named) sharpen(c.label, 1);
+}
+function settle(c) {
+  c.hope = false;
+  if (!c.tab) return;
+  drawMark(c.mark, c.tab, false);
+  if (c.n.classList.contains("naming")) {
+    c.n.classList.remove("naming");
+    sharpen(c.label, 1);
+  }
 }
 // The tab as drawn this instant, offsets included.
 const drawn = (c, g) => ({
@@ -193,17 +245,21 @@ const drawn = (c, g) => ({
   w: g.w + (c.w?.value || 0),
 });
 // Hold a node where it was, then let it glide home. Speed carries over.
-function glideFrom(c, was, now, token) {
+function glideFrom(c, was, now, token, wait = 0) {
   for (const k of ["x", "y", "w"]) {
     if (!c[k] || was[k] === undefined) continue;
     const gap = was[k] - now[k];
     if (Math.abs(gap) < 0.5 && !c[k].value) continue;
 
     c[k].set(gap);
-    c[k].to(0,c === lit && k === "y" ? (gap > 0 ? "lead" : "trail") : token);
+    const go = () => c[k].to(0,c === lit && k === "y" ? (gap > 0 ? "lead" : "trail") : token);
+    if (wait && !reduced()) setTimeout(go, wait);
+    else go();
     if (c === lit && k === "y") {
       lit.bottom.set(gap);
-      lit.bottom.to(0,gap > 0 ? "trail" : "lead");
+      const end = () => lit.bottom.to(0,gap > 0 ? "trail" : "lead");
+      if (wait && !reduced()) setTimeout(end, wait);
+      else end();
     }
   }
 }
@@ -219,8 +275,10 @@ function renderTabs() {
   tabDirty = true;
   const first = listSpace === undefined,
     order = state.spaces.map((s) => s[0]),
+    // In the top bar the whole strip moves, so its tabs just change places.
+    swap = !first && listSpace !== state.current && across(),
     way =
-      first || listSpace === state.current
+      first || swap || listSpace === state.current
         ? 0
         : order.indexOf(state.current) > order.indexOf(listSpace)
           ? 1
@@ -235,16 +293,23 @@ function renderTabs() {
   // 2. the new list
   const held = document.activeElement,
     keep = new Set(state.tabs.map((t) => t.id));
+  let closing = false;
   for (const [id, c] of cells) {
     if (keep.has(id)) continue;
     cells.delete(id);
+    clearTimeout(c.late);
+    if (swap) {
+      c.n.remove();
+      continue;
+    }
+    closing = !way;
     goners.add(c);
     c.last = was.get(id) || { x: 0, y: 0, w: 38 };
     for (const k of ["x", "y", "w"]) c[k].set(0);
     c.n.inert = true;
     c.n.classList.add("gone");
     if (way) c.x.to(-28 * way, "pane");
-    c.o.to(0, way ? "press" : "menu").then(() => {
+    c.o.to(0, way ? "press" : 130).then(() => {
       c.n.remove();
       goners.delete(c);
     });
@@ -273,8 +338,10 @@ function renderTabs() {
   // 3. glide from there to here
   measureTabs();
   geometry = tabGeometry();
-  for (const [id, c] of cells) if (was.has(id)) glideFrom(c, was.get(id), geometry.get(id), "pane");
-  if (!first)
+  // A closed row fades first. Then the gap closes behind it.
+  const wait = closing ? 90 : 0;
+  for (const [id, c] of cells) if (was.has(id) && !swap) glideFrom(c, was.get(id), geometry.get(id), "pane", wait);
+  if (!first && !swap)
     for (const c of fresh) {
       if (way) {
         c.x.set(28 * way);
@@ -287,20 +354,24 @@ function renderTabs() {
       c.o.to(1, "menu");
     }
   const chosen = cells.get(state.active);
-  if (chosen && litWas && !way) glideFrom(lit, litWas, drawn(chosen, geometry.get(chosen.id)), "menu");
+  if (chosen && litWas && !way && !swap) glideFrom(lit, litWas, drawn(chosen, geometry.get(chosen.id)), "menu", wait);
   else {
     for (const k of ["x", "y", "w"]) lit[k].set(0);
     lit.bottom.set(0);
-    lit.o.set(0);
+    lit.o.set(swap ? 1 : 0);
   }
   lit.o.to(chosen ? 1 : 0, "menu");
-  if (geometry.rule && ruleWas && !way) glideFrom(rule, ruleWas, geometry.rule, "pane");
+  if (swap) rule.o.set(geometry.rule ? 1 : 0);
+  if (geometry.rule && ruleWas && !way && !swap) glideFrom(rule, ruleWas, geometry.rule, "pane");
   rule.o.to(geometry.rule ? 1 : 0, "menu");
-  if (across() && widthWas !== undefined) {
+  if (swap) newShift.set(0);
+  if (across() && widthWas !== undefined && !swap) {
     const gap = widthWas - Math.min(geometry.width, room4tabs);
     if (Math.abs(gap) > 0.5) {
       newShift.set(newShift.value + gap);
-      newShift.to(0, "pane");
+      const go = () => newShift.to(0, "pane");
+      if (wait && !reduced()) setTimeout(go, wait);
+      else go();
     }
   }
   drawNow();
@@ -331,10 +402,10 @@ function drawTabs(p, wide, side) {
       base = moving || offset ? Math.max(top ? r.w : full, r.w) : r.w,
       cut = base - r.w;
     put(c.n, {
-      transform: at2(r.x, r.y) + (c.o.value === 1 ? "" : " scaleY("+clamp(c.o.value)+")"),
+      transform: at2(r.x, r.y),
       width: base + "px",
       opacity: c.o.value,
-      clipPath: cut > 0.3 ? `inset(0 ${cut.toFixed(2)}px 0 0 round 9px)` : "",
+      clipPath: cut > 0.3 ? `inset(0 ${cut.toFixed(2)}px 0 0 round 8px)` : "",
     });
     put(c.mark, {
       transform: f ? `translateX(${((Math.max(38, Math.min(r.w, c.pinned ? g.w : tile)) / 2 - 19) * f).toFixed(2)}px)` : "",
@@ -368,5 +439,36 @@ function drawTabs(p, wide, side) {
   }
   put(rule.n, { opacity: rule.o.value });
   put(space, { transform:top ? "" : at2(0,geometry.stack) });
-  put(newTab, { transform:top ? at2(newShift.value,0) : at2(0,geometry.stack+38) });
+  const off = drawSwipe() || 0;
+  put(newTab, { transform:top ? at2(newShift.value+off,0) : at2(0,geometry.stack+38) });
+}
+
+/* A picture of another container's tabs, for the swipe in the top bar. */
+function stripOf([, active, tabs], at) {
+  const n = el('<div class="strip" inert aria-hidden="true"></div>'),
+    g = tabGeometry(tabs, roomFor(at));
+  for (const tab of tabs) {
+    const c = makeCell(tab.id),
+      { x, y, w } = g.get(tab.id);
+    c.hope = false;
+    fillCell(c, { ...tab, loading: false }, active);
+    clearTimeout(c.late);
+    const on = tab.id === active,
+      back = on && el('<i class="lit"></i>');
+    if (on) n.append(back);
+    for (const node of on ? [back, c.n] : [c.n]) put(node, { transform: at2(x, y), width: w + "px" });
+    if (tab.pinned) {
+      c.n.classList.add("tile");
+      put(c.label, { opacity: 0 });
+      put(c.zz, { opacity: 0 });
+      put(c.mark, { transform: `translateX(${(w / 2 - 18).toFixed(2)}px)` });
+    }
+    n.append(c.n);
+  }
+  if (g.rule) n.append(el(`<i class="rule" style="transform:${at2(g.rule.x, g.rule.y)};width:1px;height:20px"></i>`));
+  const more = el('<i class="more-tabs"></i>');
+  more.append(glyph("plus"));
+  put(more, { transform: at2(g.width + 2, 4) });
+  n.append(more);
+  return n;
 }

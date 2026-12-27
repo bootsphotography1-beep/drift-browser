@@ -1,6 +1,7 @@
-/* The setup, laid over the last frame of the film. A short poem says how floe
-   is already set up, one line at a time. Then every line has a page of its own,
-   and the wind turns the pages. The last page is a blank that goes somewhere. */
+/* The setup, laid over the last frame of the film. A short poem, one line at a
+   time, says how floe is already set up. Then only what is worth a question:
+   the ink, where the tabs go, and a blank that takes you somewhere. Everything
+   else has a good answer already and waits in Settings. */
 function showLetter() {
   letterUI.show();
 }
@@ -16,102 +17,36 @@ const FONTS = {
 
 const letterUI = (() => {
   /* ---------- the words that follow the choices ---------- */
-  const HEARD_WORD = {
-    friend: "from a friend",
-    x: "on X",
-    youtube: "on YouTube",
-    reddit: "on Reddit",
-    search: "from a search",
-    other: "somewhere else",
-  };
+  const kanji = () => `<span lang="ja">${THEMES[prefs.theme].kanji}</span>`;
   const words = {
     theme: () => THEMES[prefs.theme].kanji,
-    appearance: () =>
-      ({ light: "daylight", dark: "lamplight" })[prefs.appearance] || "the sky outside",
-    font: () => (FONTS[prefs.font] || FONTS.plain).word,
-    glass: () => (prefs.glass ? "frosted glass" : "solid paper"),
     tabs: () => (TOP() ? "along the top" : "at the side"),
-    side: () => (prefs.sidebar_mode === "push" ? "push the page aside" : "float over the page"),
-    heard: () => HEARD_WORD[prefs.heard_from] || "somewhere",
   };
   const poem = () => [
-    `I write in ${THEMES[prefs.theme].name} ${THEMES[prefs.theme].gloss},`,
-    `in ${words.font()},`,
-    `on ${words.glass()},`,
-    `by ${words.appearance()}.`,
+    `I write in ${kanji()},`,
+    `by ${{ light: "daylight", dark: "lamplight" }[prefs.appearance] || "the sky outside"},`,
+    `my tabs ${words.tabs()}.`,
     "It is already true. Change any word.",
   ];
 
   /* ---------- the pages ---------- */
   const w = (k) => `<span class="w" data-w="${k}"></span>`;
   const shot = (cls) =>
-    `<span class="shot ${cls}" aria-hidden="true"><i class="web"></i><i class="rail"><b></b><b></b><b></b></i></span>`;
-  const tile = (k, v, art, name, note) =>
-    radio(k, v, `${art}<span class="name">${name}<small>${note}</small></span>`, "opt", `${name}, ${note}`);
+    `<span class="shot ${cls}" aria-hidden="true"><i class="web"><b></b><b></b><b></b><b></b></i><i class="rail"><b></b><b></b><b></b></i></span>`;
+  const tile = (k, v, art, name) => radio(k, v, `${art}<span class="name">${name}${I.check}</span>`, "opt", name);
   const PAGES = [
     {
       id: "ink",
-      say: `I write in ${w("theme").replace("><", ' lang="ja"><')},<br>by ${w("appearance")}.`,
+      say: `I write in ${w("theme").replace("><", ' lang="ja"><')}.`,
       note: "The ink colors the whole window.",
-      pick: () =>
-        group("inks", "Ink", ...inkTiles()) +
-        group(
-          "seg",
-          "Light",
-          radio("appearance", "system", "Like the system", "s"),
-          radio("appearance", "light", "Light", "s"),
-          radio("appearance", "dark", "Dark", "s"),
-        ),
-    },
-    {
-      id: "font",
-      say: `I write in<br>${w("font")}.`,
-      note: "The font of your tabs, menus and address bar.",
-      pick: () =>
-        group(
-          "three",
-          "Font",
-          ...Object.entries(FONTS).map(([v, f]) =>
-            tile(
-              "font",
-              v,
-              `<span class="hand" data-face="${v}" aria-hidden="true">${f.label}<em>Search or enter address</em></span>`,
-              f.face,
-              { plain: "Clear and even", book: "Like a printed page", pencil: "Like a note to yourself" }[v],
-            ),
-          ),
-        ),
-    },
-    {
-      id: "glass",
-      say: `I write on<br>${w("glass")}.`,
-      note: "What the sidebar and the tab bar are made of.",
-      pick: () =>
-        group(
-          "two",
-          "Material",
-          tile("glass", "1", shot("frosted"), "Frosted glass", "The page shines through"),
-          tile("glass", "0", shot("paper"), "Solid paper", "Quiet and opaque"),
-        ),
+      pick: () => group("inks", "Ink", ...inkTiles()),
     },
     {
       id: "tabs",
-      say: `My tabs sit ${w("tabs")}<span class="when-side"><br>and ${w("side")}</span>.`,
-      note: "Hide a sidebar at any time and the page takes its place.",
+      say: `My tabs sit ${w("tabs")}.`,
+      note: "Either way, the page gets the rest of the window.",
       pick: () =>
-        group(
-          "three",
-          "Tabs",
-          tile("layout", "push", shot("push"), "Side", "Makes room for itself"),
-          tile("layout", "overlay", shot("over"), "Side, floating", "Opens at the edge"),
-          tile("layout", "top", shot("top"), "Top", "One row of tabs"),
-        ),
-    },
-    {
-      id: "heard",
-      say: `I heard about floe<br>${w("heard")}.`,
-      note: "Only if you like. The answer stays on this computer.",
-      pick: () => group("three short", "Where you heard about floe", ...HEARD.map(([v, t]) => radio("heard", v, t))),
+        group("two", "Tabs", tile("tabs", "side", shot("push"), "Side"), tile("tabs", "top", shot("top"), "Top")),
     },
     { id: "go" },
   ];
@@ -150,7 +85,7 @@ const letterUI = (() => {
         )
         .join("")}
       <section class="pg go" data-page="go"><form class="in"><label class="disp"><span>take me to </span><span class="blank"><span class="size" aria-hidden="true"></span><input type="text" aria-label="Take me to" aria-describedby="go-hint" autocomplete="off" spellcheck="false" autocapitalize="off" enterkeyhint="go"></span></label><p id="go-hint" role="status"></p></form></section>
-      <footer class="foot"><button type="button" class="txt back">Back</button><span class="steps" role="img">${BLOSSOM}</span><button type="button" class="btn next"><span></span><kbd>Enter</kbd></button></footer></div>`);
+      <footer class="foot"><button type="button" class="txt back">Back</button><span class="steps" role="img">${PAGES.map(() => "<i></i>").join("")}</span><button type="button" class="btn next"><span></span><kbd>Enter</kbd></button></footer></div>`);
     const one = (s) => node.querySelector(s);
     [sheet, foot, back, next, step, lines, begin, skip, input, size, hint] = [
       ".sheet",
@@ -230,7 +165,7 @@ const letterUI = (() => {
       old.gone.onfinish = () => old.remove();
     }
     line = i;
-    const n = text("p", verse[i]);
+    const n = el(`<p>${verse[i]}</p>`);
     lines.append(n);
     n.animate(
       [
@@ -313,7 +248,6 @@ const letterUI = (() => {
     b.style.visibility = "visible";
     foot.inert = !to;
     film.veil.to(paper(to) ? 0 : 1, "brush");
-    if (PAGES[to - 1]?.id === "font") for (const f of ["book", "pencil"]) needFont(f);
     if (to === 0) recite(verse.length - 1);
     const angle = away ? 270 : 90;
     if (!reduced()) {
@@ -345,17 +279,14 @@ const letterUI = (() => {
       n.textContent = now;
       if (!first && !reduced()) n.animate({ opacity: [0, 1] }, { duration: 320, easing: floeCurve.CSS });
     }
-    node.querySelector("[data-w=heard]").classList.toggle("none", !prefs.heard_from);
-    node.querySelector("[data-w=font]").dataset.face = prefs.font;
-    node.querySelector(".when-side").hidden = TOP();
   }
   function say(problem) {
     const last = at === PAGES.length;
     label.textContent = !last ? "Next" : input.value.trim() ? "Go" : "Open a new tab";
     back.style.visibility = at > 1 ? "visible" : "hidden";
     step.setAttribute("aria-label", `Page ${at} of ${PAGES.length}`);
-    // One petal for each choice made. The blossom is whole on the last page.
-    [...step.firstChild.children].forEach((d, i) => d.classList.toggle("on", i < at - 1));
+    // One mark for each page, filled up to this one.
+    [...step.children].forEach((d, i) => d.classList.toggle("on", i < at));
     hint.classList.toggle("bad", !!problem);
     hint.textContent = problem || "An address, or anything you want to look up.";
   }
@@ -378,6 +309,7 @@ const letterUI = (() => {
     say("That address can’t be opened. Try another, or a few words to search for.");
     input.focus({ preventScroll: true });
     input.select();
+    shake(input.parentNode);
     return true;
   }
   function finish() {
@@ -415,7 +347,7 @@ const letterUI = (() => {
     if (!node.isConnected) document.body.append(node);
     node.style.opacity = "";
     node.inert = false;
-    unseen = [[4], [3], [1], [2, 6]];
+    unseen = [[1], [2], [3]];
     place(0);
     foot.inert = true;
     updateChoices();

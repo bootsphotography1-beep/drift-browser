@@ -2,8 +2,8 @@
    native clipping rectangles, so a peek never changes their viewport size. */
 .native-glass #surface,.native-glass #panes { visibility:hidden }
 .native-glass.glass.peek #mat-side { backdrop-filter:none; background:color-mix(in srgb,var(--canvas) 35%,transparent) }
-body { --s: cubic-bezier(.65,0,.35,1); }
-.setting-up #bar, .setting-up aside, .setting-up .mat, #logo-slot, .set header span { display:none }
+body { --s: cubic-bezier(.65,0,.35,1); font-variant-numeric: tabular-nums }
+.setting-up #bar, .setting-up aside, .setting-up .mat { display:none }
 #controls { z-index:72 }
 #scenery, #samples { position:absolute; inset:0; pointer-events:none; overflow:hidden }
 #scenery { opacity:0; transition:opacity 480ms var(--s); background:center 60%/cover }
@@ -28,12 +28,10 @@ body { --s: cubic-bezier(.65,0,.35,1); }
 .start form:focus-within { border-color:var(--raised) }
 .start form svg, svg[data-i] { width:16px; height:16px; stroke:currentColor; stroke-width:2; fill:none; stroke-linecap:round; stroke-linejoin:round }
 button svg[data-i], #field>svg[data-i] { stroke-width:2 }
-.set h1, .set .disp, .set .btn, dialog h2 { font:600 17px/24px var(--fu),sans-serif; letter-spacing:normal }
-.set .sr b, .set .sr small, .set .sr .s { font-family:var(--fu),sans-serif }
 #edge { position:absolute; left:0; top:0; bottom:0; width:8px; z-index:3 }
 #edge:after { content:""; display:block; margin:auto; width:3px; height:48px; border-radius:2px; background:var(--control) }
 #mat-side, body:not(.top,.palette) aside { will-change:transform; contain:layout style }
-#mat-side i, #toggle, #foot { display:none }
+#mat-side i, #foot { display:none }
 .glass #mat-side {
   background:linear-gradient(140deg,light-dark(#ffffff70,#ffffff0d),transparent 40%),var(--glass-tint);
   backdrop-filter:blur(38px) saturate(1.65);
@@ -73,11 +71,11 @@ aside #foot #split { width:32px; height:32px; display:grid; place-items:center; 
 .mac aside #bar #drag-area { order:0; margin:0 }
 aside #bar #field { order:4; flex:0 0 100%; margin:0; height:40px; border-radius:8px; gap:6px; padding:0 6px; background:color-mix(in srgb,var(--raised) 72%,transparent); border:1px solid var(--line) }
 aside #field #find { order:-1; width:22px; height:32px }
-aside #field #identity { display:none }
 aside #field #address { font-size:14px; text-overflow:ellipsis }
 body:not(.top) #tabs :is(#space,#new) { position:absolute; top:0; left:0; width:100%; border-radius:8px; padding:0 10px; line-height:20px }
-body:not(.top) #tabs #space { font:500 12px/16px var(--fu),sans-serif; height:38px; padding:16px 10px 6px; gap:6px; color:var(--secondary) }
-#space .dab { width:10px; height:10px }
+body:not(.top) #tabs #space { font:500 12px/16px var(--fu),sans-serif; height:38px; padding:16px 10px 6px; gap:10px; color:var(--secondary) }
+#space .chev { width:12px; height:12px; opacity:0; transition:opacity .14s var(--s) }
+#space:is(:hover,:focus-visible,[aria-expanded=true]) .chev { opacity:1 }
 #new kbd { opacity:0!important }
 #new:hover kbd { opacity:1!important }
 body:not(.top) #foot { display:grid; align-items:center; grid-template-columns:32px 1fr 32px; height:36px; flex:none }
@@ -95,11 +93,16 @@ body:not(.top) #foot { display:grid; align-items:center; grid-template-columns:3
 [data-night] .mark.dim::before { content:""; position:absolute; inset:0; border-radius:4px; background:#f3efe8 }
 :root:not([data-night]) .mark.pale::before { content:""; position:absolute; inset:0; border-radius:4px; background:#2b3440 }
 .mark:is(.dim,.pale) img { position:relative }
-body:not(.top) .pinned .tab { height:44px; background:var(--hover) }
-.lit { border-radius:8px }
+body:not(.top) .pinned .tab { height:44px }
+.pinned .tab:not(.active,:hover) { background:none }
+/* The tab in use: a soft wash and one thin mark in its container's color. */
+.lit { border-radius:8px; background:var(--hover); box-shadow:none }
+.lit::before { content:""; position:absolute; left:0; top:50%; width:2px; height:16px; margin-top:-8px; border-radius:1px; background:var(--container) }
+.tab:not(.active) .label { color:var(--secondary) }
+.tab.active { font-weight:600 }
+.tab.active .mark { color:var(--ink) }
 #tabs .regular .tab:not(:hover,:focus-within) .act, #tabs .select > svg { display:none }
 #tabs .regular .tab:not(:hover,:focus-within) .select { padding-right:10px }
-aside .drop { top:auto; bottom:56px; left:12px; right:12px }
 .palette #bar,.palette #menu { background:color-mix(in srgb,var(--canvas) 93%,transparent); backdrop-filter:blur(24px) saturate(1.4) }
 .palette #field { background:none }
 .palette #results kbd.k { font:500 13px/18px var(--fu),sans-serif }
@@ -117,11 +120,3 @@ aside .drop { top:auto; bottom:56px; left:12px; right:12px }
 :is(.disp,.k,h1,[data-face]) { -webkit-text-stroke:0 }
 /* The pencil's heaviest weight is still light at 14 px. */
 [data-font=pencil] body, [data-face=pencil] { -webkit-text-stroke:.22px }
-
-/* ---------- segmented choices with any number of parts ---------- */
-.seg { grid-template-columns:repeat(var(--n,2),1fr) }
-.seg::before, .seg:has([aria-checked="true"]:last-child)::before {
-  width:calc((100% - 8px)/var(--n,2)); transform:translateX(calc(100%*max(0,var(--i,0))));
-  transition:transform .24s var(--s)
-}
-@container (max-width:560px) { .set .seg button { font-size:13px } }

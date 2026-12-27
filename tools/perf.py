@@ -32,6 +32,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path == "/favicon.ico":
             self.send_error(404)
             return
+        if "slow" in self.path:
+            time.sleep(1.6)
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -303,7 +305,7 @@ def verify(app):
         20,
         12,
         16,
-        10,
+        36,
         16,
         6,
         16,
@@ -315,9 +317,9 @@ def verify(app):
     ]
     assert all(abs(a - b) <= 0.1 for a, b in zip(actual, expected)), (actual, expected)
     assert app.js(
-        "Object.keys(LUCIDE).length===17 && !$('scenery').style.backgroundImage"
+        "Object.keys(LUCIDE).length===24 && !$('scenery').style.backgroundImage"
     )
-    print("PASS sidebar 24 dimensions, 17 icons and scenery cleared", actual)
+    print("PASS sidebar 24 dimensions, 24 icons and scenery cleared", actual)
 
 
 def stress(app, url, rounds, soak):
@@ -438,7 +440,7 @@ def click(app, selector):
 
 
 def setup(exe, url):
-    """The poem, the wind between the pages, every choice, and the last page."""
+    """The poem, the wind between the pages, both choices, and the last page."""
     turns = []
 
     def turn(app, act, to):
@@ -471,14 +473,14 @@ def setup(exe, url):
             shown = "[...document.querySelectorAll('#letter .lines p:not([aria-hidden])')].map(p=>p.textContent)"
             seen = [j(shown)]
             most = 1
-            for _ in range(4):
+            for _ in range(3):
                 before = seen[-1][0]
                 app.check(f"{shown}[0]!=={json.dumps(before)}")
                 most = max(
                     most, j("document.querySelectorAll('#letter .lines p').length")
                 )
                 seen.append(j(shown))
-            assert all(len(x) == 1 for x in seen) and len({x[0] for x in seen}) == 5
+            assert all(len(x) == 1 for x in seen) and len({x[0] for x in seen}) == 4
             assert most == 2, most
             assert j("!document.querySelector('#letter .begin').inert")
             print(
@@ -493,47 +495,29 @@ def setup(exe, url):
             assert j(
                 "document.querySelectorAll('#letter .inks .opt').length===6 && " + named
             )
-            for choice, value, test in [
-                ("theme", "asagi", "prefs.theme==='asagi'"),
-                ("appearance", "light", "prefs.appearance==='light' && !isNight()"),
-            ]:
-                click(app, f"#letter [data-k={choice}][data-v={value}]")
-                app.check(test)
-            turn(app, lambda: key(app, "Enter", 13, "\r"), 2)
-            app.check("document.fonts.size>=7")
-            faces = j(
-                "[...document.querySelectorAll('#letter .hand')].map(n=>getComputedStyle(n).fontFamily.split(',')[0])"
+            click(app, "#letter [data-k=theme][data-v=asagi]")
+            app.check("prefs.theme==='asagi' && !wiping")
+            marks = (
+                "[...document.querySelectorAll('#letter .steps i')].map(i=>i.className)"
             )
-            assert len(set(faces)) == 3, faces
-            for value, face in [("pencil", "Klee One"), ("book", "Literata")]:
-                click(app, f"#letter [data-k=font][data-v={value}]")
-                app.check(
-                    f"prefs.font==={json.dumps(value)} && getComputedStyle($('address')).fontFamily.includes({json.dumps(face)})"
-                    f" && [...document.fonts].some(f=>f.family.includes({json.dumps(face)}) && f.status==='loaded')"
-                )
-            turn(app, lambda: click(app, "#letter .next"), 3)
-            click(app, "#letter [data-k=glass][data-v='0']")
-            app.check("!prefs.glass && !glass")
-            turn(app, lambda: click(app, "#letter .next"), 4)
-            for value, test in [
-                ("top", "TOP()"),
-                ("overlay", "!TOP() && prefs.sidebar_mode!=='push'"),
-                ("push", "!TOP() && prefs.sidebar_mode==='push'"),
-            ]:
-                click(app, f"#letter [data-k=layout][data-v={value}]")
+            assert j(marks) == ["on", "", ""], j(marks)
+            turn(app, lambda: key(app, "Enter", 13, "\r"), 2)
+            for value, test in [("top", "TOP()"), ("side", "!TOP()")]:
+                click(app, f"#letter [data-k=tabs][data-v={value}]")
                 app.check(test)
-            turn(app, lambda: click(app, "#letter .back"), 3)
-            turn(app, lambda: click(app, "#letter .next"), 4)
-            turn(app, lambda: click(app, "#letter .next"), 5)
-            click(app, "#letter [data-k=heard][data-v=x]")
-            app.check("prefs.heard_from==='x'")
-            turn(app, lambda: click(app, "#letter .next"), 6)
+            turn(app, lambda: click(app, "#letter .back"), 1)
+            turn(app, lambda: click(app, "#letter .next"), 2)
+            turn(app, lambda: click(app, "#letter .next"), 3)
+            assert j(marks) == ["on", "on", "on"], j(marks)
+            assert j(
+                "[...new Set([...document.querySelectorAll('#letter [data-k]')].map(n=>n.dataset.k))].join()==='theme,tabs'"
+            )
             assert j("document.activeElement.matches('#letter .blank input')")
             assert j(
                 "document.querySelector('#letter .go label').innerText.startsWith('take me to')"
             )
             print(
-                "PASS three fonts, ink, light, glass, tabs, Back; wind on all 8 turns"
+                "PASS only ink and tabs are asked, three steps, Back; wind on all 5 turns"
             )
             print("page turn ms", summary(turns))
 
@@ -551,7 +535,7 @@ def setup(exe, url):
             app.check(
                 "!state.setup && active().title==='Local fixture' && !letterUI.node"
             )
-            assert j("state.prefs.font==='book' && state.prefs.search==='google'")
+            assert j("state.prefs.theme==='asagi' && state.prefs.search==='google'")
             print("PASS take me to: wrong address stays, right address opens")
             assert not app.errors, app.errors[:1]
         finally:
@@ -578,7 +562,7 @@ def icons(exe, url):
                 app.check(
                     "state.tabs.some(t=>t.url.endsWith('-icon') && siteIcons.has(t.icon))"
                 )
-                time.sleep(0.6)
+                app.check("!document.querySelector('.mark .sk')")
                 kinds = j(
                     "Object.fromEntries([...document.querySelectorAll('.regular .tab')].map(t=>"
                     "[t.querySelector('.label').textContent+'|'+(t.querySelector('.mark').dataset.icon||''),"
@@ -610,8 +594,8 @@ def ui(exe, url):
                 "choose('appearance','light');choose('glass','0');choose('sidebar_mode','push')"
             )
             app.check("prefs.appearance==='light' && !prefs.glass && !glass")
-            j("letterUI.turn(6)")
-            app.check("letterUI.at===6 && !leaves.blowing")
+            j("letterUI.turn(3)")
+            app.check("letterUI.at===3 && !leaves.blowing")
             j('document.querySelector("#letter .next").click()')
             app.check(
                 '!state.setup && scenic && document.activeElement.matches(".start input") && drawer.value===1'
@@ -735,6 +719,227 @@ def ui(exe, url):
             app.cleanup()
 
 
+def craft(exe, url):
+    """Rows, menus, skeletons, closing and swiping, with real input."""
+
+    def wheel(app, x, y, dx, pause=0.012):
+        app.rpc(
+            "Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=dx, deltaY=0
+        )
+        time.sleep(pause)
+
+    def second_view(app):
+        def link():
+            with urllib.request.urlopen(f"http://127.0.0.1:{app.port}/json/list") as r:
+                return next(
+                    (
+                        x["webSocketDebuggerUrl"]
+                        for x in json.load(r)
+                        if x["title"] == "floe"
+                        and x["webSocketDebuggerUrl"] != app.link
+                    ),
+                    None,
+                )
+
+        return websocket.create_connection(
+            wait_for(link), suppress_origin=True, timeout=10
+        )
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        j = app.js
+        try:
+            app.attach()
+            j("choose('appearance','dark')")
+            j("send('settings')")
+            app.check("active().url==='floe:settings' && settings.isConnected")
+            time.sleep(0.5)
+            columns = """(()=>{const l=[...settings.querySelectorAll('.line')].filter(n=>n.offsetHeight&&!n.closest('.shut'));
+              const x=(f)=>[...new Set(l.map(n=>Math.round(f(n)*4)/4))];
+              return [l.length,x(n=>n.children[0].getBoundingClientRect().x),x(n=>n.children[1].getBoundingClientRect().x),
+                x(n=>n.children[2].getBoundingClientRect().right),x(n=>n.offsetHeight)]})()"""
+            rows = j(columns)
+            assert rows[0] == 11 and all(len(v) == 1 for v in rows[1:]), rows
+            title = """(()=>{const h=settings.querySelector('h1').getBoundingClientRect(),p=settings.getBoundingClientRect();
+              return h.top-p.top>=20 && document.elementFromPoint(h.x+20,h.y+h.height/2)===settings.querySelector('h1')})()"""
+            assert j(title)
+            click(app, ".set [data-row=theme] .line")
+            time.sleep(0.4)
+            assert j("settings.querySelectorAll('.row.open').length===1")
+            j(
+                "window.wipes=0;const was=document.startViewTransition.bind(document);document.startViewTransition=f=>{wipes++;return was(f)}"
+            )
+            click(app, ".set [data-v=bengara], .set .inks .opt:nth-child(4)")
+            app.check(
+                "wipes===1 && !wiping && state.prefs.theme===prefs.theme && prefs.theme!=='gunjo'"
+            )
+            j("settings.scrollTop=1e4")
+            time.sleep(0.2)
+            assert j(title), "the title is cut off after scrolling"
+            click(app, '.set [data-box=""] .line')
+            time.sleep(0.45)
+            assert j("settings.querySelectorAll('.row.open').length===1")
+            app.rpc("Input.insertText", text="Work")
+            click(app, '.set [data-box=""] [data-hue=moss]')
+            key(app, "Enter", 13, "\r")
+            app.check(
+                "state.spaces.length===2 && state.spaces[1][1]==='Work' && state.spaces[1][2]==='moss'"
+            )
+            print(
+                "PASS settings: 11 rows on three columns, title never cut, ink wipe, container made in its own row"
+            )
+
+            time.sleep(0.5)
+            grown = j("""new Promise(r=>{const seen=[],t=space.getBoundingClientRect();space.click();(function f(){
+              const m=/inset\\(([\\d.]+)px ([\\d.]+)px ([\\d.]+)px/.exec(document.querySelector('.panel').style.clipPath);
+              if(m){const p=document.querySelector('.panel').getBoundingClientRect();seen.push(p.height-m[1]-m[3])}
+              containers.p.value===1?r([t.height,seen]):requestAnimationFrame(f)})()})""")
+            # It starts no more than a few pixels larger than its label, and only grows.
+            assert grown[1][0] <= grown[0] + 24 and grown[1] == sorted(grown[1]), grown
+            j("containers.write()")
+            app.check(
+                "containers.on && document.activeElement.closest('.fm') && floeCurve.resting"
+            )
+            assert j(
+                "[...document.querySelectorAll('.fm *')].every(n=>n.getBoundingClientRect().right<=document.querySelector('.panel').getBoundingClientRect().right)"
+            )
+            key(app, "Escape", 27)
+            app.check("containers.on && document.activeElement===space")
+            key(app, "Escape", 27)
+            app.check(
+                "!containers.on && getComputedStyle(document.querySelector('.fm')).visibility==='hidden'"
+            )
+            print(
+                "PASS menu grows out of its label",
+                [round(x) for x in (grown[0], grown[1][0], grown[1][-1])],
+                "and its row into the form",
+            )
+
+            slow = url.replace("fixture", "slow-icon")
+            j("send({go:" + json.dumps(slow) + "})")
+            app.check("active().loading && active().fresh")
+            time.sleep(0.6)
+            wait = "[document.querySelectorAll('.naming').length,document.querySelectorAll('.mark .sk').length,document.querySelectorAll('.pane .skel .sk').length]"
+            assert j(wait) == [1, 1, 9], j(wait)
+            app.snap("target/skeleton")
+            app.check("active().title==='Local fixture' && !active().loading")
+            app.check(
+                "!document.querySelector('.sk:not(.line)') && !document.querySelector('.naming') && !!document.querySelector('.tab.active .mark img')"
+            )
+            print(
+                "PASS skeletons for icon, name and page, all gone when the page is there"
+            )
+
+            for _ in range(3):
+                j("send('new')")
+            app.check("state.tabs.length===4 && floeCurve.resting")
+            time.sleep(0.4)
+            close = j("""new Promise(r=>{const id=state.tabs[1].id,under=cells.get(state.tabs[2].id).n,gone=cells.get(id).n,o=[];send({close:id});
+              (function f(){if(goners.size)o.push([+getComputedStyle(gone).opacity,under.getBoundingClientRect().y]);
+              state.tabs.length===3&&floeCurve.resting&&!goners.size?r([o,under.getBoundingClientRect().y]):requestAnimationFrame(f)})()})""")
+            frames, end = close
+            assert frames[0][1] - end > 36, close
+            half = next(y for o, y in frames if o < 0.5)
+            assert half - end > 30, ("the gap closed before the row had faded", close)
+            print("PASS closing: the row fades, then the gap closes")
+
+            j("send({go:'ftp://nowhere'})")
+            app.check("noted.target===1")
+            j(
+                """(()=>{const i=document.querySelector('.start input');i.value='ftp://nowhere';i.form.requestSubmit()})()"""
+            )
+            app.check(
+                "document.querySelector('.start form').getAnimations().some(a=>a.effect.getKeyframes().length===6)"
+            )
+            print("PASS an address that cannot be opened shakes its field")
+
+            j("send({addWorkspace:['Side projects','rust']})")
+            app.check("state.spaces.length===3")
+            j("choose('tabs','top')")
+            app.check(
+                "tabsUp.value===1 && plates.length===3 && boxAt()===2 && swipe.value===2000"
+            )
+            assert j(
+                "!document.getElementById('toggle') && document.querySelectorAll('#bar button').length===6"
+            ), "sidebar toggle in the top bar"
+            time.sleep(0.6)
+            x, y = j(
+                "(()=>{const r=lane.getBoundingClientRect();return [r.x+r.width/2,r.y+20]})()"
+            )
+            app.rpc("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+            # Past the last container: soft, less than a third of the way, and back.
+            for _ in range(10):
+                wheel(app, x, y, 30)
+            peak = j("swipe.value")
+            app.check("swipe.value===2000 && !held")
+            assert 2010 < peak < 2300, peak
+            assert j("state.current===state.spaces[2][0]")
+            # Toward the middle one, one to one with the fingers.
+            j("""window.dt=[];window.seen=[];(function f(l){requestAnimationFrame(()=>{const n=performance.now();dt.push(n-l);
+              seen.push([swipe.value,strips.size]);if(dt.length<90)f(n)})})(performance.now())""")
+            for _ in range(8):
+                wheel(app, x, y, -36)
+            mid = j("[held,swipe.value,strips.size]")
+            app.snap("target/swipe")
+            app.check(
+                "state.current===state.spaces[1][0] && swipe.value===1000 && !held && !strips.size"
+            )
+            app.check("dt.length===90")
+            assert mid[0] and 1500 < mid[1] < 1950 and mid[2] == 1, mid
+            print(
+                "PASS swipe follows the fingers",
+                [round(v) for v in (peak, mid[1])],
+                "and rubber-bands past the end",
+            )
+            print("swipe frame ms", summary(j("dt")))
+            click(app, "#dock button:nth-of-type(1)")
+            app.check("state.current===state.spaces[0][0] && swipe.value===0")
+            app.check(
+                "document.querySelector('#dock [aria-pressed=true]').textContent==='Personal'"
+            )
+            j("plates[0].n.focus()")
+            key(app, "ArrowRight", 39)
+            app.check(
+                "state.current===state.spaces[1][0] && swipe.value===1000 && document.activeElement===plates[1].n"
+            )
+            # A quick flick is enough, whatever momentum follows it.
+            for d in (18, 60, 90, 70, 45, 28, 17, 10, 6, 4, 2, 1):
+                wheel(app, x, y, d)
+            app.check(
+                "state.current===state.spaces[2][0] && swipe.value===2000 && !held"
+            )
+            print(
+                "PASS click, arrow keys and a flick with momentum move exactly one container"
+            )
+
+            click(app, "#dock [aria-pressed=true]")
+            primary = app.ws
+            app.ws = second_view(app)
+            app.check(
+                "document.body.classList.contains('popup') && containers.on && containers.p.value===1"
+            )
+            app.snap("target/top-menu")
+            j("containers.write()")
+            app.check("!!document.activeElement.closest('.fm') && floeCurve.resting")
+            app.snap("target/top-form")
+            assert j(
+                "innerWidth===280 && document.querySelector('.panel').getBoundingClientRect().right<=innerWidth"
+            )
+            app.rpc("Input.insertText", text="Travel")
+            key(app, "Enter", 13, "\r")
+            app.ws.close()
+            app.ws = primary
+            app.check(
+                "state.spaces.length===4 && state.spaces[3][1]==='Travel' && swipe.value===3000"
+            )
+            assert not app.errors, app.errors[:1]
+            print("PASS the menu in the top bar makes a container too")
+        finally:
+            if app.errors:
+                print(str(app.errors)[:900])
+            app.cleanup()
+
+
 def lifecycle(exe, url):
     """Exercise the Windows close event, distinct from a chrome button."""
     import ctypes
@@ -758,8 +963,8 @@ def lifecycle(exe, url):
                         ),
                         40,
                     )
-                    app.js("letterUI.turn(6)")
-                    app.check("letterUI.at===6 && !leaves.blowing")
+                    app.js("letterUI.turn(3)")
+                    app.check("letterUI.at===3 && !leaves.blowing")
                     app.js('document.querySelector("#letter .next").click()')
                     app.check("!state.setup && !film.on && scenic")
                     print("PASS uninterrupted film to interactive letter and new tab")
@@ -832,13 +1037,16 @@ def main():
     parser.add_argument("--lifecycle", action="store_true")
     parser.add_argument("--setup", action="store_true")
     parser.add_argument("--icons", action="store_true")
+    parser.add_argument("--craft", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/fixture"
-    chosen = [f for f in (ui, lifecycle, setup, icons) if getattr(args, f.__name__)]
+    chosen = [
+        f for f in (ui, lifecycle, setup, icons, craft) if getattr(args, f.__name__)
+    ]
     if chosen:
         for f in chosen:
             f(exe, url)

@@ -11,12 +11,12 @@ const RAIL = 8,
   STRIP = 44,
   EDGE = 8,
   UNIT = 1000; // one pane slot, so a spring rests within a fraction of a pixel
+const toggle = $("toggle");
 const wideRail = () => Math.min(256, innerWidth - 32);
 const drawLater = batch(drawNow);
 const drawer = floeCurve.make(0, drawLater),
   room = floeCurve.make(0, drawLater),
   tabsUp = S(0, drawLater, "ratio"),
-  away = S(0, drawLater, "ratio"),
   splitX = S(500, drawLater),
   splitY = S(500, drawLater);
 let railMode = "hover",
@@ -54,10 +54,11 @@ function updateWidth() {
   if (!state || floating) return;
   const side = !TOP() && !state.setup;
   document.body.classList.toggle("wide", side && expanded());
-  $("toggle").setAttribute("aria-label", railMode === "wide" ? "Hide sidebar" : "Keep sidebar open");
+  toggle.setAttribute("aria-label", railMode === "wide" ? "Hide sidebar" : "Keep sidebar open");
   $("edge").hidden = !side || railMode !== "hover";
   if (side) {
     if (topBar.parentNode !== sidebar) {
+      topBar.prepend(toggle);
       sidebar.prepend(topBar);
       $("foot").prepend($("settings"));
       $("foot").append($("split"));
@@ -68,8 +69,10 @@ function updateWidth() {
     document.body.prepend(topBar,$("controls"));
     $("drag-area").before($("split"),$("settings"));
     sidebar.prepend(space);
-    $("top-drag").before(newTab);
+    $("scroll").after(newTab);
   }
+  // Tabs on top have no sidebar, so there is nothing to show or hide.
+  if (TOP()) toggle.remove();
   layout();
 }
 window.cycleSidebar = () => {
@@ -196,6 +199,7 @@ function newView(id, at) {
 }
 function dropView(v) {
   v.page?.stop?.();
+  dropSkeleton(v);
   v.n.remove();
 }
 function clearViews() {
@@ -213,6 +217,7 @@ function fillView(v, quietly) {
   v.kind = kind;
   v.n.classList.toggle("empty",kind === "start");
   v.n.classList.toggle("remote",kind === "web");
+  if (kind !== "web") dropSkeleton(v);
   v.page = null;
   if (old) {
     old.stop?.();
@@ -226,7 +231,41 @@ function fillView(v, quietly) {
   }
   if (!v.page) return;
   v.n.append(v.page);
+  // Coming back starts at the top again, without a scroll event.
+  if (kind === "settings") follow();
   if (!quietly) enter(v.page.querySelector("form,.in"), 8, "pane");
+}
+/* A page that has never been shown yet. Its skeleton lies where the page will
+   be, and the page comes into focus over it. */
+const SKELETON = `<div class="skel"><div class="sheet">${[
+  "title", "by", "line", "line", "line short", "block", "line", "line", "line short",
+]
+  .map((c, i) => `<i class="sk ${c}" style="--n:${i}"></i>`)
+  .join("")}</div><div class="late" hidden><p></p><button type="button">Try again</button></div></div>`;
+function dropSkeleton(v) {
+  clearTimeout(v.late);
+  v.skel?.remove();
+  v.skel = null;
+}
+function waitFor(v) {
+  const tab = state.tabs.find((t) => t.id === v.id),
+    fresh = v.kind === "web" && tab?.fresh && (tab.loading || v.skel);
+  if (!fresh) return dropSkeleton(v);
+  if (v.skel) return;
+  v.skel = el(SKELETON);
+  v.n.append(v.skel);
+  v.skel.querySelector("button").onclick = () => {
+    send({ select: v.id });
+    send("reload");
+    dropSkeleton(v);
+    waitFor(v);
+  };
+  v.late = setTimeout(() => {
+    const [sheet, late] = v.skel.children;
+    late.firstChild.textContent = `Still waiting for ${hostOf(state.tabs.find((t) => t.id === v.id)?.url || "")}.`;
+    late.hidden = false;
+    sheet.classList.add("dim");
+  }, LATE);
 }
 // Match the panes to the state. Every tab keeps its own pane, so a split,
 // a close or a reorder moves the pages that stay.
@@ -285,6 +324,7 @@ function syncViews(prev) {
   views = [...next, ...last];
   next.forEach((v, i) => {
     fillView(v, arriving);
+    waitFor(v);
     // Changing containers swaps the pages in place.
     if (!same) v.e.forEach((s, k) => s.set(slots[i][k] * UNIT));
     v.n.classList.toggle("focused", v.id === state.active && ids.length > 1);
@@ -401,6 +441,7 @@ function drawNow() {
   const up = t >= 0.45;
   if (up !== document.body.classList.contains("top")) {
     document.body.classList.toggle("top", up);
+    swipes(up);
     for (const c of cells.values()) for (const k of ["x", "y", "w"]) c[k].set(0);
     for (const s of [lit.x, lit.y, lit.bottom, lit.w, rule.x, rule.y, newShift]) s.set(0);
     put(sidebar, { width: up ? "" : wide + "px" }); // measured next, so it comes first
@@ -445,7 +486,7 @@ function drawPages(side, wide) {
   const moving = views.flatMap((v) => v.e),
     held =
       zoned.target === 1 ||
-      !still(drawer, room, tabsUp, away, splitX, splitY, ...moving);
+      !still(drawer, room, tabsUp, splitX, splitY, ...moving);
   const goal = area(TOP() ? 0 : room.target, tabsUp.target, wide),
     dpr = devicePixelRatio || 1,
     snap = held ? (x) => Math.round(x * dpr) / dpr : Math.round,
@@ -500,16 +541,14 @@ function drawPages(side, wide) {
       });
     }
     if (web) {
-      // A native page cannot fade. It slides past the setup and dialogs.
-      const dy = away.value * main.h,
-        x = Math.round(b.x),
-        y = Math.round(b.y + dy),
+      const x = Math.round(b.x),
+        y = Math.round(b.y),
         W = Math.round(v.W),
         H = Math.round(v.H),
         l = clamp(Math.round(b.l) - x, 0, W),
         u = clamp(Math.round(b.u) - y, 0, H),
         e = clamp(Math.round(Math.min(b.e, right)) - x, l, W),
-        d = clamp(Math.round(Math.min(b.d + dy, bottom)) - y, u, H);
+        d = clamp(Math.round(Math.min(b.d, bottom)) - y, u, H);
       boxes.push({ id: v.id, x, y, width: W, height: H, clip: [l, u, W - e, H - d] });
     }
   }

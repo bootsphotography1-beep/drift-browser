@@ -74,25 +74,6 @@ function stay(node) {
   gone?.cancel();
 }
 
-/* ---------- quiet loops: one per setup page, at most 2.4 px of travel ----------
-   They run as Web Animations, so the spring clock sleeps between changes. */
-function bob(node, px) {
-  return node.animate([{ transform: `translateY(${-px}px)` }, { transform: `translateY(${px}px)` }], {
-    duration: 1900,
-    delay: -950,
-    direction: "alternate",
-    iterations: Infinity,
-    easing: "cubic-bezier(.37,0,.63,1)",
-  });
-}
-// Stop a loop without a jump: glide from the current pose back to rest.
-function unloop(node, animation) {
-  const pose = getComputedStyle(node).transform;
-  animation.cancel();
-  if (pose !== "none" && !reduced())
-    node.animate([{ transform: pose }, { transform: "none" }], timing("menu"));
-}
-
 /* ---------- wordmark: floe and 流氷, one ink wash ---------- */
 function wordmark(cls = "") {
   const n = el(

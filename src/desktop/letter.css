@@ -1,9 +1,9 @@
-/* The setup over the film's evening: a poem, five pages on one sheet of glass,
+/* The setup over the film's evening: a poem, two pages on one sheet of glass,
    and a last page without any. Sheet, pages and buttons share one box, so
    nothing but the words changes place when a page turns. */
 #letter {
   --w: min(880px, calc(100vw - 32px));
-  --h: min(560px, calc(100vh - 104px));
+  --h: min(520px, calc(100vh - 104px));
   --row: 86px; /* the buttons below, which never cover a choice */
   --px: clamp(22px, 5vw, 56px);
   --py: clamp(20px, 6vh, 48px);
@@ -73,16 +73,9 @@ body:not(.glass) #letter .sheet {
   display: inline-block;
   color: var(--accent);
 }
-#letter .w[data-face] {
-  font-family: var(--fu), var(--fd), serif;
-  letter-spacing: -0.02em;
-}
-#letter .w[lang="ja"] {
+#letter [lang="ja"] {
   font-family: var(--fk), var(--fi);
   font-weight: 400;
-}
-#letter .w.none {
-  color: var(--muted);
 }
 #letter .in > p {
   margin-top: 10px;
@@ -96,63 +89,81 @@ body:not(.glass) #letter .sheet {
 }
 
 /* ---------- choices ---------- */
+/* Surfaces to touch, without frames. What is chosen is darker, closer and has a
+   drawn check. */
 #letter .opt {
-  background: color-mix(in srgb, var(--raised) 62%, transparent);
-}
-#letter .opt[aria-checked="true"] {
-  background: color-mix(in srgb, var(--accent) 13%, var(--raised));
-}
-#letter .three {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-}
-#letter .two {
-  gap: 12px;
-}
-#letter .inks {
-  gap: 10px;
-}
-#letter .seg {
-  background: color-mix(in srgb, var(--sunken) 74%, transparent);
-}
-#letter .short .opt {
-  padding: 17px 18px;
+  position: relative;
+  align-items: center;
+  gap: 16px;
+  padding: 0;
+  box-shadow: none;
+  background: none;
+  color: var(--muted);
   font-weight: 600;
 }
+#letter .opt[aria-checked="true"] {
+  background: none;
+  color: var(--ink);
+}
+#letter .inks {
+  grid-template-columns: repeat(6, 1fr);
+  gap: 8px;
+}
+#letter .inks .opt {
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 0 14px;
+  border-radius: 16px;
+}
+#letter .inks .sw {
+  width: clamp(40px, 9vw, 92px);
+  height: clamp(40px, 9vw, 92px);
+}
+#letter .inks .k {
+  min-width: 0;
+  font-size: clamp(22px, 3.4vw, 32px);
+  line-height: 1.2;
+  text-align: center;
+}
+#letter .two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+/* The picture carries the focus ring, outside the mark of the choice. */
+#letter .two .opt:focus-visible {
+  outline: 0;
+}
+#letter .two .opt:focus-visible .shot {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+}
 #letter .name {
-  font-size: 15px;
-}
-#letter .hand {
-  display: block;
-  margin-bottom: 18px;
-  font-size: clamp(22px, 3.3vw, 32px);
-  font-weight: 500;
-  line-height: 1.3;
-  letter-spacing: -0.02em;
-}
-#letter .hand em {
-  display: block;
-  margin-top: 12px;
-  overflow: hidden;
-  font-size: 14px;
-  font-style: normal;
-  line-height: 20px;
-  letter-spacing: 0;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  line-height: 24px;
 }
 
 /* The window in small, with the same evening behind it. */
 #letter .shot {
   position: relative;
   display: block;
-  height: clamp(64px, 19vh, 148px);
-  margin-bottom: 13px;
-  border-radius: 9px;
+  width: 100%;
+  height: clamp(72px, 27vh, 196px);
+  border-radius: 14px;
   overflow: hidden;
   background: var(--canvas);
+  box-shadow: 0 1px 2px var(--shadow), 0 10px 24px -14px var(--shadow);
+  transition: transform 0.28s var(--s), box-shadow 0.28s var(--s), opacity 0.28s var(--s);
+}
+#letter .opt:not([aria-checked="true"]) .shot {
+  opacity: 0.72;
+  transform: scale(0.975);
+}
+#letter .opt[aria-checked="true"] .shot {
+  box-shadow: 0 0 0 2px var(--accent), 0 16px 32px -16px var(--shadow);
 }
 #letter .shot i {
   position: absolute;
@@ -160,7 +171,7 @@ body:not(.glass) #letter .sheet {
 }
 #letter .rail {
   inset: 0 auto 0 0;
-  width: 34%;
+  width: 30%;
   padding: 14px 9px;
   background: var(--sidebar);
 }
@@ -179,28 +190,32 @@ body:not(.glass) #letter .sheet {
 #letter .rail b:nth-child(3) {
   width: 70%;
 }
-#letter .frosted .rail {
-  background: light-dark(#fffaf08f, #0c1a3080);
-  backdrop-filter: blur(9px) saturate(1.5);
-}
-#letter .frosted .web,
-#letter .paper .web {
-  display: none;
-}
 #letter .web {
-  inset: 6px 6px 6px calc(34% + 5px);
-  border-radius: 6px;
+  inset: 6px 6px 6px calc(30% + 2px);
+  padding: 9% 12%;
+  border-radius: 8px;
+  background: var(--raised);
 }
-#letter .over .web {
-  inset: 6px;
+#letter .web b {
+  display: block;
+  height: 5px;
+  margin-bottom: 9px;
+  border-radius: 3px;
+  background: var(--muted);
+  opacity: 0.28;
 }
-#letter .over .rail {
-  inset: 6px auto 6px 0;
-  border-radius: 0 7px 7px 0;
-  box-shadow: 3px 3px 16px #0005;
+#letter .web b:first-child {
+  width: 46%;
+  height: 9px;
+  margin-bottom: 14px;
+  border-radius: 4px;
+  opacity: 0.5;
+}
+#letter .web b:last-child {
+  width: 64%;
 }
 #letter .top .web {
-  inset: calc(24% + 5px) 6px 6px;
+  inset: calc(18% + 2px) 6px 6px;
 }
 #letter .top .rail {
   inset: 0 0 auto;
@@ -208,7 +223,7 @@ body:not(.glass) #letter .sheet {
   align-items: center;
   gap: 8px;
   width: auto;
-  height: 24%;
+  height: 18%;
   padding: 0 9px;
 }
 #letter .top .rail b {
@@ -243,24 +258,29 @@ body:not(.glass) #letter .sheet {
   color: inherit;
 }
 #letter .steps {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-#letter .steps svg {
-  width: 30px;
-  height: 30px;
-  overflow: visible;
+#letter .steps i {
+  position: relative;
+  width: 26px;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ink) 18%, transparent);
 }
-#letter .steps path {
-  fill: var(--ink);
-  opacity: 0.2;
-  transition:
-    fill 0.6s var(--s) 0.3s,
-    opacity 0.6s var(--s) 0.3s;
+#letter .steps i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 2px;
+  background: var(--ink);
+  transform: translateX(-101%);
+  transition: transform 0.42s var(--s) 0.2s;
 }
-#letter .steps .on {
-  fill: light-dark(#dd7d99, #f2a9bd);
-  opacity: 1;
+#letter .steps .on::after {
+  transform: none;
 }
 
 /* ---------- the poem ---------- */
@@ -398,54 +418,31 @@ body:not(.glass) #letter .sheet {
 }
 
 @media (max-width: 700px) {
-  #letter .three:not(.short) {
-    grid-template-columns: 1fr;
-    gap: 8px;
-  }
-  #letter .three:not(.short) .opt {
-    flex-direction: row;
-    align-items: center;
-    gap: 14px;
-    padding: 10px 12px;
-  }
-  #letter .three .shot {
-    flex: 0 0 96px;
-    height: 56px;
-    margin: 0;
-  }
-  #letter .three .rail b {
-    height: 4px;
-    margin-bottom: 5px;
-  }
-  #letter .hand {
-    flex: 0 0 46%;
-    margin: 0;
-    font-size: 22px;
-  }
-  #letter .hand em {
-    display: none;
-  }
-  #letter .inks,
-  #letter .short {
-    grid-template-columns: 1fr 1fr;
-  }
   #letter .go label {
     flex-wrap: wrap;
   }
   #letter .blank {
     flex: 1 1 100%;
   }
-  #letter .seg button {
-    font-size: 13px;
-  }
   #letter .foot {
     grid-template-columns: auto 1fr auto;
+  }
+  #letter .steps {
+    justify-content: center;
   }
   #letter .next kbd {
     display: none;
   }
   #letter .next {
     padding: 0 20px;
+  }
+}
+@media (max-width: 520px) {
+  #letter .inks {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  #letter .inks .opt {
+    padding: 8px 0;
   }
 }
 @media (max-height: 560px) {
@@ -456,19 +453,21 @@ body:not(.glass) #letter .sheet {
   #letter .foot {
     padding-bottom: 16px;
   }
-  #letter .pick {
+  #letter .inks .opt {
     gap: 8px;
+    padding: 6px 0;
+  }
+  #letter .inks .sw {
+    width: 40px;
+    height: 40px;
   }
   #letter .inks .k {
-    font-size: 24px;
-    line-height: 28px;
-  }
-  #letter .seg button {
-    height: 32px;
+    font-size: 22px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  #letter .steps path,
+  #letter .steps i::after,
+  #letter .shot,
   #letter .blank::after {
     transition: none;
   }
