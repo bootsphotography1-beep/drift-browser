@@ -25,7 +25,8 @@ fn main() {
         include_str!("src/desktop/widgets.css"),
         include_str!("src/desktop/settings.css"),
         include_str!("src/desktop/containers.css"),
-        include_str!("src/desktop/letter.css")
+        include_str!("src/desktop/letter.css"),
+        include_str!("src/desktop/tiles.css")
     );
     let scripts = concat!(
         "const THEMES=",
@@ -65,6 +66,8 @@ fn main() {
         "\n",
         include_str!("src/desktop/containers.js"),
         "\n",
+        include_str!("src/desktop/menus.js"),
+        "\n",
         include_str!("src/desktop/settings.js"),
         "\n",
         include_str!("src/desktop/leaves.js"),
@@ -73,7 +76,9 @@ fn main() {
         "\n",
         include_str!("src/desktop/tabs.js"),
         "\n",
-        include_str!("src/desktop/layout.js")
+        include_str!("src/desktop/layout.js"),
+        "\n",
+        include_str!("src/desktop/tiles.js")
     );
     html = html
         .replace("/*STYLE*/", styles)

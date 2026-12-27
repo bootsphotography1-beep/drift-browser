@@ -1,6 +1,7 @@
 // Run with tools/macos-popups.sh. Loaded into a debug build of floe, it presses
 // the buttons of tools/fixtures/site.html with real events, and the keys of the
-// Edit menu in the fields of tools/fixtures/fields.html.
+// Edit menu in the fields of tools/fixtures/fields.html. Before that it splits
+// the window, carries a pane by its dots and makes a folder.
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
@@ -79,6 +80,7 @@ static void press(WKWebView *view, double x, double y) {
 
 static void ignore(id self, SEL name, BOOL yes) {}
 static NSUInteger seen(id self, SEL name) { return NSWindowOcclusionStateVisible; }
+static id dialog(id self, SEL name) { return NSAccessibilityDialogSubrole; }
 
 static WKWebView *signIn(WKWebView *site, double y, NSSize size) {
     press(site, 20, y);
@@ -94,9 +96,9 @@ static WKWebView *signIn(WKWebView *site, double y, NSSize size) {
         expect(@"the popup has the desktop user agent", [popup.customUserAgent isEqual:site.customUserAgent]
             && [popup.customUserAgent containsString:@"Safari/"]);
         expect(@"the popup is attached to the window", popupWindow().parentWindow == mainWindow);
-        NSSize actual = popup.bounds.size;
-        if (!NSEqualSizes(actual, size)) fail([NSString stringWithFormat:@"popup is %@", NSStringFromSize(actual)]);
     });
+    until([NSString stringWithFormat:@"the popup is %@", NSStringFromSize(size)], ^BOOL {
+        return NSEqualSizes(popup.bounds.size, size); }); // macOS may still be opening it
     expect(@"the popup has an opener", [js(popup, @"!!opener") boolValue]);
     return popup;
 }
@@ -323,11 +325,135 @@ static void live(WKWebView *chrome) {
     }
 }
 
+/* ---------- panes and folders ---------- */
+static void mouse(WKWebView *view, NSEventType type, double x, double y) {
+    onMain(^{
+        NSPoint at = [view convertPoint:NSMakePoint(x, view.flipped ? y : view.bounds.size.height - y) toView:nil];
+        NSEvent *event = [NSEvent mouseEventWithType:type location:at modifierFlags:0
+            timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber
+            context:nil eventNumber:0 clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
+        if (type == NSEventTypeLeftMouseDown) [view mouseDown:event];
+        else if (type == NSEventTypeLeftMouseDragged) [view mouseDragged:event];
+        else [view mouseUp:event];
+    });
+    usleep(12000);
+}
+static NSPoint middle(WKWebView *view, NSString *node) {
+    NSArray *at = js(view, [NSString stringWithFormat:
+        @"(()=>{const r=(%@).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()", node]);
+    return NSMakePoint([at[0] doubleValue], [at[1] doubleValue]);
+}
+static WKWebView *shown(NSString *title) {
+    return find(mainWindow, ^BOOL(WKWebView *v) { return [v.title isEqual:title] && !v.hiddenOrHasHiddenAncestor; });
+}
+static NSString *const REST = @"floeCurve.resting && !tileDrag && !tiling && !arranged && views.every(v=>!v.leaving)";
+static NSString *path(NSString *name) { return [NSString stringWithFormat:@"send({go:'http://127.0.0.1:%@/%@'});0", port, name]; }
+
+static void panes(WKWebView *chrome) {
+    // Every step the native view takes from its skeleton to the page.
+    NSMutableArray<NSNumber *> *alphas = [NSMutableArray new];
+    js(chrome, @"send('new');0");
+    check(chrome, [@"active().url==='about:blank' && " stringByAppendingString:REST]);
+    js(chrome, path(@"site"));
+    for (int i = 0; i < 900; i++) {
+        onMain(^{
+            WKWebView *page = shown(@"Site");
+            if (page) [alphas addObject:@(page.superview.layer.presentationLayer ? page.superview.layer.presentationLayer.opacity : page.superview.alphaValue)];
+        });
+        if (alphas.lastObject.doubleValue >= 1 && alphas.count > 40) break;
+        usleep(4000);
+    }
+    double last = 0; int between = 0;
+    for (NSNumber *a in alphas) {
+        if (a.doubleValue < last - .001) fail([NSString stringWithFormat:@"the page flickers: %@", alphas]);
+        between += a.doubleValue > .02 && a.doubleValue < .98;
+        last = a.doubleValue;
+    }
+    if (last < 1 || between < 3) fail([NSString stringWithFormat:@"no fade: %@", alphas]);
+    check(chrome, @"!active().fresh && !document.querySelector('.skel')");
+    printf("PASS a page fades in over its skeleton in %d steps and never back\n", between);
+
+    long a = [js(chrome, @"state.active") longValue];
+    js(chrome, @"send('new');0");
+    check(chrome, @"active().url==='about:blank'");
+    js(chrome, path(@"fields"));
+    check(chrome, @"active().title==='Fields' && !active().fresh");
+    long b = [js(chrome, @"state.active") longValue];
+    js(chrome, [NSString stringWithFormat:@"send({select:%ld});send({dropTab:%ld});0", a, b]);
+    check(chrome, [@"state.panes.length===2 && " stringByAppendingString:REST]);
+    __block NSRect left, right;
+    void (^measure)(void) = ^{ onMain(^{
+        WKWebView *one = shown(@"Site"), *two = shown(@"Fields");
+        left = [one.superview convertRect:one.superview.bounds toView:nil];
+        right = [two.superview convertRect:two.superview.bounds toView:nil];
+    }); };
+    until(@"both pages", ^BOOL { return shown(@"Site") && shown(@"Fields"); });
+    measure();
+    expect(@"side by side", NSMaxX(left) <= NSMinX(right) && fabs(NSMinY(left) - NSMinY(right)) < 1);
+
+    // Carried down by its dots, the first page goes under the other.
+    NSString *knob = [NSString stringWithFormat:@"views.find(v=>v.id===%ld).knob", a];
+    NSPoint from = middle(chrome, knob);
+    NSArray *area = js(chrome, @"[main.x,main.y,main.w,main.h]");
+    double x = [area[0] doubleValue] + [area[2] doubleValue] / 2, y = [area[1] doubleValue] + [area[3] doubleValue] * .85;
+    mouse(chrome, NSEventTypeLeftMouseDown, from.x, from.y);
+    for (int i = 1; i <= 14; i++) mouse(chrome, NSEventTypeLeftMouseDragged, from.x + (x - from.x) * i / 14, from.y + (y - from.y) * i / 14);
+    check(chrome, [NSString stringWithFormat:@"tiling?.shape==='top' && tiling.panes[1]===%ld", a]);
+    expect(@"nothing is marked", [js(chrome, @"String(getSelection())") length] == 0);
+    mouse(chrome, NSEventTypeLeftMouseUp, x, y);
+    check(chrome, [@"state.shape==='top' && " stringByAppendingString:REST]);
+    usleep(400000);
+    measure();
+    expect(@"one above the other", NSMinY(right) >= NSMaxY(left) && fabs(NSWidth(left) - NSWidth(right)) < 1);
+
+    // A click opens the menu over the pages.
+    js(chrome, @"send('warm');0");
+    from = middle(chrome, knob);
+    press(chrome, from.x, from.y);
+    __block WKWebView *over;
+    until(@"the menu of a pane", ^BOOL {
+        over = find(mainWindow, ^BOOL(WKWebView *v) { return v != chrome && [v.title isEqual:@"floe"] && !v.hiddenOrHasHiddenAncestor; });
+        return over != nil; });
+    check(over, @"menus.on && menus.p.value===1");
+    NSString *words = js(over, @"[...document.querySelectorAll('.pick .o span')].map(n=>n.textContent).join()");
+    expect(words, [words isEqual:@"Swap panes,Switch to horizontal,Unsplit,Close pane"]);
+    js(over, @"document.querySelectorAll('.pick .o')[1].click();0");
+    check(chrome, [@"state.shape==='left' && state.panes.length===2 && " stringByAppendingString:REST]);
+
+    // A new tab stands alone, and the split is still there.
+    js(chrome, @"send('new');0");
+    check(chrome, [@"state.panes.length===1 && state.splits.length===1 && " stringByAppendingString:REST]);
+    js(chrome, [NSString stringWithFormat:@"send({close:state.active});send({select:%ld});0", b]);
+    check(chrome, [@"state.panes.length===2 && " stringByAppendingString:REST]);
+    js(chrome, [NSString stringWithFormat:@"send({close:%ld});0", a]);
+    check(chrome, [@"state.panes.length===1 && !state.splits.length && " stringByAppendingString:REST]);
+    printf("PASS panes are carried by their dots, turned from their menu, and a split ends with its tabs\n");
+
+    js(chrome, @"$('scroll').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:90,clientY:500}));0");
+    check(chrome, @"menus.on && menus.p.value===1");
+    js(chrome, @"[...document.querySelectorAll('.pick .o')].find(n=>n.textContent==='Pin Folder').click();0");
+    check(chrome, @"!!naming && document.activeElement.matches('.rename')");
+    js(chrome, @"document.activeElement.value='Reading';naming.end(true);0");
+    check(chrome, @"state.folders.length===1 && state.folders[0].pinned && state.folders[0].name==='Reading'");
+    js(chrome, [NSString stringWithFormat:@"send({shelve:[%ld,state.folders[0].id]});0", b]);
+    check(chrome, [NSString stringWithFormat:@"state.tabs.find(t=>t.id===%ld).pinned && %@", b, REST]);
+    js(chrome, @"heads.values().next().value.fold.click();0");
+    check(chrome, [NSString stringWithFormat:@"!state.folders[0].open && getComputedStyle(cells.get(%ld).n).visibility==='hidden' && %@", b, REST]);
+    // Its tab stays when the folder goes, and keeps its pin.
+    js(chrome, @"send({deleteFolder:state.folders[0].id});0");
+    check(chrome, [NSString stringWithFormat:@"!state.folders.length && state.tabs.find(t=>t.id===%ld).pinned", b]);
+    js(chrome, [NSString stringWithFormat:@"send({pin:%ld});send({close:%ld});0", b, b]);
+    check(chrome, [NSString stringWithFormat:@"!state.tabs.some(t=>t.id===%ld)", b]);
+    printf("PASS a pinned folder is made from the menu, named, filled and folded\n");
+}
+
 __attribute__((constructor)) static void begin(void) {
     if (!(port = NSProcessInfo.processInfo.environment[@"FLOE_PORT"])) return;
     // Stay out of the way of whoever uses this Mac, and run on a locked one.
     method_setImplementation(class_getInstanceMethod(NSApplication.class, @selector(activateIgnoringOtherApps:)), (IMP)ignore);
     method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(occlusionState)), (IMP)seen);
+    // A window manager that tiles the screen leaves dialogs the size they are.
+    method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(accessibilitySubrole)), (IMP)dialog);
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         until(@"floe's window", ^BOOL {
             for (NSWindow *window in NSApp.windows)
@@ -338,6 +464,7 @@ __attribute__((constructor)) static void begin(void) {
             chrome = find(mainWindow, ^BOOL(WKWebView *view) { return [view.title isEqual:@"floe"]; });
             return chrome != nil; });
         check(chrome, @"typeof state==='object' && !!state");
+        panes(chrome);
         lifecycle(chrome, @"school", @"Personal");
         js(chrome, @"send({addWorkspace:['work',null]});0");
         check(chrome, @"state.spaces.at(-1)[1]==='work' && state.current===state.spaces.at(-1)[0]");

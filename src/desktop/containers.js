@@ -112,7 +112,7 @@ const containers = (() => {
     put(n, { visibility: v > 0.004 ? "visible" : "hidden" });
     if (v <= 0.004) {
       if (!floating) put($("scroll"), { filter: "", opacity: 1 });
-      else if (state?.menu) underlay(0, 0, 0, 0, 0, 0);
+      else if (state?.menu && !state.menu.about) underlay(0, 0, 0, 0, 0, 0);
       return;
     }
     const cut = [
@@ -495,7 +495,7 @@ function wheelEnd() {
 }
 function onWheel(e) {
   if (state.mac && (e.deltaX || e.deltaMode === 0)) return; // AppKit owns precise horizontal gestures.
-  if (last() < 1 || drag) return;
+  if (last() < 1 || drag || naming) return;
   const upright = Math.abs(e.deltaY) > Math.abs(e.deltaX) && !e.shiftKey,
     d = upright ? 0 : e.deltaX || e.deltaY;
   if (upright) {
@@ -550,7 +550,7 @@ function onWheel(e) {
 const swipes = (on) => (on ? sidebar.addEventListener : sidebar.removeEventListener).call(sidebar, "wheel", onWheel, { passive: false });
 
 window.containerStep = (step) => {
-  if (!state || state.setup || state.menu || containers.on || mode || drag || held || last() < 1) return;
+  if (!state || state.setup || state.menu || containers.on || menus.on || naming || tileDrag || mode || drag || held || last() < 1) return;
   const next = boxAt() + step;
   if (next < 0 || next > last()) return;
   if (!across() && !reduced()) {

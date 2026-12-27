@@ -19,7 +19,8 @@ fn allowed_url(url: &str) -> bool {
 }
 
 fn decode(bytes: &[u8]) -> Option<Browser> {
-    let model: Browser = serde_json::from_slice(bytes).ok()?;
+    let mut model: Browser = serde_json::from_slice(bytes).ok()?;
+    model.upgrade();
     if !model.valid()
         || model
             .workspaces
@@ -237,6 +238,57 @@ fn pins_survive_close_all_and_restart_even_when_restore_disabled() {
     assert!(!after_unpin.workspaces[0].tabs.iter().any(|t| t.pinned));
     assert_eq!(after_unpin.workspaces[1].tabs.len(), 1);
     assert!(after_unpin.workspaces[1].tabs[0].pinned);
+}
+
+#[test]
+fn folders_and_splits_survive_a_restart_in_their_own_container() {
+    use floe::layout::Shape;
+    let dir = TestDir::new("folders");
+    let session_path = dir.0.join("session.json");
+    let pins_path = dir.0.join("pins.json");
+
+    let mut model = Browser::default();
+    let work = model.add_workspace("Work".into());
+    model.switch(work);
+    let a = model.new_tab("https://a.example/".into());
+    let b = model.new_tab("https://b.example/".into());
+    model.select(a);
+    assert!(model.split_tab(b) && model.tile(&[b, a], Shape::Top));
+    let pinned = model.add_folder(true, Some(a));
+    model.folder_mut(pinned).unwrap().name = "Reading".into();
+    model.folder_mut(pinned).unwrap().open = false;
+    let loose = model.add_folder(false, None);
+    model.new_tab("https://c.example/".into());
+    save_to(&session_path, &pins_path, &model).unwrap();
+
+    // Everything is back, also the split that is not on screen.
+    let mut back = load_from(&session_path, &pins_path, true).unwrap();
+    assert_eq!(back, model);
+    assert!(back.workspaces[0].folders().is_empty());
+    back.select(a);
+    assert_eq!(
+        (back.panes(), back.current().shape()),
+        (&[b, a][..], Shape::Top)
+    );
+
+    // Every tab is closed. The pinned folder is still there after a restart,
+    // from the session as well as from the pins alone.
+    let mut emptied = model.clone();
+    emptied.remove_folder(loose);
+    for id in [a, b] {
+        emptied.close(id);
+    }
+    emptied.close_all_unpinned(work);
+    save_to(&session_path, &pins_path, &emptied).unwrap();
+    for path in [&session_path, &dir.0.join("missing.json")] {
+        let next = load_from(path, &pins_path, true).unwrap();
+        let ws = next.workspaces.iter().find(|w| w.name == "Work").unwrap();
+        assert_eq!(ws.folders().len(), 1);
+        assert_eq!(ws.folders()[0].name, "Reading");
+        assert!(ws.folders()[0].pinned && !ws.folders()[0].open);
+        assert!(next.workspaces[0].folders().is_empty());
+        assert!(next.valid());
+    }
 }
 
 #[test]

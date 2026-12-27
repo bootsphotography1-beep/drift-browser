@@ -50,12 +50,14 @@ body:not(.palette) aside > #space { display: none }
 .sk {
   display: block; border-radius: 5px;
   background: linear-gradient(100deg, transparent 34%, light-dark(#fffc, #ffffff2e) 50%, transparent 66%) 130% 0/260% 100% no-repeat, color-mix(in srgb, var(--ink) 10%, transparent);
-  animation: sk-in .5s var(--s) calc(100ms + var(--n, 0) * 60ms) both, sk 2.1s var(--s) calc(420ms + var(--n, 0) * 90ms) infinite;
+  animation: sk-in .5s var(--s) calc(var(--wait, 60ms) + var(--n, 0) * 60ms) both, sk 2.1s var(--s) calc(var(--wait, 60ms) + 360ms + var(--n, 0) * 90ms) infinite;
 }
 @keyframes sk-in { from { opacity: 0; filter: blur(10px); transform: translateY(6px) } }
 @keyframes sk-rise { from { opacity: 0; transform: translateY(6px) } }
 .mac .sk { animation-name: sk-rise, sk }
 @keyframes sk { 78%, to { background-position: -60% 0, 0 0 } }
+/* In the list nothing stands in for a name or an icon that is about to come. */
+.select .sk { --wait: 260ms }
 .mark .sk { grid-area: 1/1; width: 16px; height: 16px }
 .sk.line { height: 8px; border-radius: 4px }
 .select .sk.line { display: none; position: absolute; left: 36px; top: 14px; --n: 1.6 }

@@ -7,7 +7,7 @@
 
 An experimental desktop browser built in Rust with [Tao](https://github.com/tauri-apps/tao) and [Wry](https://github.com/tauri-apps/wry). floe uses WKWebView on macOS and WebView2 on Windows. It ships no bundled browser engine.
 
-**v0.2 is a development build.** Use it for testing. The main window restores containers, pins, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Pop-ups and downloads are disabled. There are no extensions. See the [architecture and limits](docs/architecture.md).
+**v0.2 is a development build.** Use it for testing. The main window restores containers, pins, folders, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Pop-ups and downloads are disabled. There are no extensions. See the [architecture and limits](docs/architecture.md).
 
 ## Run
 
@@ -22,7 +22,7 @@ cargo test --locked
 cargo run --locked
 ```
 
-On macOS, run `sh tools/macos-app.sh debug` and then `open target/debug/floe.app` to launch the locally signed bundle with its Dock icon. Omit `debug` for a release build under `target/release`. On Windows, Cargo embeds both icon variants in `floe.exe`.
+On macOS, run `sh tools/macos-app.sh debug` and then `open target/debug/floe.app` to launch the locally signed bundle with its Dock icon. Omit `debug` for a release build under `target/release`. Set `FLOE_IDENTITY` to sign with a certificate of yours. On Windows, Cargo embeds both icon variants in `floe.exe`.
 
 An optional HTTP(S) URL opens in the active tab. For example, run `cargo run --locked -- https://example.org/`. Set `FLOE_DIAGNOSTICS=1` to log startup, filter installation and page-load milestones without logging addresses.
 
@@ -47,11 +47,13 @@ Setup asks for one of six Japanese inks, for Side or Top tabs and for how clear 
 
 Every tab shows the icon of its site, or a globe when the site has none. Start opens alongside Google, Wikipedia and YouTube. Those three tabs stay asleep until selected. With side tabs, click the container's name above the tab list to switch, create or edit containers. With top tabs, containers sit at the left of the strip: click one, press ← or → on it, or swipe sideways with two fingers over the strip. Click the current one for its menu. Each container has its own tabs, pins, splits and sign-ins. Personal keeps the existing profile. Additional profiles require macOS 14+ or a compatible WebView2 runtime. The menu and Settings both let you rename and recolor containers or delete an added container and its site data.
 
-Hover a tab to pin it, right-click to toggle its pin or use the palette. To transfer a tab, choose **Move to … and reload**. The next visit uses the destination’s sign-ins. Drag a tab along the sidebar or the top bar to put it somewhere else, and press Esc to put it back. Drag an empty part of the navigation row to move the window.
+Hover a tab to pin it, or right-click it for everything else. Right-click a tab, a folder or empty space in the list to create a folder. **Pin Folder** makes one that stays at the top, even with no tabs in it, and comes back after a restart. Click a folder to open or close it, and drag tabs in and out. To transfer a tab, choose **Move to … and reload**. The next visit uses the destination’s sign-ins. Drag a tab along the sidebar or the top bar to put it somewhere else, and press Esc to put it back. Drag an empty part of the navigation row to move the window.
 
-Split View tiles pages side by side inside the floe window. Press ⌘/Ctrl + D, use the split button, choose **Split with …** in the palette, press the split button on a tab’s row, or drag a tab onto the page. A third tab splits the right side, and a fourth forms a grid. A ring marks the page that has the keyboard, and the tabs of a split sit together on one card. Drag the grip between pages to resize them, focus it with Tab and use the arrow keys, or double-click to center it. To leave, press ⌘/Ctrl + D again. The split button on a tab’s row takes out only that page. Its tab stays open. Closing a tab gives its place to the pages that are left.
+Split View tiles pages side by side inside the floe window. Press ⌘/Ctrl + D, use the split button, choose **Split with …** in the palette, press the split button on a tab’s row, or drag a tab onto the page. A third tab splits the right side, and a fourth forms a grid. A ring marks the page that has the keyboard, and the tabs of a split sit together on one card. A new tab opens by itself. Select any tab of the split to bring it back. Drag the three dots above a page to a side of the window or onto another page to move or swap it, or click them to swap, stack, unsplit or close. The arrow keys do the same while the dots have focus. Drag the grip between pages to resize them, focus it with Tab and use the arrow keys, or double-click to center it. To leave, press ⌘/Ctrl + D again. The split button on a tab’s row takes out only that page. Its tab stays open. Closing a tab gives its place to the pages that are left.
 
 floe unloads eligible hidden tabs after two minutes or when more than two are hidden. The command palette labels sleeping tabs. The built-in [starter list](assets/blocklist.txt) blocks a small set of advertising and tracking hosts.
+
+Passkeys work on Windows through Windows Hello. On macOS they need an approval that Apple gives only to an organization's developer account, so sites are told to offer another way to sign in. See [what is missing and how to get it](docs/architecture.md#edit-keys-and-passkeys-on-macos).
 
 ## Artwork
 
@@ -63,4 +65,4 @@ Tabs, menus, the address bar and Settings use the system's typeface: SF Pro on m
 
 [MIT](LICENSE)
 
-The sidebar uses the proportions and 15 Lucide outlines from Laris Lite by Thestudios (Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), adapted for browser controls. The split and maximize outlines come from the same [Lucide set](https://lucide.dev/). See [the icon license](assets/LUCIDE-LICENSE.txt) and [Prototype C verification](proof.md).
+The sidebar uses the proportions and 15 Lucide outlines from Laris Lite by Thestudios (Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), adapted for browser controls. The split, maximize, menu and folder outlines come from the same [Lucide set](https://lucide.dev/). See [the icon license](assets/LUCIDE-LICENSE.txt) and [Prototype C verification](proof.md).

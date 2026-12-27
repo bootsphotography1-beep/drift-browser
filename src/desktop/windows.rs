@@ -256,6 +256,11 @@ impl Frame {
         })
     }
 
+    /// The page has come in. A document without a background gets paper.
+    pub fn unveil(&self, view: &WebView) -> Result<()> {
+        Ok(view.set_background_color((255, 255, 255, 255))?)
+    }
+
     pub fn show(&self, view: &WebView, visible: bool) -> Result<()> {
         view.set_visible(visible)?;
         // Let WebView2 trim a background tab without suspending audio,

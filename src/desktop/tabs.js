@@ -80,46 +80,74 @@ function tabMotion(start) {
   motion.to = (v,token) => to(v, floeCurve.MS[token] || (token === "pane" ? 300 : 240));
   return motion;
 }
-/* Tabs that share the window are one block in the list, in the order of their
-   panes. It lies where the first of them is, and a pinned one leaves the grid for
-   as long as it is there. While a tab is dragged, `arranged` holds the order the
-   list would have if it were let go. */
-let arranged = null; // { tabs, panes }
-const sharing = (how = arranged) => {
-  const ids = how?.panes || state.panes;
-  return ids.length > 1 ? ids : [];
-};
-function listed(tabs = state.tabs, how = arranged) {
-  const mine = tabs === state.tabs,
-    at = mine && how && new Map(how.tabs.map((id, i) => [id, i])),
-    order = at ? [...tabs].sort((a, b) => (at.get(a.id) ?? 1e9) - (at.get(b.id) ?? 1e9)) : tabs,
-    here = new Set(tabs.map((t) => t.id)),
-    block = mine ? sharing(how).filter((id) => here.has(id)) : [],
-    grid = [],
-    rest = [];
-  let laid = false;
-  for (const t of order) {
-    if (!block.includes(t.id)) (t.pinned ? grid : rest).push(t.id);
-    else if (!laid) laid = !!rest.push(...block);
+/* The list has three parts: the pinned grid with the pinned folders under it, the
+   other folders, and the loose tabs. Tabs that share a split are one block, in the
+   order of their panes. It lies where the first loose one of them is, and a pinned
+   one leaves the grid for as long as it is there. While a tab is dragged,
+   `arranged` holds how the list would be if it were let go. */
+let arranged = null; // { tabs, id, split, folder }
+function blocksOf(ws = state, how = ws === state ? arranged : null) {
+  const all = ws.splits.map((s) => [...s]),
+    at = how ? all.findIndex((s) => s.includes(how.id)) : -1;
+  if (at >= 0) {
+    if (how.split.length > 1) all[at] = how.split;
+    else all.splice(at, 1);
   }
-  return { grid, rest, block };
+  return all;
+}
+function listed(ws = state, how = ws === state ? arranged : null) {
+  const at = how && new Map(how.tabs.map((id, i) => [id, i])),
+    order = at ? [...ws.tabs].sort((a, b) => (at.get(a.id) ?? 1e9) - (at.get(b.id) ?? 1e9)) : ws.tabs,
+    grid = [],
+    rest = [],
+    shelves = ws.folders.map((folder) => ({ folder, ids: [] })),
+    blocks = blocksOf(ws, how);
+  // Pulled out of a folder, a tab leaves the folder's pin behind as well.
+  const home = (t) => {
+    const f = how?.id === t.id ? how.folder : t.folder;
+    if (f !== null) return shelves.find((s) => s.folder.id === f)?.ids || rest;
+    return t.pinned && t.folder === null ? grid : rest;
+  };
+  const places = blocks.map((ids) => {
+    const own = order.filter((t) => ids.includes(t.id)),
+      lead = own.find((t) => home(t) === rest) || own[0];
+    return { ids, lead: lead?.id, list: lead && home(lead) !== grid ? home(lead) : rest };
+  });
+  for (const t of order) {
+    const block = places.find((b) => b.ids.includes(t.id));
+    if (!block) home(t).push(t.id);
+    else if (block.lead === t.id) block.list.push(...block.ids);
+  }
+  return { grid, shelves, rest, blocks };
 }
 /* One element per tab, kept for as long as the tab lives. Every tab is placed
-   by numbers, so the rail, the open list, the pinned grid and the top bar are
-   the same elements in different places. Changes to the list glide from where
-   a tab is drawn now to where it belongs. */
+   by numbers, so the open list, the pinned grid and the top bar are the same
+   elements in different places. Changes to the list glide from where a tab is
+   drawn now to where it belongs. The heads of the folders do the same. Tabs and
+   folders never have the same number, so one map holds the places of both. */
 const cells = new Map(),
+  heads = new Map(),
+  folds = new Map(), // how far each folder is open, from 0 to 1
   goners = new Set();
 const tabList = $("tabs"),
   newTab = $("new"),
   pinnedHead = el('<div class="pinned-head" aria-hidden="true"><span>Pinned</span><span class="pinned-count"></span></div>'),
   pinnedGroup = el('<div class="pinned" role="group" aria-label="Pinned"></div>'),
-  regularGroup = el('<div class="regular"></div>');
+  keptGroup = el('<div class="regular kept" role="group" aria-label="Pinned folders"></div>'),
+  regularGroup = el('<div class="regular loose"></div>');
 const lit = { n: el('<i class="lit" aria-hidden="true"></i>') },
-  rule = { n: el('<i class="rule" aria-hidden="true"></i>') },
-  card = { n: el('<i class="card" aria-hidden="true"></i>'), last: null };
-for (const k of ["x", "y", "w", "h", "o"]) card[k] = tabMotion(0);
-tabList.append(card.n, lit.n, rule.n, pinnedHead, pinnedGroup, regularGroup);
+  rule = { n: el('<i class="rule" aria-hidden="true"></i>') };
+tabList.append(lit.n, rule.n, pinnedHead, pinnedGroup, keptGroup, regularGroup);
+// One card lies behind each split. The first one is always there.
+const cards = [];
+function newCard() {
+  const c = { n: el('<i class="card" aria-hidden="true"></i>'), ids: null, slot: -1, last: null };
+  for (const k of ["x", "y", "w", "h", "o"]) c[k] = tabMotion(0);
+  tabList.prepend(c.n);
+  cards.push(c);
+  return c;
+}
+newCard();
 for (const k of ["x", "y", "w"]) lit[k] = tabMotion(0);
 lit.o = tabMotion(0);
 lit.bottom = tabMotion(0);
@@ -149,35 +177,65 @@ function roomFor(at) {
 function measureTabs() {
   if (across()) room4tabs = roomFor(boxAt());
 }
-// Where every tab belongs for any open amount p.
-function tabGeometry(tabs = state.tabs, space4 = room4tabs, how = arranged) {
+const HINT = 30; // the line that an empty folder shows when it is open
+const foldOf = (ws, f) => (ws === state && folds.has(f.id) ? folds.get(f.id).value : f.open ? 1 : 0);
+// A folder in the top bar is as wide as its name, up to a point.
+function chipWidth(name) {
+  ruler.font = `${getComputedStyle(root).getPropertyValue("--fw") || 400} 14px ${getComputedStyle(root).getPropertyValue("--fu")}`;
+  return Math.ceil(Math.min(104, ruler.measureText(name).width)) + 48;
+}
+/* Where every tab and folder belongs. What lies in a folder also gets `end`, the
+   edge it is cut at, and `f`, how much of it is seen. */
+function tabGeometry(ws = state, space4 = room4tabs, how = ws === state ? arranged : null) {
   const { p, wide } = strip,
     g = new Map(),
-    { grid: pins, rest, block } = listed(tabs, how),
+    { grid: pins, shelves, rest, blocks } = listed(ws, how),
     n = pins.length,
-    first = block[0],
-    last = block.at(-1);
-  g.card = null;
+    kept = shelves.filter((s) => s.folder.pinned),
+    loose = shelves.filter((s) => !s.folder.pinned),
+    blockOf = (id) => blocks.find((b) => b.includes(id));
+  g.cards = [];
+  g.pinCount = n + kept.reduce((sum, s) => sum + s.ids.length, 0);
   if (across()) {
-    const x0 = n ? n * 44 + 11 : 0,
-      pad = 3,
-      tw = clamp((space4 - x0 - (block.length ? 2 * pad : 0)) / Math.max(1, rest.length) - 2, 38, 190);
+    const pad = 3,
+      ruled = n || kept.length,
+      chips = new Map(shelves.map((s) => [s, chipWidth(s.folder.name)])),
+      weight = shelves.reduce((sum, s) => sum + s.ids.length * foldOf(ws, s.folder), rest.length),
+      fixed = n * 44 + (ruled ? 11 : 0) + [...chips.values()].reduce((a, b) => a + b + 2, 0) + blocks.length * 2 * pad,
+      tw = clamp((space4 - fixed) / Math.max(1, weight) - 2, 38, 190);
     pins.forEach((id, i) => g.set(id, { x: i * 44, y: 4, w: 38 }));
-    let x = x0,
-      from = 0;
-    for (const id of rest) {
-      if (id === first) {
-        from = x;
-        x += pad;
+    let x = n * 44;
+    const run = (ids) => {
+      let from = 0;
+      for (const id of ids) {
+        const block = blockOf(id);
+        if (id === block?.[0]) {
+          from = x;
+          x += pad;
+        }
+        g.set(id, { x, y: 4, w: tw });
+        x += tw + 2;
+        if (block && id === block.at(-1)) {
+          g.cards.push({ ids: block, x: from, y: 4 - pad, w: x - 2 + pad - from, h: 36 + 2 * pad });
+          x += pad;
+        }
       }
-      g.set(id, { x, y: 4, w: tw });
-      x += tw + 2;
-      if (id === last) {
-        g.card = { x: from, y: 4 - pad, w: x - 2 + pad - from, h: 36 + 2 * pad };
-        x += pad;
-      }
-    }
-    g.rule = n ? { x: n * 44 + 1, y: 12 } : null;
+    };
+    const shelve = (s) => {
+      const f = foldOf(ws, s.folder),
+        cards = g.cards.length;
+      g.set(s.folder.id, { x, y: 4, w: chips.get(s) });
+      x += chips.get(s) + 2;
+      const from = x;
+      run(s.ids);
+      x = from + (x - from) * f;
+      for (const one of [...s.ids.map((id) => g.get(id)), ...g.cards.slice(cards)]) Object.assign(one, { end: x - 2, f });
+    };
+    kept.forEach(shelve);
+    g.rule = ruled ? { x: x + 1, y: 12 } : null;
+    if (ruled) x += 11;
+    loose.forEach(shelve);
+    run(rest);
     g.width = x - 2;
     g.height = 44;
     return g;
@@ -185,12 +243,8 @@ function tabGeometry(tabs = state.tabs, space4 = room4tabs, how = arranged) {
   const full = wide - 24,
     tile = (full - 12) / 3,
     stack = Math.ceil(n / 3) * 50,
-    pinTop = n ? 60 : 38,
-    newY = n ? pinTop + stack : 38,
+    pinTop = n || kept.length ? 60 : 38,
     pad = 4;
-  g.stack = stack;
-  g.pinCount = n;
-  g.newY = newY;
   pins.forEach((id, i) =>
     g.set(id, {
       x: (i % 3) * (tile + 6),
@@ -198,28 +252,48 @@ function tabGeometry(tabs = state.tabs, space4 = room4tabs, how = arranged) {
       w: mix(38, tile, p),
     }),
   );
-  let y = newY + 38,
-    from = 0;
-  for (const id of rest) {
-    const inside = block.includes(id);
-    if (id === first) {
-      from = y;
-      y += pad;
+  let y = pinTop + stack;
+  g.gridEnd = y;
+  const run = (ids, x, w) => {
+    let from = 0;
+    for (const id of ids) {
+      const block = blockOf(id);
+      if (id === block?.[0]) {
+        from = y;
+        y += pad;
+      }
+      g.set(id, { x: x + (block ? pad : 0), y, w: mix(38, w - (block ? 2 * pad : 0), p) });
+      y += 38;
+      if (block && id === block.at(-1)) {
+        g.cards.push({ ids: block, x, y: from, w, h: y - 2 + pad - from });
+        y += pad;
+      }
     }
-    g.set(id, { x: inside ? pad : 0, y, w: mix(38, full - (inside ? 2 * pad : 0), p) });
+  };
+  const shelve = (s) => {
+    const f = foldOf(ws, s.folder),
+      cards = g.cards.length,
+      head = { x: 0, y, w: full, empty: !s.ids.length };
+    g.set(s.folder.id, head);
     y += 38;
-    if (id === last) {
-      g.card = { x: 0, y: from, w: full, h: y - 2 + pad - from };
-      y += pad;
-    }
-  }
+    const from = y;
+    run(s.ids, 14, full - 14);
+    if (head.empty) y += HINT;
+    y = from + (y - from) * f;
+    for (const one of [...s.ids.map((id) => g.get(id)), ...g.cards.slice(cards)]) Object.assign(one, { end: y, f });
+  };
+  kept.forEach(shelve);
+  g.newY = y;
+  y += 38;
+  loose.forEach(shelve);
+  run(rest, 0, full);
   g.rule = null;
   g.width = full;
   g.height = y;
   return g;
 }
 
-const paned = (id) => sharing().includes(id);
+const paned = (id, ws = state) => blocksOf(ws).some((b) => b.includes(id));
 function makeCell(id) {
   const n = el('<div class="tab"></div>'),
     c = { id, n };
@@ -245,21 +319,19 @@ function makeCell(id) {
   c.close = button("", () => send({ close: id }));
   c.close.append(glyph("close"));
   c.close.className = "act close";
-  c.select.oncontextmenu = (e) => {
-    e.preventDefault();
-    c.pin.click();
-  };
   c.select.onauxclick = (e) => {
-    if (e.button === 1 && !c.pinned) c.close.click();
+    if (e.button === 1 && !c.close.hidden) c.close.click();
   };
   n.append(c.select, c.tile, c.pin, c.close);
   return c;
 }
 const LATE = 12000; // a page that takes longer is not about to arrive
-function fillCell(c, tab, active = state.active) {
+function fillCell(c, tab, active = state.active, ws = state) {
   const host = hostOf(tab.url),
     title = tab.url === "about:blank" ? "New tab" : tab.title || host,
     on = tab.id === active,
+    split = paned(tab.id, ws),
+    folder = ws.folders.find((f) => f.id === tab.folder),
     say = (node, words) => {
       if (node.title === words) return;
       node.title = words;
@@ -280,20 +352,21 @@ function fillCell(c, tab, active = state.active) {
   const naming = tab.loading && c.hope && title === host,
     named = c.n.classList.contains("naming") && !naming;
   c.pinned = tab.pinned;
-  c.grid = tab.pinned && !paned(tab.id);
+  c.grid = tab.pinned && !folder && !split;
   drawMark(c.mark, tab, c.hope);
   c.n.classList.toggle("naming", naming);
   c.n.classList.toggle("active", on);
-  c.n.classList.toggle("paned", paned(tab.id));
+  c.n.classList.toggle("paned", split);
   c.select.setAttribute("aria-current", on);
   c.select.setAttribute("aria-busy", tab.loading);
-  if (paned(tab.id)) c.select.setAttribute("aria-description", "In Split View");
+  const where = [split && "In Split View", folder && "In folder " + folder.name].filter(Boolean).join(", ");
+  if (where) c.select.setAttribute("aria-description", where);
   else c.select.removeAttribute("aria-description");
   say(c.select, title + (tab.asleep ? ", sleeping" : ""));
   say(c.pin, tab.pinned ? "Unpin this tab" : "Pin this tab");
-  say(c.tile, paned(tab.id) ? "Take out of Split View" : "Open in Split View");
+  say(c.tile, split ? "Take out of Split View" : "Open in Split View");
   say(c.close, "Close " + title);
-  c.close.hidden = tab.pinned;
+  c.close.hidden = tab.pinned && !folder;
   c.zz.style.display = tab.asleep ? "" : "none";
   if (c.label.textContent !== title) c.label.textContent = title;
   if (named) sharpen(c.label, 1);
@@ -307,12 +380,103 @@ function settle(c) {
     sharpen(c.label, 1);
   }
 }
-// The tab as drawn this instant, offsets included.
+
+/* ---------- folders ---------- */
+function makeHead(id) {
+  const n = el('<div class="folder"><button type="button" class="fold"><span class="mark"></span><span class="label"></span><span class="count"></span></button><p class="hint" aria-hidden="true">Drop tabs here</p></div>'),
+    h = { id, n, folder: true };
+  for (const k of ["x", "y", "w"]) h[k] = tabMotion(0);
+  h.o = tabMotion(1);
+  [h.fold, h.hint] = n.children;
+  [h.mark, h.label, h.count] = h.fold.children;
+  h.fold.dataset.folder = id;
+  h.shut = glyph("folder");
+  h.wide = glyph("folder-open");
+  h.mark.append(h.shut, h.wide);
+  h.fold.onclick = () => {
+    const f = state.folders.find((x) => x.id === id);
+    if (!f || naming) return;
+    foldTo(id, !f.open);
+    send({ foldFolder: [id, !f.open] });
+  };
+  return h;
+}
+function fillHead(h, folder, count) {
+  h.of = folder;
+  if (h.label.textContent !== folder.name) h.label.textContent = folder.name;
+  h.count.textContent = count || "";
+  h.fold.title = folder.name;
+  h.fold.setAttribute("aria-label", `Folder ${folder.name}, ${count} ${count === 1 ? "tab" : "tabs"}${folder.pinned ? ", pinned" : ""}`);
+  h.fold.setAttribute("aria-expanded", folder.open);
+}
+// Everything below a folder follows its height, so the list moves as one.
+function foldTo(id, open) {
+  let f = folds.get(id);
+  if (!f) folds.set(id, (f = tabMotion(open ? 1 : 0)));
+  f.to(open ? 1 : 0, "collapse");
+}
+/* A folder is named where it lies. The host asks for it after making one. */
+let naming = null;
+window.nameFolder = (id) => {
+  const h = heads.get(id);
+  if (!h || naming?.id === id) return;
+  naming?.end(true);
+  menus.close();
+  const was = h.of.name,
+    input = el('<input class="rename" maxlength="40" autocomplete="off" spellcheck="false" aria-label="Folder name">');
+  naming = {
+    id,
+    end(save) {
+      if (naming?.id !== id) return;
+      naming = null;
+      const name = input.value.trim(),
+        inside = input === document.activeElement;
+      input.onblur = null;
+      input.remove();
+      h.n.classList.remove("naming");
+      if (save && name && name !== was) {
+        h.label.textContent = name;
+        send({ renameFolder: [id, name] });
+      }
+      if (inside) h.fold.focus({ preventScroll: true });
+      if (!TOP()) sidebar.matches(":hover") ? updateWidth() : leaveSidebar();
+    },
+  };
+  input.value = was;
+  input.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault(); // or the same key would fold the folder, which has the keyboard next
+    naming?.end(e.key === "Enter");
+  };
+  input.onblur = () => naming?.end(true);
+  h.n.classList.add("naming");
+  h.n.append(input);
+  if (!TOP()) {
+    hovering = true;
+    updateWidth();
+  }
+  h.n.scrollIntoView({ block: "nearest", inline: "nearest" });
+  input.focus({ preventScroll: true });
+  input.select();
+};
+
+// What is drawn this instant, offsets included.
 const drawn = (c, g) => ({
   x: g.x + c.x.value,
   y: g.y + c.y.value,
   w: g.w + (c.w?.value || 0),
 });
+function* movers() {
+  yield* cells;
+  yield* heads;
+}
+function standing() {
+  const was = new Map();
+  if (geometry) for (const [id, c] of movers()) if (geometry.has(id)) was.set(id, drawn(c, geometry.get(id)));
+  return was;
+}
 // Hold a node where it was, then let it glide home. Speed carries over.
 function glideFrom(c, was, now, token, wait = 0) {
   for (const k of ["x", "y", "w"]) {
@@ -334,77 +498,107 @@ function glideFrom(c, was, now, token, wait = 0) {
 }
 
 /* The block behind the tabs of a split glides like they do. A new one fades in
-   where it belongs, and one that is gone fades out where it was. */
-function moveCard(was, wait = 0) {
-  const now = geometry.card;
-  card.o.to(now ? 1 : 0, "menu");
-  if (!now) return;
-  for (const k of ["x", "y", "w", "h"]) {
-    card[k].set(was ? was[k] - now[k] : 0);
-    const go = () => card[k].to(0, "pane");
-    if (wait && !reduced()) setTimeout(go, wait);
-    else go();
+   where it belongs, and one that is gone fades out where it was. A card stays with
+   its split for as long as one tab of it does. */
+function moveCards(glide = true, wait = 0) {
+  const free = new Set(cards),
+    want = geometry.cards.map((at, slot) => ({ at, slot }));
+  for (const w of want) {
+    w.card = [...free].find((c) => c.o.target && c.ids?.some((id) => w.at.ids.includes(id)));
+    free.delete(w.card);
+  }
+  for (const w of want) {
+    const kept = w.card && glide && w.card.at;
+    if (!w.card) {
+      w.card = cards.find((c) => free.has(c) && !c.o.target && !c.o.value) || newCard();
+      free.delete(w.card);
+    }
+    const c = w.card;
+    Object.assign(c, { ids: w.at.ids, slot: w.slot, last: w.at });
+    for (const k of ["x", "y", "w", "h"]) {
+      c[k].set(kept ? kept[k] - w.at[k] : 0);
+      const go = () => c[k].to(0, "pane");
+      if (wait && !reduced()) setTimeout(go, wait);
+      else go();
+    }
+    c.o.to(1, "menu");
+  }
+  for (const c of free) {
+    c.slot = -1;
+    c.o.to(0, "menu");
   }
 }
 /* Show the list in the order it would have. Everything in the way glides aside. */
 function rearrange(next) {
   if (JSON.stringify(next) === JSON.stringify(arranged)) return;
-  const was = new Map(),
-    block = card.o.target ? card.at : null;
-  for (const [id, c] of cells) if (geometry.has(id)) was.set(id, drawn(c, geometry.get(id)));
+  const was = standing();
   arranged = next;
   geometry = tabGeometry();
+  const { grid } = listed();
   for (const [id, c] of cells) {
     c.n.classList.toggle("paned", paned(id));
-    if (was.has(id)) glideFrom(c, was.get(id), geometry.get(id), "menu");
+    c.grid = grid.includes(id);
   }
-  moveCard(block);
+  for (const [id, c] of movers()) if (was.has(id) && geometry.has(id)) glideFrom(c, was.get(id), geometry.get(id), "menu");
+  for (const [id, h] of heads) h.n.classList.toggle("aimed", next?.folder === id && next.folder !== state.tabs.find((t) => t.id === next.id)?.folder);
+  moveCards();
   tabDirty = true;
   drawLater();
 }
-/* Every place a tab can be dropped at. Pins stay among pins, a tab from outside
-   does not cut a block in two, and one of the block changes places in it (and on
-   the screen), or leaves the split when it is pulled out of the block. */
+/* Every place a tab can be dropped at. Pins stay among pins or go into a folder, a
+   tab from outside does not cut a block in two, and one of a block changes places
+   in it (and on the screen), or leaves the split when it is pulled out of it. */
 function places(id) {
-  const { grid, rest, block } = listed(state.tabs, null),
-    panes = state.panes,
-    into = (list, i) => [...list.slice(0, i), id, ...list.slice(i)],
-    without = (list) => list.filter((x) => x !== id),
-    all = [];
-  if (grid.includes(id)) {
-    const others = without(grid);
-    for (let i = 0; i <= others.length; i++) all.push({ tabs: [...into(others, i), ...rest], panes });
-    return all;
-  }
-  const others = without(rest),
-    mates = without(block),
-    mine = mates.length < block.length;
-  if (mine) {
-    const head = rest.indexOf(block[0]);
+  const { grid, shelves, rest, blocks } = listed(state, null),
+    tab = state.tabs.find((t) => t.id === id),
+    block = blocks.find((b) => b.includes(id)),
+    mates = block ? block.filter((x) => x !== id) : [],
+    kept = blocks.filter((b) => b !== block || mates.length > 1),
+    lists = [
+      { ids: grid, folder: null, grid: true },
+      ...shelves.map((s) => ({ ids: s.ids, folder: s.folder.id, shut: !s.folder.open })),
+      { ids: rest, folder: null },
+    ],
+    all = [],
+    offer = (list, ids, more) =>
+      all.push({ tabs: lists.flatMap((l) => (l === list ? ids : l.ids.filter((x) => x !== id))), id, ...more });
+  if (block) {
+    const list = lists.find((l) => l.ids.includes(id)),
+      from = list.ids.indexOf(block[0]);
     for (let i = 0; i <= mates.length; i++) {
-      const next = into(mates, i);
-      all.push({ tabs: [...grid, ...rest.slice(0, head), ...next, ...rest.slice(head + block.length)], panes: next, home: true });
+      const next = [...mates.slice(0, i), id, ...mates.slice(i)];
+      offer(list, [...list.ids.slice(0, from), ...next, ...list.ids.slice(from + block.length)], { split: next, folder: tab.folder, home: true });
     }
-    if (state.tabs.find((t) => t.id === id).pinned) return all;
+    if (tab.pinned && tab.folder === null) return all;
   }
-  const kept = mates.length > 1 ? mates : [];
-  for (let i = 0; i <= others.length; i++)
-    if (!(kept.includes(others[i - 1]) && kept.includes(others[i])))
-      all.push({ tabs: [...grid, ...into(others, i)], panes: mine ? mates : panes });
+  const tile = grid.includes(id);
+  for (const list of lists) {
+    if (tile ? !list.grid && list.folder === null : list.grid) continue;
+    const ids = list.ids.filter((x) => x !== id);
+    for (let i = list.shut ? ids.length : 0; i <= ids.length; i++) {
+      if (kept.some((b) => b.includes(ids[i - 1]) && b.includes(ids[i]))) continue;
+      offer(list, [...ids.slice(0, i), id, ...ids.slice(i)], { split: mates, folder: list.folder, shut: list.shut });
+    }
+  }
   return all;
 }
 /* The place whose middle is nearest to the middle of the tab in the hand. No
-   place depends on what is shown now, so the list never flickers between two. */
-function placeNear(id, x, y) {
+   place depends on what is shown now, so the list never flickers between two.
+   Between the end of a folder and the row after it, the side decides. */
+function placeNear(id, x, y, left) {
   const top = across(),
-    pin = listed(state.tabs, null).grid.includes(id);
+    pin = listed(state, null).grid.includes(id);
   let best,
     least = Infinity;
-  for (const { home, ...how } of places(id)) {
-    const g = tabGeometry(state.tabs, room4tabs, how).get(id),
+  for (const { home, shut, ...how } of places(id)) {
+    const all = tabGeometry(state, room4tabs, how),
+      g = all.get(shut ? how.folder : id),
       dx = g.x + g.w / 2 - x,
-      dy = g.y + 18 - y,
-      far = (top ? Math.abs(dx) : pin ? Math.hypot(dx, dy) : Math.abs(dy)) - (home ? (top ? g.w / 2 : 19) : 0);
+      dy = g.y + 18 - y;
+    if (pin && !top && (how.folder === null) !== y < all.gridEnd) continue;
+    const far =
+      (top ? Math.abs(dx) : pin && how.folder === null ? Math.hypot(dx, dy) : Math.abs(dy) + Math.abs(g.x - left) * 0.3) -
+      (home ? (top ? g.w / 2 : 19) : 0);
     if (far < least) [best, least] = [how, far];
   }
   return best;
@@ -415,7 +609,7 @@ let listKey = "",
   geometry;
 function renderTabs() {
   if (drag?.moved) return;
-  const key = JSON.stringify([state.current, state.tabs, state.active, state.panes, arranged]);
+  const key = JSON.stringify([state.current, state.tabs, state.folders, state.active, state.splits, arranged]);
   if (key === listKey) return;
   listKey = key;
   tabDirty = true;
@@ -433,19 +627,19 @@ function renderTabs() {
   listSpace = state.current;
   if (way || swap) sky.gust(-(way || Math.sign(order.indexOf(state.current) - order.indexOf(before))));
   // 1. where everything is now
-  const was = new Map();
-  if (geometry) for (const [id, c] of cells) if (geometry.has(id)) was.set(id, drawn(c, geometry.get(id)));
-  const litWas = lit.at,
-    cardWas = card.o.target && !way && !swap ? card.at : null,
+  const was = standing(),
+    litWas = lit.at,
     ruleWas = geometry?.rule && drawn(rule, geometry.rule),
     widthWas = geometry && Math.min(geometry.width, room4tabs);
   // 2. the new list
   const held = document.activeElement,
-    keep = new Set(state.tabs.map((t) => t.id));
+    keep = new Set([...state.tabs, ...state.folders].map((t) => t.id));
   let closing = false;
-  for (const [id, c] of cells) {
+  for (const [id, c] of [...movers()]) {
     if (keep.has(id)) continue;
-    cells.delete(id);
+    if (naming?.id === id) naming.end(false);
+    (c.folder ? heads : cells).delete(id);
+    folds.delete(id);
     clearTimeout(c.late);
     if (swap) {
       c.n.remove();
@@ -464,37 +658,49 @@ function renderTabs() {
     });
   }
   const fresh = [];
-  const { grid, rest } = listed(),
-    byId = new Map(state.tabs.map((t) => [t.id, t]));
+  for (const f of state.folders) {
+    let h = heads.get(f.id);
+    if (!h) {
+      heads.set(f.id, (h = makeHead(f.id)));
+      fresh.push(h);
+    }
+    foldTo(f.id, f.open);
+    fillHead(h, f, state.tabs.filter((t) => t.folder === f.id).length);
+  }
+  const { grid, shelves, rest } = listed(),
+    byId = new Map(state.tabs.map((t) => [t.id, t])),
+    shelf = (pinned) => shelves.filter((s) => s.folder.pinned === pinned).flatMap((s) => [s.folder.id, ...s.ids]);
   for (const [group, ids] of [
     [pinnedGroup, grid],
-    [regularGroup, rest],
+    [keptGroup, shelf(true)],
+    [regularGroup, [...shelf(false), ...rest]],
   ]) {
     let next = group.firstElementChild;
     for (const id of ids) {
       const tab = byId.get(id);
-      let c = cells.get(tab.id);
+      let c = heads.get(id) || cells.get(id);
       if (!c) {
-        cells.set(tab.id, (c = makeCell(tab.id)));
+        cells.set(id, (c = makeCell(id)));
         fresh.push(c);
       }
-      fillCell(c, tab);
+      if (tab) fillCell(c, tab);
       while (next?.classList.contains("gone")) next = next.nextElementSibling;
       if (next === c.n) next = next.nextElementSibling;
       else group.insertBefore(c.n, next);
     }
   }
   if (held !== document.activeElement && tabList.contains(held)) held.focus({ preventScroll: true });
-  const pinCount = grid.length;
-  pinnedGroup.hidden = !pinCount;
-  pinnedHead.hidden = !pinCount || across();
-  pinnedHead.lastChild.textContent = pinCount || "";
   // 3. glide from there to here
   measureTabs();
   geometry = tabGeometry();
+  const kept = state.folders.some((f) => f.pinned);
+  pinnedGroup.hidden = !grid.length;
+  keptGroup.hidden = !kept;
+  pinnedHead.hidden = !(grid.length || kept) || across();
+  pinnedHead.lastChild.textContent = geometry.pinCount || "";
   // A closed row fades first. Then the gap closes behind it.
   const wait = closing ? 90 : 0;
-  for (const [id, c] of cells) if (was.has(id) && !swap) glideFrom(c, was.get(id), geometry.get(id), "pane", wait);
+  for (const [id, c] of movers()) if (was.has(id) && !swap) glideFrom(c, was.get(id), geometry.get(id), "pane", wait);
   if (!first && !swap)
     for (const c of fresh) {
       if (way) {
@@ -507,7 +713,7 @@ function renderTabs() {
       c.o.set(0);
       c.o.to(1, "menu");
     }
-  moveCard(cardWas, wait);
+  moveCards(!way && !swap, wait);
   const chosen = cells.get(state.active);
   if (chosen && litWas && !way && !swap) glideFrom(lit, litWas, drawn(chosen, geometry.get(chosen.id)), "menu", wait);
   else {
@@ -530,11 +736,12 @@ function renderTabs() {
     }
   }
   drawNow();
-  chosen?.n.scrollIntoView({
-    block: "nearest",
-    inline: "nearest",
-    behavior: first || reduced() ? "auto" : "smooth",
-  });
+  if (chosen && geometry.get(chosen.id).f !== 0)
+    chosen.n.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+      behavior: first || reduced() ? "auto" : "smooth",
+    });
 }
 
 function drawTabs(p, wide, side) {
@@ -549,20 +756,26 @@ function drawTabs(p, wide, side) {
     moving = !top && p > 0 && p < 1;
   geometry = tabGeometry();
   put(tabList, { width: geometry.width + "px", height: geometry.height + "px" });
+  // What a folder does not show yet is cut off at its edge and fades with it.
+  const beyond = (g, r, h = 36) =>
+    g.end === undefined || g.f === 1 ? 0 : Math.max(0, top ? r.x + r.w - g.end : r.y + h - g.end);
   const paintCell = (c, g) => {
     const r = drawn(c, g),
       offset = c.w.value,
       // f is how far this row has become a pinned tile.
-      // Going in and out of a split changes the width by 8 and is no such step.
-      f = top ? 0 : c.grid ? 1 - clamp(offset / (full - tile)) : clamp((-offset - 8) / (full - tile - 8)),
+      // In a split or a folder a row is up to 22 narrower, and that is no such step.
+      f = top ? 0 : c.grid ? 1 - clamp(offset / (full - tile)) : clamp((-offset - 22) / (full - tile - 22)),
       base = moving || offset ? Math.max(top ? r.w : full, r.w) : r.w,
-      cut = base - r.w;
+      cut = base - r.w,
+      hid = beyond(g, r),
+      o = c.o.value * (g.f ?? 1);
     put(c.n, {
       transform: at2(r.x, r.y),
       width: base + "px",
-      opacity: c.o.value,
+      opacity: o,
+      visibility: g.f === 0 ? "hidden" : "",
       filter: c.o.value < 1 && !drag ? `blur(${((1 - c.o.value) * 5).toFixed(2)}px)` : "",
-      clipPath: cut > 0.3 ? `inset(0 ${cut.toFixed(2)}px 0 0 round 8px)` : "",
+      clipPath: cut + hid > 0.3 ? `inset(0 ${(cut + (top ? hid : 0)).toFixed(2)}px ${(top ? 0 : hid).toFixed(2)}px 0 round 8px)` : "",
     });
     put(c.mark, {
       transform: f ? `translateX(${((Math.max(38, Math.min(r.w, c.grid ? g.w : tile)) / 2 - 19) * f).toFixed(2)}px)` : "",
@@ -572,27 +785,57 @@ function drawTabs(p, wide, side) {
     put(c.zz, { opacity: shown });
     return r;
   };
+  const paintHead = (h, g) => {
+    const r = drawn(h, g),
+      f = folds.get(h.id)?.value ?? 0;
+    put(h.n, {
+      transform: at2(r.x, r.y),
+      width: r.w + "px",
+      opacity: h.o.value,
+      filter: h.o.value < 1 ? `blur(${((1 - h.o.value) * 5).toFixed(2)}px)` : "",
+    });
+    put(h.shut, { opacity: 1 - f });
+    put(h.wide, { opacity: f });
+    put(h.count, { opacity: 1 - f });
+    put(h.hint, { opacity: g.empty ? f : 0, visibility: g.empty && f ? "visible" : "hidden" });
+  };
+  for (const [id, h] of heads) if (geometry.has(id)) paintHead(h, geometry.get(id));
   for (const [id, c] of cells) {
-    const r = geometry.has(id) && paintCell(c, geometry.get(id));
+    const g = geometry.get(id),
+      r = g && paintCell(c, g);
     if (r && id === state.active) {
       lit.at = { x: r.x + lit.x.value, y: r.y + lit.y.value, w: r.w + lit.w.value };
+      const tall = Math.max(0,(!top && c.grid ? 44 : 36)+lit.bottom.value-lit.y.value),
+        hid = beyond(g, lit.at, tall);
       put(lit.n, {
         transform: at2(lit.at.x, lit.at.y),
-        width: Math.max(0, lit.at.w) + "px",
-        height: Math.max(0,(!top && c.grid ? 44 : 36)+lit.bottom.value-lit.y.value)+"px",
-        opacity: lit.o.value,
+        width: Math.max(0, lit.at.w - (top ? hid : 0)) + "px",
+        height: Math.max(0, tall - (top ? 0 : hid)) + "px",
+        opacity: lit.o.value * (g.f ?? 1),
       });
     }
   }
   if (!cells.has(state.active)) put(lit.n, { opacity: 0 });
-  for (const c of goners) paintCell(c, c.last);
-  card.last = geometry.card || card.last;
-  if (card.last) {
-    const { x, y, w, h } = card.last,
-      r = (card.at = { x: x + card.x.value, y: y + card.y.value, w: w + card.w.value, h: h + card.h.value });
-    put(card.n, { transform: at2(r.x, r.y), width: Math.max(0, r.w) + "px", height: Math.max(0, r.h) + "px" });
+  for (const c of goners) (c.folder ? paintHead : paintCell)(c, c.last);
+  for (const card of cards) {
+    const now = geometry.cards[card.slot];
+    if (now) card.last = now;
+    const g = card.last;
+    if (!g) {
+      put(card.n, { opacity: 0, visibility: "hidden" });
+      continue;
+    }
+    const r = (card.at = { x: g.x + card.x.value, y: g.y + card.y.value, w: g.w + card.w.value, h: g.h + card.h.value }),
+      hid = beyond(g, r, r.h),
+      o = card.o.value * (g.f ?? 1);
+    put(card.n, {
+      transform: at2(r.x, r.y),
+      width: Math.max(0, r.w - (top ? hid : 0)) + "px",
+      height: Math.max(0, r.h - (top ? 0 : hid)) + "px",
+      opacity: o,
+      visibility: o > 0.002 ? "visible" : "hidden",
+    });
   }
-  put(card.n, { opacity: card.o.value, visibility: card.o.value > 0.002 ? "visible" : "hidden" });
   if (geometry.rule) {
     const r = drawn(rule, geometry.rule);
     put(rule.n, {
@@ -604,7 +847,7 @@ function drawTabs(p, wide, side) {
   put(rule.n, { opacity: rule.o.value });
   put(pinnedHead, {
     transform: at2(0, 38),
-    opacity: !top && geometry.pinCount ? say : 0,
+    opacity: !top && !pinnedHead.hidden ? say : 0,
   });
   put(space, { transform:top ? "" : at2(0,0) });
   const off = drawSwipe() || 0;
@@ -612,20 +855,33 @@ function drawTabs(p, wide, side) {
 }
 
 /* A picture of another container's tabs, for the swipe in the top bar. */
-function stripOf([, active, tabs], at) {
-  const n = el('<div class="strip" inert aria-hidden="true"></div>'),
-    g = tabGeometry(tabs, roomFor(at));
+function stripOf([, active, tabs, folders, splits], at) {
+  const ws = { tabs, folders, splits },
+    n = el('<div class="strip" inert aria-hidden="true"></div>'),
+    g = tabGeometry(ws, roomFor(at));
+  for (const { ids, x, y, w, h, f } of g.cards)
+    if (f !== 0) n.append(el(`<i class="card" style="transform:${at2(x, y)};width:${w}px;height:${h}px"></i>`));
+  for (const folder of folders) {
+    const h = makeHead(folder.id),
+      { x, y, w } = g.get(folder.id);
+    fillHead(h, folder, tabs.filter((t) => t.folder === folder.id).length);
+    put(h.n, { transform: at2(x, y), width: w + "px" });
+    put(h.shut, { opacity: folder.open ? 0 : 1 });
+    put(h.wide, { opacity: folder.open ? 1 : 0 });
+    n.append(h.n);
+  }
   for (const tab of tabs) {
     const c = makeCell(tab.id),
-      { x, y, w } = g.get(tab.id);
+      { x, y, w, f } = g.get(tab.id);
+    if (f === 0) continue;
     c.hope = false;
-    fillCell(c, { ...tab, loading: false }, active);
+    fillCell(c, { ...tab, loading: false }, active, ws);
     clearTimeout(c.late);
     const on = tab.id === active,
       back = on && el('<i class="lit"></i>');
     if (on) n.append(back);
     for (const node of on ? [back, c.n] : [c.n]) put(node, { transform: at2(x, y), width: w + "px" });
-    if (tab.pinned) {
+    if (c.grid) {
       c.n.classList.add("tile");
       put(c.label, { opacity: 0 });
       put(c.zz, { opacity: 0 });

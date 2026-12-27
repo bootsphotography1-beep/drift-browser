@@ -25,6 +25,14 @@ ICON = Path(__file__).parent.parent / "assets/sites/youtube.png"
 
 
 
+FLAT = {
+    "flat-dark": "<style>body{background:#0b1a2a;color:#cde}</style>",
+    "flat-light": "<style>body{background:#f4efe6}</style>",
+    "flat-none": "",
+    "flat-scheme": "<meta name=color-scheme content=dark>",
+}
+
+
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/site", "/idp"):
@@ -55,6 +63,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             return
         if "slow" in self.path:
             time.sleep(1.6)
+        # Pages of one color, with and without a background of their own.
+        flat = next((v for k, v in FLAT.items() if k in self.path), None)
+        if flat is not None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(f"<title>Flat</title>{flat}<p>floe".encode())
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -345,9 +361,9 @@ def verify(app):
     ]
     assert all(abs(a - b) <= 0.1 for a, b in zip(actual, expected)), (actual, expected)
     assert app.js(
-        "Object.keys(LUCIDE).length===24 && !$('scenery').dataset.phase"
+        "Object.keys(LUCIDE).length===31 && !$('scenery').dataset.phase"
     )
-    print("PASS sidebar 24 dimensions, 24 icons and scenery cleared", actual)
+    print("PASS sidebar 24 dimensions, 31 icons and scenery cleared", actual)
 
 
 def stress(app, url, rounds, soak):
@@ -1578,7 +1594,8 @@ def window_shot(app, name):
         free(handle)
     user.ReleaseDC(None, screen)
     image = Image.frombuffer("RGB", (w, h), data, "raw", "BGRX", 0, 1)
-    image.save(name + ".png")
+    if name:
+        image.save(name + ".png")
     return image
 
 
@@ -1772,8 +1789,10 @@ def tiling(exe, url):
             print("PASS divider: drag 1:1, arrow keys, double-click to center")
 
             j("send('new')")
-            app.check("state.tabs.length===3 && active().url==='about:blank'")
-            third = j("state.tabs.find(t=>!state.panes.includes(t.id)).id")
+            app.check("state.tabs.length===3 && state.panes.length===1 && active().url==='about:blank'")
+            third = j("state.active")
+            j(f"send({{select:{other}}})")  # back to the split it left alone
+            app.check("state.panes.length===2 && " + rest)
             click_tile = f"cells.get({third}).tile.click()"
             assert j(f"cells.get({third}).tile.title") == "Open in Split View"
             j(click_tile)
@@ -1882,7 +1901,7 @@ def arrange(exe, url):
             j("send('settings')")
             app.check("state.tabs.length===3")
             j("send('new')")
-            app.check("state.tabs.length===4 && " + rest)
+            app.check("state.tabs.length===4 && state.panes.length===1 && " + rest)
             page, blank, prefs, last = j("state.tabs.map(t=>t.id)")
             j(f"send({{select:{page}}});send({{dropTab:{last}}})")
             app.check("state.panes.length===2 && " + rest)
@@ -1900,7 +1919,7 @@ def arrange(exe, url):
             app.check("state.panes.length===2 && " + rest)
             seen = j("""views.map(v=>{const r=v.n.getBoundingClientRect();return [v.id,r.x,r.y,r.right,r.bottom]})""")
             assert [v[0] for v in seen] == [page, last], seen
-            assert all(abs(v[2] - 8) < 1 and abs(v[4] - j("innerHeight") + 8) < 1 for v in seen), seen
+            assert all(abs(v[2] - 20) < 1 and abs(v[4] - j("innerHeight") + 8) < 1 for v in seen), seen
             assert abs(seen[1][1] - seen[0][3] - 8) < 1 and abs(seen[1][3] - j("innerWidth") + 8) < 1, seen
             assert j("horizontal.hidden") and j(card) == [page, last]
             print("PASS split tabs share one card, and closing one closes its pane")
@@ -1983,6 +2002,684 @@ def arrange(exe, url):
         finally:
             if app.errors:
                 print(str(app.errors)[:900])
+            app.cleanup()
+
+
+# ---- splits, folders, arrival and passkeys ----
+class Hand:
+    """A mouse in one chrome view, with positions read from what is drawn."""
+
+    def __init__(self, app):
+        self.app = app
+        self.at = (0, 0)
+
+    def send(self, kind, x, y, **k):
+        self.app.rpc("Input.dispatchMouseEvent", type=kind, x=x, y=y, **k)
+        self.at = (x, y)
+
+    def center(self, node):
+        return self.app.js(
+            f"(()=>{{const r=({node}).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}})()"
+        )
+
+    def press(self, node):
+        x, y = self.center(node) if isinstance(node, str) else node
+        self.send("mouseMoved", x, y)
+        self.send("mousePressed", x, y, button="left", clickCount=1)
+        return x, y
+
+    def carry(self, x, y, steps=12):
+        """Move to a point with the button down, in small steps."""
+        a, b = self.at
+        for i in range(1, steps + 1):
+            self.send("mouseMoved", a + (x - a) * i / steps, b + (y - b) * i / steps, button="left", buttons=1)
+            time.sleep(0.01)
+
+    def drop(self):
+        self.send("mouseReleased", *self.at, button="left", clickCount=1)
+
+    def click(self, node, button="left"):
+        x, y = self.center(node) if isinstance(node, str) else node
+        self.send("mouseMoved", x, y)
+        self.send("mousePressed", x, y, button=button, clickCount=1)
+        self.send("mouseReleased", x, y, button=button, clickCount=1)
+
+
+class Beside:
+    """Another view of a running app: a page, or the view that floats over it."""
+
+    def __init__(self, app, find):
+        def link():
+            with urllib.request.urlopen(f"http://127.0.0.1:{app.port}/json/list") as r:
+                return next((p["webSocketDebuggerUrl"] for p in json.load(r) if p["type"] == "page" and find(p)), None)
+
+        self.app, self.ws = app, websocket.create_connection(wait_for(link), suppress_origin=True, timeout=20)
+
+    def __enter__(self):
+        self.shell, self.app.ws = self.app.ws, self.ws
+        return self.app
+
+    def __exit__(self, *_):
+        self.app.ws = self.shell
+
+    def close(self):
+        self.ws.close()
+
+
+def floating(app):
+    """The view that floats over the pages, kept from losing its focus to another window."""
+    if not getattr(app, "over", None):
+        app.js("send('warm')")
+        app.over = Beside(app, lambda p: p["title"] == "floe" and p["webSocketDebuggerUrl"] != app.link)
+        with app.over:
+            app.rpc("Emulation.setFocusEmulationEnabled", enabled=True)
+            app.check("typeof menus==='object'")
+    return app.over
+
+
+STILL = "floeCurve.resting && !drag && !tileDrag && !tiling && !arranged && views.every(v=>!v.leaving && !v.dropping)"
+
+
+def pages(app, url, count):
+    """Leave exactly `count` tabs, each with a loaded page of its own."""
+    app.check("state.tabs.length>0 && !state.setup")
+    app.js("state.tabs.slice(1).forEach(t=>send({close:t.id}))")
+    app.check("state.tabs.length===1")
+    for i in range(count):
+        if i:
+            app.js("send('new')")
+            app.check(f"state.tabs.length==={i + 1} && active().url==='about:blank'")
+        app.js("send({go:" + json.dumps(url.replace("fixture", f"page-{i + 1}")) + "})")
+        app.check("active().title==='Local fixture' && !active().loading && !active().fresh")
+    app.check(STILL)
+    return app.js("state.tabs.map(t=>t.id)")
+
+
+def tiles(exe, url):
+    """The three dots of a pane, its menu, and what happens to a split around it."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        j = app.js
+        hand = Hand(app)
+        look = """[state.shape,...JSON.parse(lastLayout).map(b=>[b.id,b.x,b.y,b.x+b.width,b.y+b.height])]"""
+
+        def knob(id):
+            return f"views.find(v=>v.id==={id}).knob"
+
+        def menu(id):
+            view = floating(app)
+            hand.click(knob(id))
+            with view:
+                app.check(f"typeof menus==='object' && menus.on && menus.about.pane==={id} && menus.p.value===1")
+            return view
+
+        def pick(view, words):
+            with view:
+                x, y = hand.center(f"[...document.querySelectorAll('.pick .o')].find(n=>n.textContent.startsWith({json.dumps(words)}))")
+                hand.click((x, y))
+
+        try:
+            app.attach()
+            app.rpc("Emulation.setFocusEmulationEnabled", enabled=True)
+            a, b, c, d = pages(app, url, 4)
+            j("window.asked=0;{const f=openMenu;openMenu=(...a)=>{asked++;f(...a)}}")
+
+            # 1. a new tab stands alone, and the group is still there
+            j(f"send({{close:{d}}});send({{close:{c}}});send({{select:{a}}});send({{dropTab:{b}}})")
+            app.check(f"String(state.panes)===String([{a},{b}]) && " + STILL)
+            j("send('new')")
+            app.check("state.tabs.length===3 && state.panes.length===1 && active().url==='about:blank' && " + STILL)
+            assert j("state.splits") == [[a, b]]
+            assert not j("document.body.classList.contains('tiled')") and j("JSON.parse(lastLayout)") == []
+            assert j("[...document.querySelectorAll('.tab.paned')].length") == 2
+            window_shot(app, "target/tiles-alone")
+            blank = j("state.active")
+            for id in (a, b):
+                j(f"send({{select:{id}}})")
+                app.check(f"state.active==={id} && String(state.panes)===String([{a},{b}]) && JSON.parse(lastLayout).length===2 && " + STILL)
+                j(f"send({{select:{blank}}})")
+                app.check(f"String(state.panes)===String([{blank}]) && " + STILL)
+            print("PASS a new tab opens alone, and either tab of the split brings it back")
+
+            # 2. the dots are quiet until the pointer is there
+            j(f"send({{select:{a}}})")
+            app.check("state.panes.length===2 && " + STILL)
+            dot = f"+getComputedStyle({knob(a)}.firstChild).opacity"
+            hand.send("mouseMoved", 5, 5)
+            app.check(dot + "<.3")
+            hand.send("mouseMoved", *hand.center(knob(a)))
+            app.check(dot + ">.75")
+            boxes = j("JSON.parse(lastLayout)")
+            gap = j("[...document.querySelectorAll('.knob')].map(k=>k.getBoundingClientRect().bottom)")
+            assert all(y <= boxes[0]["y"] + 3 for y in gap), (gap, boxes)
+            assert boxes[0]["y"] == boxes[1]["y"] and boxes[0]["height"] == boxes[1]["height"], boxes
+            print("PASS the dots lie above the page and appear under the pointer")
+
+            # 3. dragged sideways they swap, downwards they stack
+            w, h, x0, y0 = j("[main.w,main.h,main.x,main.y]")
+            hand.press(knob(a))
+            hand.carry(x0 + w * 0.72, y0 + 30)
+            app.check(f"tiling && String(tiling.panes)===String([{b},{a}]) && tiling.shape==='left' && holding")
+            app.check("floeCurve.resting")
+            assert j("state.panes") == [a, b], "moved before it was let go"
+            assert j(f"views.find(v=>v.id==={a}).veil.value") == 1
+            assert j(f"+getComputedStyle(views.find(v=>v.id==={a}).aim.lastChild).opacity") == 1
+            window_shot(app, "target/tiles-swap")
+            hand.carry(x0 + w * 0.5, y0 + h * 0.85)
+            app.check(f"!!tiling && String(tiling.panes)===String([{b},{a}]) && tiling.shape==='top'")
+            app.check("floeCurve.resting")
+            window_shot(app, "target/tiles-stack")
+            hand.drop()
+            app.check(f"state.shape==='top' && String(state.panes)===String([{b},{a}]) && !holding && " + STILL)
+            app.check("!document.querySelector('.aim')")
+            _, top, bottom = j(look)
+            assert top[0] == b and top[1] == bottom[1] and top[3] == bottom[3] and top[4] + 8 + 12 == bottom[2], (top, bottom)
+            assert not j("horizontal.hidden") and j("vertical.hidden")
+            assert j("String(getSelection())") == ""
+            window_shot(app, "target/tiles-stacked")
+            print("PASS dragging the dots swaps two panes and stacks them, with a preview on the way")
+
+            # 4. back to columns by the left edge, and Escape changes nothing
+            hand.press(knob(a))
+            hand.carry(x0 + w * 0.1, y0 + h * 0.6)
+            app.check(f"!!tiling && String(tiling.panes)===String([{a},{b}]) && tiling.shape==='left'")
+            key(app, "Escape", 27)
+            app.check("state.shape==='top' && !tileDrag && " + STILL)
+            hand.drop()
+            app.check("!asked && state.shape==='top'")
+            hand.press(knob(a))
+            hand.carry(x0 + w * 0.1, y0 + h * 0.6)
+            hand.drop()
+            app.check(f"state.shape==='left' && String(state.panes)===String([{a},{b}]) && " + STILL)
+            j(f"{knob(b)}.focus()")
+            key(app, "ArrowLeft", 37)
+            app.check(f"String(state.panes)===String([{b},{a}]) && state.shape==='left' && " + STILL)
+            key(app, "ArrowDown", 40)
+            app.check(f"String(state.panes)===String([{a},{b}]) && state.shape==='top' && " + STILL)
+            key(app, "ArrowUp", 38)
+            app.check(f"String(state.panes)===String([{b},{a}]) && state.shape==='top' && " + STILL)
+            print("PASS Escape puts a pane back, and the arrow keys move it too")
+
+            # 5. the menu
+            view = menu(b)
+            with view:
+                words = j("[...document.querySelectorAll('.pick .o span')].map(n=>n.textContent)")
+            assert words == ["Swap panes", "Switch to horizontal", "Unsplit", "Close pane"], words
+            time.sleep(0.2)
+            window_shot(app, "target/tiles-menu")
+            pick(view, "Switch")
+            app.check(f"state.shape==='left' && String(state.panes)===String([{b},{a}]) && " + STILL)
+            pick(menu(a), "Swap")
+            app.check(f"String(state.panes)===String([{a},{b}]) && " + STILL)
+            pick(menu(b), "Unsplit")
+            app.check(f"String(state.panes)===String([{b}]) && !state.splits.length && state.tabs.length===3 && " + STILL)
+            print("PASS the menu swaps, turns and ends a split")
+
+            # 6. three panes shrink to two, and two to one page
+            j(f"send({{select:{a}}});send({{dropTab:{b}}});send({{dropTab:{blank}}})")
+            app.check("state.panes.length===3 && " + STILL)
+            window_shot(app, "target/tiles-three")
+            hand.press(knob(a))
+            hand.carry(x0 + w * 0.6, y0 + h * 0.5)
+            hand.carry(x0 + w * 0.5, y0 + h * 0.95)
+            app.check(f"tiling?.shape==='bottom' && tiling.panes[2]==={a}")
+            app.check("floeCurve.resting")
+            window_shot(app, "target/tiles-three-bottom")
+            hand.drop()
+            app.check("state.shape==='bottom' && " + STILL)
+            assert j("[vertical.offsetHeight<main.h*.6,horizontal.offsetWidth===Math.round(main.w)]") == [True, True]
+            pick(menu(blank), "Close pane")
+            app.check("state.tabs.length===2 && state.panes.length===2 && " + STILL)
+            assert sorted(j("state.panes")) == sorted([a, b])
+            j(f"send({{close:{a}}})")
+            app.check(f"String(state.panes)===String([{b}]) && !state.splits.length && " + STILL)
+            only = j("JSON.parse(lastLayout)")
+            assert len(only) == 1 and only[0]["width"] == round(j("innerWidth") - only[0]["x"] - 8), only
+            assert only[0]["height"] == round(j("innerHeight") - 16), only
+            assert not j("document.body.classList.contains('tiled')") and j("lift.value") == 0
+            assert j("getComputedStyle(document.querySelector('.knob')).visibility") == "hidden"
+            print("PASS closing one of three leaves a split of two, and one of two leaves a full page")
+            assert not app.errors, app.errors[:1]
+        finally:
+            if app.errors:
+                print(str(app.errors)[:900])
+            app.cleanup()
+
+
+def folders(exe, url):
+    """Folders in the list: made, named, folded, filled by hand, pinned, and kept."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        # Folders by name, with what is in them, and what lies in none.
+        shelves = "JSON.stringify(state.folders.map(f=>[f.name,f.pinned,f.open,state.tabs.filter(t=>t.folder===f.id).map(t=>t.id)]))"
+        rows = """[...cells,...heads].filter(([,c])=>c.n.checkVisibility({visibilityProperty:true,opacityProperty:true}))
+          .map(([id,c])=>[id,c.n.getBoundingClientRect()]).sort((a,b)=>TOP()?a[1].x-b[1].x:a[1].y-b[1].y||a[1].x-b[1].x).map(a=>a[0])"""
+
+        def cell(id):
+            return f"(cells.get({id})||heads.get({id})).n"
+
+        def empty():
+            """A point in the list below everything."""
+            return app.js("(()=>{const r=$('scroll').getBoundingClientRect();return [r.x+90,r.bottom-60]})()")
+
+        def ask(node):
+            app.check(STILL)
+            hand.click(node, "right")
+            app.check("menus.on && menus.p.value===1")
+            return app.js("[...document.querySelectorAll('.pick .o span')].map(n=>n.textContent)")
+
+        def choose(node, words):
+            said = ask(node)
+            assert words in said, (words, said)
+            hand.click(f"[...document.querySelectorAll('.pick .o')].find(n=>n.querySelector('span').textContent==={json.dumps(words)})")
+            app.check("!menus.on")
+
+        def name(words):
+            app.check("!!naming && document.activeElement.matches('.rename')")
+            assert app.js("String(document.activeElement.value.slice(document.activeElement.selectionStart,document.activeElement.selectionEnd))") == app.js("document.activeElement.value")
+            if words:
+                app.rpc("Input.insertText", text=words)
+            key(app, "Enter", 13, "\r")
+            app.check("!naming")
+
+        def carry(id, to, dx=0, dy=0):
+            hand.press(cell(id))
+            x, y = hand.center(to) if isinstance(to, str) else to
+            hand.carry(x + dx, y + dy)
+            app.check("floeCurve.resting")
+
+        def drop():
+            hand.drop()
+            app.check(STILL)
+
+        try:
+            app.attach()
+            app.rpc("Emulation.setFocusEmulationEnabled", enabled=True)
+            j, hand = app.js, Hand(app)
+            a, b, c, d = pages(app, url, 4)
+
+            # 1. from empty space
+            assert ask(empty()) == ["New tab", "Create Folder", "Pin Folder"]
+            time.sleep(0.3)
+            window_shot(app, "target/folders-menu-list")
+            key(app, "Escape", 27)
+            app.check("!menus.on && menus.p.value===0")
+            choose(empty(), "Create Folder")
+            name("Reading")
+            app.check(shelves + """==='[["Reading",false,true,[]]]' && """ + STILL)
+            reading = j("state.folders[0].id")
+            print("PASS right-click on empty space makes a folder, and it is named where it lies")
+
+            # 2. from a tab, pinned
+            said = ask(cell(a))
+            assert said[2:5] == ["Create Folder", "Pin Folder", "Move to “Reading”"], said
+            time.sleep(0.3)
+            window_shot(app, "target/folders-menu-tab")
+            key(app, "Escape", 27)
+            app.check("!menus.on && menus.p.value===0")
+            choose(cell(a), "Pin Folder")
+            name("")
+            app.check(shelves + f"""==='[["Reading",false,true,[]],["New Folder",true,true,[{a}]]]' && """ + STILL)
+            kept = j("state.folders[1].id")
+            assert j(f"state.tabs.find(t=>t.id==={a}).pinned")
+            y = "(n=>n.getBoundingClientRect().y)"
+            assert j(f"{y}({cell(kept)})<{y}({cell(a)}) && {y}({cell(a)})<{y}($('new')) && {y}($('new'))<{y}({cell(reading)})"), "the pinned part comes first"
+            print("PASS right-click on a tab pins a folder around it, above the open tabs")
+
+            # 3. on a folder
+            assert ask(cell(kept)) == ["Rename Folder", "Unpin Folder", "Create Folder", "Delete Folder"]
+            time.sleep(0.3)
+            window_shot(app, "target/folders-menu-folder")
+            key(app, "Escape", 27)
+            app.check("!menus.on")
+            choose(cell(kept), "Rename Folder")
+            name("Work")
+            app.check("state.folders[1].name==='Work'")
+            choose(cell(kept), "Rename Folder")
+            app.check("!!naming && document.activeElement.matches('.rename')")
+            app.rpc("Input.insertText", text="Nothing")
+            key(app, "Escape", 27)
+            app.check("!naming")
+            assert j("state.folders[1].name") == "Work"
+            print("PASS a folder is renamed, and Escape keeps its name")
+
+            # 4. carried in and out
+            carry(b, f"heads.get({reading}).hint")
+            app.check(f"arranged?.folder==={reading} && heads.get({reading}).n.classList.contains('aimed')")
+            window_shot(app, "target/folders-drag")
+            drop()
+            app.check(f"state.tabs.find(t=>t.id==={b}).folder==={reading} && " + STILL)
+            carry(c, cell(b), 14, 30)
+            app.check(f"arranged?.folder==={reading}")
+            drop()
+            app.check(f"JSON.parse({shelves})[0][3].length===2 && " + STILL)
+            assert j(f"cells.get({b}).n.getBoundingClientRect().x-heads.get({reading}).n.getBoundingClientRect().x") == 14
+            carry(c, cell(d), -14, 24)
+            app.check("arranged?.folder===null")
+            drop()
+            app.check(f"state.tabs.find(t=>t.id==={c}).folder===null && " + STILL)
+            carry(d, cell(a), 14, 24)
+            app.check(f"arranged?.folder==={kept}")
+            drop()
+            app.check(f"state.tabs.find(t=>t.id==={d}).pinned && state.tabs.find(t=>t.id==={d}).folder==={kept} && " + STILL)
+            carry(d, cell(c), -14, 24)
+            drop()
+            app.check(f"!state.tabs.find(t=>t.id==={d}).pinned && state.tabs.find(t=>t.id==={d}).folder===null && " + STILL)
+            assert j("String(getSelection())") == ""
+            print("PASS tabs are carried into a folder, out of it, and into a pinned one, where they are pinned")
+            app.check("[...cells.values()].every(c=>c.o.value===1)")  # none stays dim after a quick next drag
+            window_shot(app, "target/folders-open")
+
+            # 5. folded on the curve
+            for open in (False, True):
+                path = j(f"""new Promise(done=>{{const seen=[],h=heads.get({reading}),row=cells.get({b}).n,next=cells.get({c}).n,t0=performance.now();h.fold.click();
+                  (function f(){{requestAnimationFrame(now=>{{seen.push([now,next.getBoundingClientRect().y,+getComputedStyle(row).opacity]);
+                  floeCurve.resting&&now-t0>120?done(seen):f()}})}})()}})""")
+                app.check(f"state.folders[0].open==={str(open).lower()} && " + STILL)
+                ys, os = [p[1] for p in path], [p[2] for p in path]
+                turn = (lambda v: v) if open else (lambda v: v[::-1])
+                assert turn(ys) == sorted(ys) and round(max(ys) - min(ys)) == 38, ys
+                assert turn(os) == sorted(os) and min(os) < 0.05 and max(os) == 1, os
+                assert len({round(y, 1) for y in ys}) > 8, ys
+                # Slow at both ends and quick between them, like every other move.
+                mid = [abs(q - p) for p, q in zip(ys, ys[1:]) if 8 < q - min(ys) < 30]
+                end = [abs(q - p) for p, q in zip(ys, ys[1:]) if q - min(ys) < 4 or q - min(ys) > 34]
+                assert max(mid) > 2 * sum(end) / len(end), (mid, end)
+            print("PASS a folder folds and opens on the S-curve, and what is below moves with it")
+
+            # 6. into a closed one
+            hand.click(f"heads.get({reading}).fold")
+            app.check("!state.folders[0].open && " + STILL)
+            assert b not in j(rows)
+            carry(c, cell(reading))
+            app.check(f"arranged?.folder==={reading}")
+            window_shot(app, "target/folders-drag-closed")
+            drop()
+            app.check(f"state.tabs.find(t=>t.id==={c}).folder==={reading} && !state.folders[0].open && " + STILL)
+            assert c not in j(rows)
+            window_shot(app, "target/folders-closed")
+            choose(cell(d), "Move to “Reading”")
+            app.check(f"JSON.parse({shelves})[0][3].length===3 && " + STILL)
+            print("PASS a closed folder takes tabs by hand and from the menu, and stays closed")
+
+            # 7. a split goes in whole
+            hand.click(f"heads.get({reading}).fold")
+            app.check("state.folders[0].open && " + STILL)
+            j(f"send({{select:{b}}});send({{dropTab:{c}}})")
+            app.check("state.panes.length===2 && " + STILL)
+            choose(cell(b), "Take out of “Reading”")
+            app.check(f"[{b},{c}].every(id=>state.tabs.find(t=>t.id===id).folder===null) && state.panes.length===2 && " + STILL)
+            choose(cell(c), "Move to “Work”")
+            app.check(f"[{b},{c}].every(id=>state.tabs.find(t=>t.id===id).folder==={kept}) && state.panes.length===2 && " + STILL)
+            window_shot(app, "target/folders-split")
+            choose(cell(c), "Take out of Split View")
+            app.check("!state.splits.length && " + STILL)
+
+            # 8. another container has its own
+            j("send({addWorkspace:['Garden','moss']})")
+            app.check("state.spaces.length===2 && state.spaces[1][0]===state.current && !state.folders.length && " + STILL)
+            choose(empty(), "Pin Folder")
+            name("Seeds")
+            app.check("""state.folders.map(f=>f.name).join()==='Seeds'""")
+            j("send({workspace:state.spaces[0][0]})")
+            app.check("state.folders.map(f=>f.name).join()==='Reading,Work' && " + STILL)
+            print("PASS each container has folders of its own, and a split moves as one")
+
+            # 9. everything closed, and floe started again
+            for id in (b, c, a):
+                j(f"cells.get({id}).close.click()")
+                app.check(f"!state.tabs.some(t=>t.id==={id}) && " + STILL)
+            app.check("state.folders.length===2")
+            j("send({select:state.tabs[0].id})")
+            choose(cell(d), "Move to “Work”")
+            app.check(f"JSON.parse({shelves})[1][3].length===1")
+            j("send('new')")
+            app.check("state.tabs.length===2 && " + STILL)
+            j("send('closeAll')")
+            app.check("state.folders.map(f=>f.name).join()==='Work' && " + STILL)
+            hand.click(f"heads.get({kept}).fold")
+            app.check("!state.folders[0].open && " + STILL)
+            app.close()
+            app = App(exe, Path(folder), None)
+            app.attach()
+            app.rpc("Emulation.setFocusEmulationEnabled", enabled=True)
+            j, hand = app.js, Hand(app)
+            app.check(STILL)
+            home, garden = j("state.spaces.map(s=>s[0])")
+            for one, want in ((home, [["Work", True, False]]), (garden, [["Seeds", True, True]])):
+                j(f"send({{workspace:{one}}})")
+                app.check(f"state.current==={one} && " + STILL)
+                assert [f[:3] for f in json.loads(j(shelves))] == want, j(shelves)
+            j(f"send({{workspace:{home}}})")
+            app.check(f"state.current==={home} && " + STILL)
+            assert j("state.tabs.filter(t=>t.folder===state.folders[0].id && t.pinned).length") == 1
+            window_shot(app, "target/folders-restart")
+            print("PASS pinned folders outlast their tabs and a restart, in their own container")
+
+            # 10. unpinned and deleted, and the tabs stay
+            work, tab = j("[state.folders[0].id,state.tabs.find(t=>t.folder!==null).id]")
+            choose(cell(work), "Unpin Folder")
+            app.check(f"!state.folders[0].pinned && !state.tabs.find(t=>t.id==={tab}).pinned && " + STILL)
+            choose(cell(work), "Pin Folder")
+            app.check(f"state.folders[0].pinned && state.tabs.find(t=>t.id==={tab}).pinned && " + STILL)
+            hand.click(f"heads.get({work}).fold")
+            app.check("state.folders[0].open && " + STILL)
+
+            # 11. the bar on top has them too
+            j("send({preferences:change('tabs','top')})")
+            app.check("TOP() && tabsUp.value===1 && " + STILL)
+            window_shot(app, "target/folders-top")
+            assert j(f"heads.get({work}).n.getBoundingClientRect().right<=cells.get({tab}).n.getBoundingClientRect().x")
+            wide = j("geometry.width")
+            hand.click(f"heads.get({work}).fold")
+            app.check(f"!state.folders[0].open && geometry.width<{wide} && " + STILL)
+            view = floating(app)
+            hand.click(cell(work), "right")
+            with view:
+                app.check(f"menus.on && menus.about.folder==={work} && menus.p.value===1")
+                assert j("[...document.querySelectorAll('.pick .o span')].map(n=>n.textContent)")[0] == "Rename Folder"
+                window_shot(app, "target/folders-top-menu")
+                hand.click("[...document.querySelectorAll('.pick .o')].at(-1)")
+            app.check(f"!state.folders.length && state.tabs.some(t=>t.id==={tab}) && " + STILL)
+            print("PASS the top bar folds a folder too, and deleting one keeps its tabs")
+            assert not app.errors, app.errors[:1]
+        finally:
+            if app.errors:
+                print(str(app.errors)[:900])
+            app.cleanup()
+
+
+def arrival(exe, url):
+    """A page takes over from its skeleton: no lines for a fast one, no flash, no jump."""
+    from PIL import ImageChops, ImageStat
+
+    # What the chrome draws of a page on its way, one entry per frame.
+    watch = """(()=>{window.seen=[];window.over=false;(function f(){const v=views.find(v=>v.id===state.active),s=v?.skel,r=v?.n.getBoundingClientRect();
+      window.seen.push([Math.round(performance.now()),!!s,!!s&&!s.classList.contains('bare'),r?[r.x,r.y,r.width,r.height].map(Math.round).join():'',
+        s?[...s.querySelectorAll('.sk')].map(n=>+(+getComputedStyle(n).opacity).toFixed(3)):[],lastLayout]);
+      if(!window.over)requestAnimationFrame(f)})();return 0})()"""
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        j = app.js
+
+        def opens(path, wait, name=None):
+            """Open a page in a new tab. Every frame of the window until it rests."""
+            j("send('new')")
+            app.check("active().url==='about:blank' && " + STILL)
+            time.sleep(0.5)
+            j(watch)
+            j("send({go:" + json.dumps(url.replace("fixture", path)) + "})")
+            frames, began = [], time.perf_counter()
+            # A busy machine may not even have begun to load it by then.
+            there = f"active().url.endsWith('/{path}') && !active().loading && !active().fresh && !document.querySelector('.skel') && " + STILL
+            while (gone := time.perf_counter() - began) < wait or (gone < 20 and not j(there)):
+                frames.append((gone, window_shot(app, None)))
+            app.check(there)
+            j("window.over=true")
+            time.sleep(0.3)
+            end = window_shot(app, name)
+            x, y, w, h = [int(v) for v in j("[main.x,main.y,main.w,main.h]")]
+            box = (x + 12, y + 12, x + w - 24, y + h - 12)
+            tones = [ImageStat.Stat(f.crop(box).convert("L")).mean[0] for _, f in frames]
+            away = [sum(ImageStat.Stat(ImageChops.difference(f.crop(box), end.crop(box))).mean) / 3 for _, f in frames]
+            return j("window.seen"), frames, tones, away
+
+        def calm(name, away):
+            """Once a page starts to show it only ever comes closer to how it ends."""
+            top = max(range(len(away)), key=lambda i: (away[i] > away[0] * 0.97, i))
+            for p, q in zip(away[top:], away[top + 1 :]):
+                assert q <= p + 1.5, (name, [round(v, 1) for v in away])
+
+        try:
+            app.attach()
+            app.rpc("Emulation.setFocusEmulationEnabled", enabled=True)
+            app.check("state.tabs.length>0 && !state.setup && " + STILL)
+            j("choose('appearance','dark')")
+
+            for i in range(4):
+                seen, _, _, away = opens(f"flat-dark-{i}", 1.1)
+                assert any(s[1] for s in seen), "nothing was held under the page"
+                assert not any(s[2] for s in seen), "a fast page showed the lines of a skeleton"
+                assert len({s[3] for s in seen if s[1]}) == 1, "the page moved while it opened"
+                calm(f"fast {i}", away)
+            print("PASS four fast pages: no skeleton lines, no jump, never further from the end")
+
+            # No light frame on the way to a dark page, and no dark one on the way to a light one.
+            for path, tone in (("flat-dark-t", "dark"), ("flat-scheme", "dark"), ("flat-light", "light"), ("flat-none", "light")):
+                for look in ("dark", "light"):
+                    j(f"choose('appearance','{look}')")
+                    app.check(f"state.prefs.appearance==='{look}'")
+                    seen, frames, tones, away = opens(f"{path}-{look}", 1.1)
+                    calm(path, away)
+                    # From the scenery straight to the page, past nothing lighter or darker.
+                    low, high = sorted((tones[0], tones[-1]))
+                    assert all(low - 5 < t < high + 5 for t in tones), (path, look, [round(t) for t in tones])
+                    assert (tones[-1] < 40) == (tone == "dark"), (path, tones[-1])
+                    assert len({round(t) for t in tones if low + 4 < t < high - 4}) >= 2, ("no fade", path, [round(t) for t in tones])
+            print("PASS dark, light, bare and dark-scheme pages in both looks: no flash")
+
+            j("choose('appearance','dark')")
+            seen, frames, tones, away = opens("slow-page", 3.2, "target/arrival-end")
+            up = [s for s in seen if s[1]]
+            bones = [s for s in up if s[2]]
+            assert bones and 200 <= bones[0][0] - up[0][0] <= 420, (up[0][0], bones[0][0] if bones else None)
+            assert len({s[3] for s in up}) == 1 and len({s[5] for s in seen}) <= 2
+            # Line by line: a later one is never ahead of an earlier one while they come.
+            coming = [s[4] for s in bones if bones[0][0] + 20 < s[0] < bones[0][0] + 260]
+            assert coming and all(a >= b - 0.02 for o in coming for a, b in zip(o, o[1:])), coming[:3]
+            assert any(o[0] - o[-1] > 0.15 for o in coming), "the lines came all at once"
+            calm("slow", away)
+            # Between the skeleton and the page there are frames of both.
+            still = next(i for i, (t, _) in enumerate(frames) if t > 1.4)
+            mixed = [i for i, a in enumerate(away) if i > still and away[still] * 0.1 < a < away[still] * 0.9]
+            assert len(mixed) >= 2, [round(a, 1) for a in away]
+            shots = [next(f for t, f in frames if t > 1.2), frames[mixed[len(mixed) // 2]][1]]
+            for n, image in zip(("skeleton", "between"), shots):
+                image.save(f"target/arrival-{n}.png")
+            print("PASS a slow page: lines after", bones[0][0] - up[0][0], "ms, one after the other, then a cross-fade of", len(mixed), "frames")
+
+            # A second visit to an open tab waits for nothing.
+            first, last = j("[state.tabs.at(-2).id,state.active]")
+            j(watch)
+            j(f"send({{select:{first}}})")
+            app.check(f"state.active==={first} && " + STILL)
+            j(f"send({{select:{last}}})")
+            app.check(f"state.active==={last} && " + STILL)
+            j("window.over=true")
+            assert not any(s[1] for s in j("window.seen")), "a page that is there got a skeleton"
+            print("PASS going back to an open tab shows it at once")
+
+            app.rpc("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+            app.check("reduced()")
+            seen, _, _, _ = opens("flat-dark-calm", 1.0)
+            assert not any(s[2] for s in seen)
+            assert not app.errors, app.errors[:1]
+            print("PASS the same with reduced motion")
+        finally:
+            if app.errors:
+                print(str(app.errors)[:900])
+            app.cleanup()
+
+
+def passkeys(exe, url):
+    """WebAuthn in a page of floe: the engine's own, up to the Windows dialog."""
+    import ctypes
+    from ctypes import wintypes
+
+    from PIL import ImageGrab
+
+    user = ctypes.windll.user32
+
+    def windows():
+        """Class and title of every window that is open now."""
+        found = {}
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def visitor(hwnd, _):
+            if user.IsWindowVisible(wintypes.HWND(hwnd)):
+                name, kind = ctypes.create_unicode_buffer(80), ctypes.create_unicode_buffer(80)
+                user.GetWindowTextW(wintypes.HWND(hwnd), name, 80)
+                user.GetClassNameW(wintypes.HWND(hwnd), kind, 80)
+                found[hwnd] = (kind.value, name.value)
+            return True
+
+        user.EnumWindows(visitor, 0)
+        return found
+
+    make = """(o=>navigator.credentials.create({signal:window.stop?.signal,publicKey:{challenge:new Uint8Array(32),rp:{name:'floe test',id:'localhost'},
+      user:{id:new Uint8Array(8).fill(7),name:'test',displayName:'test'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],
+      authenticatorSelection:{residentKey:'required',userVerification:'required'},timeout:60000}}))()"""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        try:
+            app.attach()
+            app.check("state.tabs.length>0 && !state.setup")
+            # An address in numbers can have no passkeys. A name can.
+            site = url.replace("127.0.0.1", "localhost").replace("fixture", "flat-light")
+            app.js("send({go:" + json.dumps(site) + "})")
+            app.check("active().title==='Flat' && !active().loading")
+            page = Beside(app, lambda p: p["url"] == site)
+            with page:
+                app.rpc("Emulation.setFocusEmulationEnabled", enabled=True)
+                has = app.js("""(async()=>({secure:isSecureContext,kind:typeof PublicKeyCredential,
+                  native:/\\[native code\\]/.test(Function.prototype.toString.call(navigator.credentials.create))&&/\\[native code\\]/.test(Function.prototype.toString.call(navigator.credentials.get)),
+                  hello:await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(),
+                  offered:await PublicKeyCredential.isConditionalMediationAvailable()}))()""")
+                assert has["secure"] and has["kind"] == "function" and has["native"], has
+                print("PASS a page has the engine's own WebAuthn. Windows Hello:", has["hello"], "in the address field:", has["offered"])
+
+                app.rpc("WebAuthn.enable")
+                app.rpc("WebAuthn.addVirtualAuthenticator", options={
+                    "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
+                    "isUserVerified": True, "automaticPresenceSimulation": True})
+                done = app.js("""(async()=>{const a=await %s;
+                  const b=await navigator.credentials.get({publicKey:{challenge:new Uint8Array(32).fill(3),rpId:'localhost',userVerification:'required'}});
+                  return [a.type,a.authenticatorAttachment,a.id===b.id,b.response.signature.byteLength>60,new Uint8Array(b.response.userHandle)[0]]})()""" % make)
+                assert done == ["public-key", "platform", True, True, 7], done
+                app.rpc("WebAuthn.disable")
+                print("PASS a passkey is made and signs in, with a virtual authenticator")
+
+                # Without it the request goes to Windows. It is always called back, or
+                # its dialog would stay on the screen without floe.
+                before = windows()
+                assert not any("Credential" in w[0] for w in before.values()), "close the Windows Security window that is already open, Windows shows one at a time"
+                app.rpc("Runtime.evaluate", userGesture=True, expression="window.stop=new AbortController();window.end=null;%s.then(()=>end='made',e=>end=e.name);0" % make)
+                try:
+                    fresh = wait_for(lambda: {h: w for h, w in windows().items() if h not in before and "Cred" in w[0]}, 12)
+                    assert app.js("end") is None, app.js("end")
+                    time.sleep(0.8)
+                    box = wintypes.RECT()
+                    user.GetWindowRect(wintypes.HWND(next(iter(fresh))), ctypes.byref(box))
+                    ImageGrab.grab((box.left, box.top, box.right, box.bottom), all_screens=True).save("target/passkey-dialog.png")
+                finally:
+                    app.js("stop.abort()")
+                    app.check("end!==null")
+                assert app.js("end") == "AbortError", app.js("end")
+                wait_for(lambda: not (windows().keys() & fresh.keys()))
+                print("PASS the request reaches Windows and can be called back:", sorted(fresh.values()))
+            page.close()
+        finally:
             app.cleanup()
 
 
@@ -2213,6 +2910,10 @@ def main():
     parser.add_argument("--scenery", action="store_true")
     parser.add_argument("--popups", action="store_true")
     parser.add_argument("--widgets", action="store_true")
+    parser.add_argument("--tiles", action="store_true")
+    parser.add_argument("--folders", action="store_true")
+    parser.add_argument("--arrival", action="store_true")
+    parser.add_argument("--passkeys", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
@@ -2221,7 +2922,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, tiles, folders, arrival, passkeys)
         if getattr(args, f.__name__)
     ]
     if chosen:

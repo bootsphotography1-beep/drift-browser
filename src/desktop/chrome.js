@@ -137,9 +137,10 @@ function finish(action) {
   if (exiting) return;
   exiting = true;
   containers.close();
+  menus.close();
   // A hidden view gets no frames. Never let that keep the command waiting.
   const late = new Promise((done) => setTimeout(done, 260));
-  const gone = document.body.classList.contains("popup") ? containers.done : palette.to(0, "palette");
+  const gone = document.body.classList.contains("popup") ? Promise.all([containers.done, menus.done]) : palette.to(0, "palette");
   Promise.race([gone, late]).then(() => send(action || "dismiss"));
 }
 function dismiss() {
@@ -180,6 +181,11 @@ function suggestions() {
     ["New tab", "new", primary + "T"],
     ...(state.canRestore ? [["Reopen closed tab", "restore"]] : []),
     [state.panes.length > 1 ? "Exit Split View" : "Open Split View", "split", primary + "D"],
+    ...(state.panes.length > 1
+      ? menuFor({ pane: state.active })
+          .filter((x) => x.act.tile)
+          .map((x) => [x.say, x.act])
+      : []),
     ...(state.panes.length > 1 ? [["Take this pane out of Split View", { unsplit: state.active }]] : []),
     ...(state.panes.length < 4
       ? state.tabs
@@ -188,6 +194,8 @@ function suggestions() {
       : []),
     [active().pinned ? "Unpin this tab" : "Pin this tab", { pin: state.active }],
     ...(state.tabs.some((t) => !t.pinned) ? [["Close all unpinned tabs", "closeAll"]] : []),
+    ["Create Folder", { addFolder: [false, null] }],
+    ["Pin Folder", { addFolder: [true, null] }],
     ["Settings", "settings", primary + ","],
     ["Replay setup", "replay"],
     ...(state.containers ? [["New container", "createContainer"]] : []),
@@ -236,7 +244,7 @@ function suggestions() {
       const icon =
         typeof action === "string"
           ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings",restore:"undo-2" }[action]
-          : action.dropTab || action.unsplit ? "split" : action.go ? "external-link" : action.select ? "history" : action.workspace
+          : action.dropTab || action.unsplit || action.tile ? "split" : action.addFolder ? "folder-plus" : action.go ? "external-link" : action.select ? "history" : action.workspace
             ? "layers"
             : action.pin
               ? "pin"
@@ -296,6 +304,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "Escape") {
     if (drag) return cancelDrag();
+    if (tileDrag) return dropTile(false);
     if (state?.setup && !floating) return;
     finish();
   }
@@ -417,9 +426,14 @@ window.render = (next) => {
     slabbed = "";
     mode = "";
     containers.reset();
+    menus.reset();
     palette.set(0);
     document.body.classList.toggle("popup", !!state.menu);
-    if (state.menu) {
+    if (state.menu?.about) {
+      palette.set(1);
+      const { about, x, y, width, height } = state.menu;
+      if (!menus.open(about, { x, y, w: width, h: height }, { x: 6, y: 4, w: innerWidth - 12, h: innerHeight - 10 })) finish();
+    } else if (state.menu) {
       palette.set(1);
       // The label it grows from is under this view, at the same place.
       put(space, { left: state.menu.x - 6 + "px", width: state.menu.width + "px" });
@@ -431,19 +445,22 @@ window.render = (next) => {
     }
     return;
   }
+  state.slots = placesIn(state.shape, state.panes.length);
   maximized(state.maximized);
   if (prev?.setup !== state.setup) setup(state.setup);
   if (!mode || prev?.active !== state.active || prev?.current !== state.current) dismiss();
-  if (prev?.current !== state.current || prev?.panes.length !== state.panes.length) {
-    for (const grip of [vertical, horizontal]) {
-      if (prev && prev.current === state.current) ratio(grip, 50, floeCurve.MS.page);
-      else ratio(grip, 50);
-    }
+  // A split keeps its dividers for as long as it lives, also out of sight.
+  const kin = prev?.current === state.current && prev.panes.some((id) => state.panes.includes(id));
+  if (!kin || prev.panes.length !== state.panes.length) {
+    const kept = !kin && ratios.get(state.panes[0]);
+    [vertical, horizontal].forEach((grip, i) => ratio(grip, kept?.[i] ?? 50, kin && floeCurve.MS.page));
   }
+  if (tiling && !tileDrag && sameTiles(tiling, state)) tiling = null;
+  if (tileDrag && !state.panes.includes(tileDrag.v.id)) dropTile(false);
   if (!prev || prev.prefs.sidebar_mode !== prefs.sidebar_mode || prev.setup !== state.setup)
     railMode = prefs.sidebar_mode === "push" ? "wide" : "hover";
   // The host has the order that a tab was dropped in.
-  if (arranged && !drag && (prev?.current !== state.current || String(state.tabs.map((t) => t.id)) === String(arranged.tabs))) arranged = null;
+  if (arranged && !drag && (prev?.current !== state.current || agreed())) arranged = null;
   showContainers(!prev);
   renderTabs();
   syncViews(prev);

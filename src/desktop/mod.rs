@@ -78,8 +78,8 @@ use floe::{
     address, daylight,
     filter::Filter,
     idle::Idle,
-    layout,
-    model::{Browser, TabId, MAX_PANES},
+    layout::{self, Shape},
+    model::{Browser, FolderId, TabId, MAX_PANES},
     preferences::{self, Font, Preferences},
 };
 use serde::{Deserialize, Serialize};
@@ -125,16 +125,10 @@ impl Proxy {
 }
 const SETTINGS: &str = "floe:settings";
 const BLANK: &str = "about:blank";
-// WebKit draws a changing blur in software and can leave a magenta line along
-// it, so a page only fades in there.
-#[cfg(target_os = "macos")]
-const SHARPEN: &str = "matchMedia('(prefers-reduced-motion: reduce)').matches||\
-    document.documentElement?.animate({opacity:[0,1]},\
-    {duration:240,easing:'cubic-bezier(.65,0,.35,1)'});0";
-#[cfg(windows)]
-const SHARPEN: &str = "matchMedia('(prefers-reduced-motion: reduce)').matches||\
-    document.documentElement?.animate({filter:['blur(7px)','blur(0)']},\
-    {duration:240,easing:'cubic-bezier(.65,0,.35,1)'});0";
+/// Runs in a page that is about to be seen for the first time. It gives the page
+/// back the place it was scrolled to, waits until there is something to see, and
+/// only then lets it come in over its skeleton.
+const ARRIVE: &str = include_str!("arrive.js");
 /// Space for the shadow beside the container menu.
 const MENU_ROOM: i32 = 8;
 const TICK: Duration = Duration::from_secs(5);
@@ -196,8 +190,19 @@ enum Command {
     Layout(Vec<Placement>),
     DropTab(TabId),
     Unsplit(TabId),
-    /// The tabs in their new order, and the panes in theirs.
-    Arrange(Vec<TabId>, Vec<TabId>),
+    /// The tabs in their new order after one was moved, the split it is in or
+    /// has left, and the folder it lies in.
+    Arrange(Vec<TabId>, TabId, Vec<TabId>, Option<FolderId>),
+    /// Another order or shape for the panes on screen.
+    Tile(Vec<TabId>, Shape),
+    /// A new folder, pinned or not, around this tab. It gets its name next.
+    AddFolder(bool, Option<TabId>),
+    NameFolder(FolderId),
+    RenameFolder(FolderId, String),
+    PinFolder(FolderId, bool),
+    FoldFolder(FolderId, bool),
+    DeleteFolder(FolderId),
+    Shelve(TabId, Option<FolderId>),
     /// Something is dragged across the pages, and nothing in them gets marked.
     Hold(bool),
     Settings,
@@ -209,6 +214,8 @@ enum Command {
     /// The color of the paper, for the outermost pixel of the window.
     Edge(u32),
     ContainerMenu(Menu),
+    /// The pointer is on something that opens a menu over the pages.
+    Warm,
     CreateContainer,
     MoveTab(TabId, u64),
     EditContainer(u64, String, String),
@@ -251,6 +258,11 @@ fn shortcut(c: char) -> Option<Command> {
 enum Observation {
     Focus,
     Interactive,
+    /// The page has drawn itself for the first time.
+    #[cfg_attr(windows, allow(dead_code))]
+    Painted,
+    /// It has come in completely, and nothing under it is seen any more.
+    Settled,
     Dirty,
     Playing(bool),
     Scroll(u32),
@@ -311,13 +323,31 @@ impl Bounds {
     }
 }
 
-/// The container label in the top bar. Its menu grows out of this rectangle.
+/// What a menu over the pages is about.
+#[derive(Debug, Copy, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum About {
+    Pane(TabId),
+    Tab(TabId),
+    Folder(FolderId),
+    List,
+}
+
+/// A menu that opens over the pages and the rectangle it grows out of: the
+/// container label in the top bar, or whatever `about` names.
 #[derive(Debug, Copy, Clone, Deserialize, Serialize)]
 struct Menu {
     x: i32,
+    #[serde(default)]
+    y: i32,
     width: u32,
+    #[serde(default)]
+    height: u32,
     /// Opens on the form for a new container.
+    #[serde(default)]
     create: bool,
+    #[serde(default)]
+    about: Option<About>,
 }
 
 /// Where the chrome wants one page. A page that is absent is hidden.
@@ -348,7 +378,14 @@ struct Page {
     last_sample: Option<Instant>,
     view: WebView,
     ready: bool,
-    revealed: bool,
+    /// There is a document to show.
+    drawn: bool,
+    /// When the native view was first shown.
+    revealed: Option<Instant>,
+    /// It has replaced its skeleton.
+    settled: bool,
+    /// A document has taken the place of the empty one the view began with.
+    committed: bool,
     loading: bool,
     dirty: bool,
     playing: bool,
@@ -357,15 +394,38 @@ struct Page {
 }
 
 impl Page {
-    fn reveal(&mut self, visible: bool) -> Result<()> {
-        if !self.revealed {
-            // The page takes over from its skeleton by coming into focus.
-            self.view.evaluate_script(SHARPEN)?;
-            self.frame.show(&self.view, visible)?;
-            self.revealed = true;
+    /// The page takes over from its skeleton. A page out of sight waits until
+    /// it is looked at, because it draws nothing before that. Returns whether
+    /// it begins to come in now.
+    fn reveal(&mut self, visible: bool) -> Result<bool> {
+        self.drawn = true;
+        if !visible || self.settled {
+            return Ok(false);
         }
-        Ok(())
+        let first = self.revealed.is_none();
+        let y = self.restore.map_or(0, |s| s.scroll);
+        self.view.evaluate_script(&format!("({ARRIVE})({y})"))?;
+        if first {
+            self.frame.show(&self.view, true)?;
+            self.revealed = Some(Instant::now());
+        }
+        Ok(first)
     }
+
+    /// Nothing under the page is needed from now on.
+    fn settle(&mut self) -> Result<bool> {
+        if self.settled || self.revealed.is_none() {
+            return Ok(false);
+        }
+        self.settled = true;
+        self.frame.unveil(&self.view)?;
+        Ok(true)
+    }
+}
+
+/// Tell the chrome that a page is coming in, so its skeleton stays as it is.
+fn arriving(chrome: &WebView, id: TabId) -> Result<()> {
+    Ok(chrome.evaluate_script(&format!("window.arriving({id})"))?)
 }
 
 /// The command view and the top container menu share one child webview. It is
@@ -448,11 +508,15 @@ impl Shell {
             let builder = WebViewBuilder::new()
                 .with_user_agent(platform::DESKTOP)
                 .with_initialization_script_for_main_only(platform::passkeys(), false);
+            platform::ask_for_passkeys();
             match profile {
                 Some(key) => builder.with_data_store_identifier(key),
                 None => builder,
             }
         };
+        // The skeleton shows through until the page has come in.
+        #[cfg(windows)]
+        let builder = builder.with_transparent(true);
         let builder = builder
             .with_bounds(bounds.rect())
             .with_visible(false)
@@ -502,7 +566,10 @@ impl Shell {
             last_sample: None,
             view,
             ready: false,
-            revealed: false,
+            drawn: false,
+            revealed: None,
+            settled: false,
+            committed: false,
             loading: true,
             dirty: false,
             playing: false,
@@ -519,12 +586,18 @@ impl Shell {
     /// gap and a new page never flashes at an old size. The chrome keeps a
     /// closing page in the list until it has glided away.
     fn layout(&mut self, next: Vec<Placement>) -> Result<()> {
+        let scale = self.window.scale_factor();
         for Placement { id, bounds, goal } in &next {
-            if let Some(page) = self.pages.get(id) {
-                page.frame
-                    .place(&page.view, *bounds, self.window.scale_factor(), *goal)?;
-                if page.revealed && !self.on_screen(*id) {
+            let seen = self.on_screen(*id);
+            if let Some(page) = self.pages.get_mut(id) {
+                page.frame.place(&page.view, *bounds, scale, *goal)?;
+                if seen {
+                    continue;
+                }
+                if page.revealed.is_some() {
                     page.frame.show(&page.view, true)?;
+                } else if page.drawn && page.reveal(true)? {
+                    arriving(&self.chrome, *id)?;
                 }
             }
         }
@@ -544,6 +617,10 @@ impl Shell {
                 }
                 page.frame.show(&page.view, false)?;
             }
+            // Hidden half way, it has nothing left to come in over.
+            if let Some(page) = self.pages.get_mut(&id) {
+                page.settle()?;
+            }
             if self.model.tab(id).is_none() {
                 self.pages.remove(&id);
             }
@@ -555,6 +632,21 @@ impl Shell {
     #[cfg(target_os = "macos")]
     fn elsewhere(&self, id: TabId) -> bool {
         self.model.tab(id).is_some() && self.model.current().tabs.iter().all(|t| t.id != id)
+    }
+
+    /// An address from another application, or from a click on a link in one.
+    #[cfg(target_os = "macos")]
+    fn open(&mut self, url: Url) -> Result<()> {
+        if !address::permitted(&url) {
+            return Ok(());
+        }
+        self.model.new_tab(url.into());
+        // Before the chrome is there, its first request shows the new tab too.
+        if self.motion.is_some() {
+            self.sync()?;
+            self.window.set_focus();
+        }
+        Ok(())
     }
 
     /// Whether a window or tab that this one opened may still answer it.
@@ -716,9 +808,10 @@ impl Shell {
                     let web = t.url != BLANK && t.url != SETTINGS;
                     json!({
                         "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned,
+                        "folder": t.folder,
                         "icon": self.icons.key(t.id, &t.url),
                         "loading": page.is_some_and(|p| p.loading),
-                        "fresh": page.is_some_and(|p| !p.revealed),
+                        "fresh": page.is_some_and(|p| !p.settled),
                         "asleep": page.is_none() && web
                     })
                 })
@@ -728,12 +821,17 @@ impl Shell {
             x: menu.x - self.menu_left(),
             ..menu
         });
+        let splits = |ws: &floe::model::Workspace| -> Vec<Vec<TabId>> {
+            ws.splits().iter().map(|s| s.panes.clone()).collect()
+        };
         // A swipe in the top bar brings the next container's tabs in with it.
-        let near = self.near().map(|w| json!([w.id, w.active, tabs(w)]));
+        let near = self
+            .near()
+            .map(|w| json!([w.id, w.active, tabs(w), w.folders(), splits(w)]));
         json!({
             "canRestore": self.closed.as_ref().is_some_and(|(id,_)| *id==ws.id),
             "current": ws.id, "active": ws.active, "panes": self.visible(),
-            "slots": layout::slots(self.visible().len()),
+            "shape": ws.shape(), "splits": splits(ws), "folders": ws.folders(),
             "setup": self.setup, "prefs":self.prefs, "chosen": self.chosen,
             "material":self.material.is_some(),"containers":supported,
             "menu":menu, "near": near.collect::<Vec<_>>(),
@@ -797,7 +895,12 @@ impl Shell {
             .to_logical::<i32>(self.window.scale_factor())
             .width;
         self.menu.map_or(0, |menu| {
-            (menu.x - MENU_ROOM).clamp(0, (width - 280).max(0))
+            // The menu of a pane hangs centered under its dots.
+            let left = match menu.about {
+                Some(About::Pane(_)) => menu.x + menu.width as i32 / 2 - 140,
+                _ => menu.x - MENU_ROOM,
+            };
+            left.clamp(0, (width - 280).max(0))
         })
     }
 
@@ -806,12 +909,14 @@ impl Shell {
             .window
             .inner_size()
             .to_logical::<i32>(self.window.scale_factor());
-        if self.menu.is_some() {
+        if let Some(menu) = self.menu {
+            // One that hangs lower may also have to open upwards.
+            let tall = if menu.about.is_some() { i32::MAX } else { 480 };
             return Bounds {
                 x: self.menu_left(),
                 y: 0,
                 width: 280,
-                height: (size.height - 4).clamp(1, 480) as u32,
+                height: (size.height - 4).clamp(1, tall) as u32,
                 ..Default::default()
             }
             .rect();
@@ -892,6 +997,14 @@ impl Shell {
         Ok(())
     }
 
+    /// Let a folder be named where it lies in the list.
+    fn name_folder(&self, id: FolderId) -> Result<()> {
+        self.chrome.focus()?;
+        self.chrome
+            .evaluate_script(&format!("window.nameFolder({id})"))?;
+        Ok(())
+    }
+
     fn request_close(&mut self) -> bool {
         if self.transition.as_ref().is_some_and(|t| t.closing) {
             return true;
@@ -933,7 +1046,7 @@ impl Shell {
             #[cfg(windows)]
             if width != 0 && self.peek != width && self.prefs.glass {
                 for p in self.placed.iter().filter(|p| p.bounds.x < 256) {
-                    if let Some(page) = self.pages.get(&p.id).filter(|p| p.revealed) {
+                    if let Some(page) = self.pages.get(&p.id).filter(|p| p.settled) {
                         let _ = platform::sample(&page.view, self.proxy.clone(), p.id, width);
                     }
                 }
@@ -993,6 +1106,7 @@ impl Shell {
                 | Command::Edge(_)
                 | Command::Font(_)
                 | Command::Hold(_)
+                | Command::Warm
         ) {
             self.hide_palette()?;
         }
@@ -1125,6 +1239,14 @@ impl Shell {
                 self.menu = Some(menu);
                 self.open_palette()?;
             }
+            Command::Warm => {
+                if self.palette.is_none() {
+                    self.prepare_palette()?;
+                    if let Some(palette) = &mut self.palette {
+                        palette.hidden_since = Some(Instant::now());
+                    }
+                }
+            }
             Command::MoveTab(id, workspace) => {
                 if self.model.move_tab(id, workspace) {
                     self.sync()?;
@@ -1200,9 +1322,47 @@ impl Shell {
                     self.sync()?;
                 }
             }
-            Command::Arrange(tabs, panes) => {
-                self.model.arrange(&tabs, &panes);
+            Command::Arrange(tabs, id, split, folder) => {
+                self.model.arrange(&tabs, id, &split, folder);
                 self.sync()?;
+            }
+            Command::Tile(panes, shape) => {
+                self.model.tile(&panes, shape);
+                self.sync()?;
+            }
+            Command::AddFolder(pinned, tab) => {
+                let id = self.model.add_folder(pinned, tab);
+                self.sync()?;
+                self.name_folder(id)?;
+            }
+            Command::NameFolder(id) => self.name_folder(id)?,
+            Command::RenameFolder(id, name) => {
+                let name = name.trim();
+                if let Some(folder) = self.model.folder_mut(id).filter(|_| !name.is_empty()) {
+                    folder.name = name.chars().take(40).collect();
+                }
+                self.sync()?;
+            }
+            Command::PinFolder(id, pinned) => {
+                if self.model.pin_folder(id, pinned) {
+                    self.sync()?;
+                }
+            }
+            Command::FoldFolder(id, open) => {
+                if let Some(folder) = self.model.folder_mut(id) {
+                    folder.open = open;
+                    self.sync()?;
+                }
+            }
+            Command::DeleteFolder(id) => {
+                if self.model.remove_folder(id) {
+                    self.sync()?;
+                }
+            }
+            Command::Shelve(id, folder) => {
+                if self.model.shelve(id, folder) {
+                    self.sync()?;
+                }
             }
             Command::Hold(on) => {
                 let script = format!("({})({on})", include_str!("hold.js").trim_end());
@@ -1285,17 +1445,13 @@ impl Shell {
             Command::Restore => {
                 if let Some((ws, tab)) = self.closed.take() {
                     if self.model.current().id == ws {
-                        let id = self.model.new_tab(tab.url);
-                        if let Some(t) = self.model.tab_mut(id) {
-                            t.title = tab.title;
-                            t.pinned = tab.pinned;
-                        }
+                        self.model.reopen(tab);
                         self.sync()?;
                     }
                 }
             }
             Command::Close(id) => {
-                if self.model.tab(id).is_some_and(|t| t.pinned) {
+                if (self.model.tab(id)).is_some_and(|t| t.pinned && t.folder.is_none()) {
                     self.chrome.evaluate_script(
                         "window.notice('Pinned tabs stay saved. Unpin to close.')",
                     )?;
@@ -1474,9 +1630,14 @@ impl Shell {
                 self.render()?;
             }
             Event::Page(_, Observation::Interactive) if page.ready => {
-                let first = !page.revealed;
-                page.reveal(on_screen)?;
-                if first && listed {
+                if page.reveal(on_screen)? {
+                    arriving(&self.chrome, id)?;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Event::Page(_, Observation::Painted) => page.frame.rise(&page.view),
+            Event::Page(_, Observation::Settled) => {
+                if page.settle()? && listed {
                     self.render()?;
                 }
             }
@@ -1511,13 +1672,19 @@ impl Shell {
                 }
                 tab.url = url;
                 page.loading = !finished;
+                page.committed = true;
                 if finished {
                     trace("page load finished");
                     platform::icon(&page.view, &self.proxy, id)?;
-                    page.reveal(on_screen)?;
-                    if let Some(snapshot) = page.restore.take() {
-                        page.view
-                            .evaluate_script(&format!("scrollTo(0,{})", snapshot.scroll))?;
+                    if page.reveal(on_screen)? {
+                        arriving(&self.chrome, id)?;
+                    }
+                    // Only for a page that was too short for it until now.
+                    if let Some(snapshot) = page.restore.take().filter(|_| page.scroll == 0) {
+                        page.view.evaluate_script(&format!(
+                            "scrollY||scrollTo({{top:{},behavior:'instant'}})",
+                            snapshot.scroll
+                        ))?;
                     }
                 } else {
                     page.scroll = 0;
@@ -1535,6 +1702,22 @@ impl Shell {
         }
         Ok(())
     }
+}
+
+/// The places that panes can take, for the chrome. It draws them while they are
+/// dragged, before the model hears of it.
+fn tiles() -> String {
+    let table: serde_json::Map<_, _> = (Shape::ALL.into_iter())
+        .map(|shape| {
+            let name = json!(shape).as_str().unwrap().to_owned();
+            let slots: Vec<_> = (0..=MAX_PANES).map(|n| layout::slots(shape, n)).collect();
+            (
+                name,
+                json!({"slots": slots, "order": layout::order(shape), "pair": shape.of(2)}),
+            )
+        })
+        .collect();
+    format!("window.TILES={}", serde_json::Value::Object(table))
 }
 
 fn chrome_builder(
@@ -1559,6 +1742,7 @@ fn chrome_builder(
             first_document.replace(false) && (url == BLANK || url.starts_with("data:text/html;"))
         })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_initialization_script(tiles())
         .with_ipc_handler(move |request| {
             if let Ok(action) = serde_json::from_str::<Command>(request.body()) {
                 let _ = commands.send_event(Event::Command(action));
@@ -1622,7 +1806,7 @@ fn new_shell(
         .workspaces
         .iter()
         .flat_map(|w| w.tabs.iter())
-        .filter(|t| t.pinned && t.url != BLANK && t.url != SETTINGS)
+        .filter(|t| t.pinned && t.folder.is_none() && t.url != BLANK && t.url != SETTINGS)
         .map(|t| t.id)
         .collect();
     let material = platform::Material::new(&window, &chrome);
@@ -1688,13 +1872,27 @@ pub fn run() -> Result<()> {
                     shell.window.set_visible(true);
                 }
                 // A long-running document or failed navigation may never signal
-                // DOMContentLoaded. Show the runtime's surface on the next tick.
+                // DOMContentLoaded. Show the runtime's surface on the next tick,
+                // once there is a document. Before that the skeleton says more.
+                let mut settled = false;
                 for Placement { id, .. } in &shell.placed {
                     if let Some(page) = shell.pages.get_mut(id) {
-                        let _ = page.reveal(true);
+                        match page.revealed {
+                            None if page.committed => {
+                                if page.reveal(true).unwrap_or(false) {
+                                    let _ = arriving(&shell.chrome, *id);
+                                }
+                            }
+                            None => {}
+                            // Its scripts never ran, so it cannot say so itself.
+                            Some(since) if since.elapsed() >= Duration::from_secs(3) => {
+                                settled |= page.settle().unwrap_or(false);
+                            }
+                            Some(_) => {}
+                        }
                     }
                 }
-                if shell.sleep_hidden() {
+                if shell.sleep_hidden() || settled {
                     let _ = shell.render();
                 }
             }
@@ -1751,6 +1949,24 @@ pub fn run() -> Result<()> {
                 } else {
                     ControlFlow::Poll
                 };
+            }
+            // floe can be the default browser. A link from elsewhere goes
+            // straight to its page, in the window that was used last.
+            #[cfg(target_os = "macos")]
+            TaoEvent::Opened { urls } => {
+                let last = shortcuts.target.get();
+                let id = if shells.contains_key(&last) {
+                    Some(last)
+                } else {
+                    shells.keys().next().copied()
+                };
+                if let Some(shell) = id.and_then(|id| shells.get_mut(&id)) {
+                    for url in urls {
+                        if let Err(error) = shell.open(url) {
+                            eprintln!("floe: {error}");
+                        }
+                    }
+                }
             }
             #[cfg(target_os = "macos")]
             TaoEvent::WindowEvent {
@@ -1817,6 +2033,10 @@ mod tests {
             r#""new""#,
             r#"{"go":"https://example.org"}"#,
             r#"{"close":1}"#,
+            r#"{"addFolder":[true,1]}"#,
+            r#"{"tile":[[1,2],"top"]}"#,
+            r#"{"arrange":[[1,2],1,[],null]}"#,
+            r#"{"containerMenu":{"x":4,"y":9,"width":44,"height":18,"about":{"pane":1}}}"#,
         ] {
             assert!(serde_json::from_str::<Observation>(input).is_err());
             assert!(serde_json::from_str::<Command>(input).is_ok());
@@ -1851,6 +2071,31 @@ mod tests {
             serde_json::from_str(r#"{"slab":[8,8,648,260,16,1]}"#),
             Ok(Command::Slab([8., _, _, _, 16., 1.]))
         ));
+    }
+
+    #[test]
+    fn the_chrome_knows_every_place_a_pane_can_take() {
+        let table = tiles();
+        let table: serde_json::Value =
+            serde_json::from_str(table.strip_prefix("window.TILES=").unwrap()).unwrap();
+        for shape in Shape::ALL {
+            let own = &table[json!(shape).as_str().unwrap()];
+            for count in 1..=MAX_PANES {
+                assert_eq!(own["slots"][count], json!(layout::slots(shape, count)));
+            }
+        }
+        assert_eq!(table["bottom"]["pair"], "top");
+        assert_eq!(table["right"]["order"], json!([0, 2, 3, 1]));
+    }
+
+    #[test]
+    fn a_page_reports_its_arrival_and_nothing_more() {
+        for word in ["interactive", "painted", "settled"] {
+            assert!(serde_json::from_str::<Observation>(&format!("\"{word}\"")).is_ok());
+            assert!(serde_json::from_str::<Command>(&format!("\"{word}\"")).is_err());
+        }
+        // It is a function in brackets, called with the offset to restore.
+        assert!(ARRIVE.starts_with("(y =>") && ARRIVE.trim_end().ends_with("})"));
     }
 
     #[test]

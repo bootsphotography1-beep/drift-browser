@@ -11,6 +11,7 @@ const RAIL = 8,
   HEAD = 50,
   STRIP = 44,
   EDGE = 8,
+  LIFT = 12, // the row of a pane's three dots
   BAND = 30, // the row of the traffic lights on macOS
   UNIT = 1000; // one pane slot, so a spring rests within a fraction of a pixel
 const toggle = $("toggle");
@@ -22,6 +23,7 @@ const drawer = floeCurve.make(0, drawLater),
   splitX = floeCurve.make(500, drawLater),
   splitY = floeCurve.make(500, drawLater),
   inset = floeCurve.make(EDGE, drawLater), // around the pages
+  lift = floeCurve.make(0, drawLater), // room for the dots, while there are tiles
   wash = floeCurve.make(0, drawLater); // what is left of the pages' old layout
 let railMode = "hover",
   hovering = false,
@@ -54,7 +56,7 @@ window.placed = () => {
 
 /* ---------- when the sidebar opens ---------- */
 function expanded() {
-  return !state.setup && (railMode === "wide" || hovering || containers.on || mode === "url");
+  return !state.setup && (railMode === "wide" || hovering || containers.on || menus.on || naming || mode === "url");
 }
 function updateWidth() {
   if (!state || floating) return;
@@ -89,6 +91,7 @@ window.cycleSidebar = () => {
   mode = "";
   address.blur();
   containers.close();
+  menus.close();
   updateWidth();
   send({preferences:change("side",railMode === "wide" ? "push" : "overlay")});
 };
@@ -121,6 +124,7 @@ sidebar.onfocusout = () => requestAnimationFrame(updateWidth);
 window.addEventListener("blur", () => {
   if (!floating) {
     containers.close();
+    menus.close();
     hovering = false;
     updateWidth();
   }
@@ -190,9 +194,9 @@ const edges = (at) => at.map((v) => floeCurve.make(v * UNIT, drawLater));
 const goals = (v) => v.e.map((s) => s.target / UNIT);
 const values = (v) => v.e.map((s) => s.value / UNIT);
 // Which way a pane comes from, and goes back to.
-function outside([l, t, r, b], count) {
-  if (count === 2) return l ? [l + 1, t, r + 1, b] : [l - 1, t, r - 1, b];
-  if (b - t === 2) return [l - 1, t, r - 1, b];
+function outside([l, t, r, b], shape) {
+  const sideways = b - t === 2 || (r - l < 2 && upright(shape));
+  if (sideways) return l ? [l + 1, t, r + 1, b] : [l - 1, t, r - 1, b];
   return t ? [l, t + 1, r, b + 1] : [l, t - 1, r, b - 1];
 }
 function newView(id, at) {
@@ -202,11 +206,16 @@ function newView(id, at) {
     if (state.active !== id && !state.setup) send({ select: id });
   });
   vertical.before(n);
-  return { id, n, e: edges(at), W: 0, H: 0 };
+  const v = { id, n, e: edges(at), W: 0, H: 0, veil: floeCurve.make(0, drawLater) };
+  v.knob = knobFor(v);
+  n.after(v.knob);
+  return v;
 }
 function dropView(v) {
   v.page?.stop?.();
   dropSkeleton(v);
+  v.veil.set(0);
+  v.knob.remove();
   v.n.remove();
 }
 function clearViews() {
@@ -244,25 +253,43 @@ function fillView(v, quietly) {
   if (kind === "start") arrive(v.page, quietly);
   else if (!quietly) enter(v.page.querySelector(".in"), 8, "pane");
 }
-/* A page that has never been shown yet. Its skeleton lies where the page will
-   be, and the page comes into focus over it. */
-const SKELETON = `<div class="skel"><div class="sheet">${[
+/* A page that has never been shown yet. Paper lies where it will be, and the page
+   comes in over it. Most pages are there before anyone would look for them, so the
+   lines of a skeleton only appear when this one takes longer. The host says when
+   the page covers all of it, and not before that is it taken away. */
+const BONES = 220;
+const SKELETON = `<div class="skel bare"><div class="sheet">${[
   "title", "by", "line", "line", "line short", "block", "line", "line", "line short",
 ]
   .map((c, i) => `<i class="sk ${c}" style="--n:${i}"></i>`)
   .join("")}</div><div class="late" hidden><p></p><button type="button">Try again</button></div></div>`;
 function dropSkeleton(v) {
   clearTimeout(v.late);
+  clearTimeout(v.bones);
   v.skel?.remove();
   v.skel = null;
 }
+// The page is coming in. A skeleton that has no lines yet will not need them.
+window.arriving = (id) => {
+  const v = views.find((v) => v.id === id);
+  if (!v) return;
+  clearTimeout(v.bones);
+  clearTimeout(v.late);
+  // And a sheet that has not come up yet stays away, so what is there now goes
+  // over into the page.
+  if (v.skel?.classList.contains("soft") && +getComputedStyle(v.skel).opacity === 0) v.skel.classList.add("stay");
+};
 function waitFor(v) {
   const tab = state.tabs.find((t) => t.id === v.id),
-    fresh = v.kind === "web" && tab?.fresh && (tab.loading || v.skel);
+    fresh = v.kind === "web" && tab?.fresh;
   if (!fresh) return dropSkeleton(v);
   if (v.skel) return;
   v.skel = el(SKELETON);
-  v.n.append(v.skel);
+  const skel = v.skel;
+  // Over a page that floe drew itself it waits just as long, and then fades in.
+  if (v.n.querySelector(".start,.set")) skel.classList.add("soft");
+  v.n.append(skel);
+  v.bones = setTimeout(() => skel.classList.remove("bare"), BONES);
   v.skel.querySelector("button").onclick = () => {
     send({ select: v.id });
     send("reload");
@@ -283,7 +310,9 @@ function syncViews(prev) {
   const ids = state.panes,
     slots = state.slots,
     here = views.filter((v) => !v.leaving),
-    same = prev && prev.current === state.current,
+    // Two splits, or a split and a tab outside of it, change places at once.
+    apart = prev && (prev.panes.length > 1 || ids.length > 1) && !prev.panes.some((id) => ids.includes(id)),
+    same = prev && prev.current === state.current && !apart,
     arriving = !same || !here.length;
   const next = ids.map((id, i) => {
     let v = views.find((x) => x.id === id);
@@ -298,8 +327,8 @@ function syncViews(prev) {
       Object.assign(v, { e: out.e, W: out.W, H: out.H });
       out.replaced = v;
     } else {
-      v = newView(id, arriving ? slots[i] : outside(slots[i], ids.length));
-      if (!arriving) dropFrom(v, slots[i], ids.length);
+      v = newView(id, arriving ? slots[i] : outside(slots[i], state.shape));
+      if (!arriving) dropFrom(v, slots[i]);
     }
     return v;
   });
@@ -324,7 +353,7 @@ function syncViews(prev) {
       v.leaving = true;
       const to = outside(
         goals(v).map((x) => clamp(Math.round(x), 0, 2)),
-        here.length,
+        prev.shape,
       );
       v.e.forEach((s, k) => s.to(to[k] * UNIT, floeCurve.MS.page));
     }
@@ -341,9 +370,9 @@ function syncViews(prev) {
   if (landing && ids.includes(landing.id)) landing = null;
 }
 // A dropped tab becomes its pane where the pointer let go.
-function dropFrom(v, slot, count) {
+function dropFrom(v, slot) {
   if (landing?.id !== v.id) return;
-  const down = count > 2,
+  const down = !zoneAcross,
     mid = (down ? main.h * splitY.value : main.w * splitX.value) / UNIT,
     size = down ? main.h : main.w,
     at = (down ? landing.y - main.y : landing.x - main.x) - mid,
@@ -364,7 +393,7 @@ let drag = null,
 const zone = $("zone"),
   zoned = S(0, drawLater, "ratio");
 panes.prepend(zone); // under every pane, so an arriving page covers it
-let zoneSlot;
+let zoneSlot, zoneHost, zoneAcross; // where it lies, who makes room for it, and to which side
 function previewing() {
   const id = landing?.id ?? (drag?.over ? drag.id : null);
   if (id === null || state.setup) return null;
@@ -388,14 +417,25 @@ function layout() {
     drawer.set(0);
     room.set(0);
   }
-  const slots = state.slots.map((a) => a.slice()),
-    guest = previewing(),
-    count = slots.length;
+  const guest = previewing(),
+    count = state.panes.length;
+  let { panes: order, shape } = tiling || state;
   if (guest !== null) {
     // Show the exact place the page will take.
-    const covered = count === 2 ? 1 : 0;
-    slots[covered][count === 1 ? 2 : 3] = 1;
-    zoneSlot = count === 1 ? [1, 0, 2, 2] : count === 2 ? [1, 1, 2, 2] : [0, 1, 1, 2];
+    order = [...state.panes, guest];
+    if (count === 3) order = TILES[shape].order.map((i) => order[i]);
+    shape = shapeFor(shape, count + 1);
+  }
+  const all = placesIn(shape, order.length),
+    slots = new Map(order.map((id, i) => [id, all[i]]));
+  if (guest !== null) {
+    const [l, t] = (zoneSlot = slots.get(guest));
+    zoneHost = state.panes.find((id, i) => {
+      const was = state.slots[i];
+      return l >= was[0] && l < was[2] && t >= was[1] && t < was[3];
+    });
+    const was = state.slots[state.panes.indexOf(zoneHost)];
+    zoneAcross = zoneSlot[2] - l < was[2] - was[0];
     const title = state.tabs.find((t) => t.id === guest)?.title;
     if (zone.textContent !== title) zone.textContent = title;
   }
@@ -407,21 +447,30 @@ function layout() {
   const gap = single ? 0 : EDGE;
   if (count !== tiles || guest !== null || inset.moving) aim(inset, gap, floeCurve.MS.page);
   else if (inset.target !== gap) inset.set(gap);
+  aim(lift, count > 1 || guest !== null ? LIFT : 0, floeCurve.MS.page);
   tiles = count;
   document.body.classList.toggle("flush", flush);
   document.body.classList.toggle("single", single);
   aim(zoned, guest !== null || views.some((v) => v.dropping) ? 1 : 0, "menu");
   document.body.classList.toggle("full", !!drag?.over && count === 4);
   if (!state.setup)
-    views.forEach((v, i) => {
-      if (v.leaving || !slots[i]) return;
-      slots[i].forEach((x, k) => aim(v.e[k], x * UNIT, floeCurve.MS.page));
+    views.forEach((v) => {
+      if (v.leaving || !slots.has(v.id)) return;
+      slots.get(v.id).forEach((x, k) => aim(v.e[k], x * UNIT, floeCurve.MS.page));
     });
-  vertical.hidden = count < 2 || state.setup;
-  horizontal.hidden = count < 3 || state.setup;
+  // A divider is as long as the line that panes meet on.
+  const line = (k) => {
+    const on = guest === null && count > 1 && !state.setup ? all.filter((a) => a[k] === 1) : [];
+    return on.length ? [Math.min(...on.map((a) => a[1 - k])), Math.max(...on.map((a) => a[3 - k]))] : null;
+  };
+  seams = [line(0), line(1)];
+  vertical.hidden = !seams[0];
+  horizontal.hidden = !seams[1];
   started = true;
   drawNow();
 }
+
+let seams = [null, null];
 
 /* ---------- one frame ---------- */
 const spot = (v, mid, size) => (v <= 1 ? v * mid : mid + (v - 1) * (size - mid));
@@ -437,6 +486,11 @@ function rectOf([l, t, r, b], area, fx, fy) {
     w: spot(r, mx, area.w) - 4 * clamp(2 - r) - x,
     h: spot(b, my, area.h) - 4 * clamp(2 - b) - y,
   };
+}
+// A page lies below its dots.
+function tileOf(at, area, fx, fy, up) {
+  const r = rectOf(at, area, fx, fy);
+  return { ...r, y: r.y + up, h: r.h - up };
 }
 function area(open, up, wide, gap) {
   const x = gap + (wide - gap) * open * (1 - up),
@@ -505,10 +559,10 @@ function drawPages(side, wide) {
       layout(); // the zone has done its job
       return;
     }
-  const moving = views.flatMap((v) => v.e),
+  const moving = views.flatMap((v) => [...v.e, v.veil]),
     held =
       zoned.target === 1 ||
-      !still(drawer, room, tabsUp, inset, wash, splitX, splitY, ...moving);
+      !still(drawer, room, tabsUp, inset, lift, wash, splitX, splitY, ...moving);
   const goal = area(TOP() ? 0 : room.target, tabsUp.target, wide, inset.target),
     dpr = devicePixelRatio || 1,
     snap = held ? (x) => Math.round(x * dpr) / dpr : Math.round,
@@ -560,13 +614,21 @@ function drawPages(side, wide) {
   };
   const boxes = [];
   for (const v of views) {
-    const r = rectOf(values(v), main, splitX.value / UNIT, splitY.value / UNIT),
+    const r = tileOf(values(v), main, splitX.value / UNIT, splitY.value / UNIT, lift.value),
       size = v.leaving
         ? { w: v.W, h: v.H }
-        : rectOf(goals(v), goal, splitX.target / UNIT, splitY.target / UNIT),
+        : tileOf(goals(v), goal, splitX.target / UNIT, splitY.target / UNIT, lift.target),
       web = v.kind === "web",
       b = box(v, r, size),
       mid = dress(v.n, v, r, b);
+    const shut = v.veil.value;
+    // The dots ride on the upper edge of the page, wherever it goes.
+    put(v.knob, {
+      transform: at2(b.x + r.w / 2 - 24, b.y - lift.value - 3),
+      opacity: v.leaving ? 0 : lift.value / LIFT,
+      visibility: lift.value > 0.5 && !v.leaving && b.e - b.l > r.w / 2 + 24 ? "visible" : "hidden",
+    });
+    v.aim?.style.setProperty("--on", shut.toFixed(3));
     if (v.page) {
       const shift = v.kind === "start" ? mid : { x: Math.max(28, r.w / 2 - 350) - Math.max(28, v.W / 2 - 350), y: 0 },
         body = v.page.querySelector(".col,.in");
@@ -582,8 +644,9 @@ function drawPages(side, wide) {
         l = clamp(Math.round(b.l) - x, 0, W),
         u = clamp(Math.round(b.u) - y, 0, H),
         e = clamp(Math.round(Math.min(b.e, right)) - x, l, W),
-        d = clamp(Math.round(Math.min(b.d, bottom)) - y, u, H);
-      const placed = { id: v.id, x, y, width: W, height: H, clip: [l, u, W - e, H - d], round };
+        d = clamp(Math.round(mix(Math.min(b.d, bottom), b.u, shut)) - y, u, H);
+      // A page that is folded up completely leaves no line behind.
+      const placed = { id: v.id, x, y, width: W, height: H, clip: shut > 0.998 ? [W, 0, 0, H] : [l, u, W - e, H - d], round };
       if (state.mac && held && !v.leaving && !gripping())
         placed.goal = [Math.round(size.w), Math.round(size.h), +wash.value.toFixed(3)];
       boxes.push(placed);
@@ -595,14 +658,18 @@ function drawPages(side, wide) {
     place(boxes);
   }
   drawZone();
+  const mx = (main.w * splitX.value) / UNIT,
+    my = (main.h * splitY.value) / UNIT,
+    [cols, rows] = seams.map((s) => s || [0, 2]),
+    top = spot(cols[0], my, main.h) + 4 * clamp(cols[0]),
+    left = spot(rows[0], mx, main.w) + 4 * clamp(rows[0]);
   put(vertical, {
-    transform: at2(main.x + (main.w * splitX.value) / UNIT - 4, main.y),
-    height: main.h + "px",
+    transform: at2(main.x + mx - 4, main.y + top),
+    height: spot(cols[1], my, main.h) - 4 * clamp(2 - cols[1]) - top + "px",
   });
-  const from = state.panes.length === 3 ? (main.w * splitX.value) / UNIT : 0;
   put(horizontal, {
-    transform: at2(main.x + from, main.y + (main.h * splitY.value) / UNIT - 4),
-    width: main.w - from + "px",
+    transform: at2(main.x + left, main.y + my - 4),
+    width: spot(rows[1], mx, main.w) - 4 * clamp(2 - rows[1]) - left + "px",
   });
 }
 // The zone rides the edge that uncovers it and stays until the page covers it.
@@ -610,13 +677,13 @@ function drawZone() {
   const o = zoned.value;
   put(zone, { opacity: o, visibility: o > 0.002 ? "visible" : "hidden" });
   if (!o || !zoneSlot) return;
-  const full = rectOf(zoneSlot, main, splitX.value / UNIT, splitY.value / UNIT),
-    sideways = zoneSlot[3] - zoneSlot[1] === 2,
-    host = views[zoneSlot[0] && !sideways ? 1 : 0];
+  const full = tileOf(zoneSlot, main, splitX.value / UNIT, splitY.value / UNIT, lift.value),
+    sideways = zoneAcross,
+    host = views.find((v) => v.id === zoneHost);
   let gap = 0;
   if (host && !host.leaving) {
-    const r = rectOf(values(host), main, splitX.value / UNIT, splitY.value / UNIT);
-    gap = sideways ? r.x + r.w + 8 - full.x : r.y + r.h + 8 - full.y;
+    const r = tileOf(values(host), main, splitX.value / UNIT, splitY.value / UNIT, lift.value);
+    gap = sideways ? r.x + r.w + 8 - full.x : r.y + r.h + 8 + lift.value - full.y;
   }
   gap = Math.max(0, gap);
   put(zone, {
@@ -643,11 +710,16 @@ $("surface").onmousedown = (e) => {
 
 /* ---------- dividers ---------- */
 const axis = (grip) => (grip === vertical ? splitX : splitY);
+const ratios = new Map(); // where the dividers of every split were left, by tab
+function keepRatios() {
+  if (state.panes.length > 1) for (const id of state.panes) ratios.set(id, [splitX.target / 10, splitY.target / 10]);
+}
 function ratio(grip, value, ms) {
   const v = clamp(value, 25, 75);
   grip.setAttribute("aria-valuenow", Math.round(v));
   if (ms) axis(grip).to(v * 10, ms);
   else axis(grip).set(v * 10);
+  keepRatios();
 }
 for (const grip of [vertical, horizontal]) {
   grip.onpointerdown = (e) => {
@@ -738,7 +810,7 @@ function sortDrag() {
   if (!drag?.moved) return;
   if (drag.over || !cells.has(drag.id)) return rearrange(null);
   const list = tabList.getBoundingClientRect();
-  rearrange(placeNear(drag.id, carry.x.value + drag.width / 2 - list.x, carry.y.value + 18 - list.y));
+  rearrange(placeNear(drag.id, carry.x.value + drag.width / 2 - list.x, carry.y.value + 18 - list.y, carry.x.value - list.x));
 }
 // A long list scrolls while the tab is held near one of its ends.
 function creep() {
@@ -760,12 +832,19 @@ function creep() {
 }
 // The list keeps its new order until the host has it as well.
 let settling;
+const flat = ({ grid, shelves, rest }) => [...grid, ...shelves.flatMap((s) => s.ids), ...rest];
+// Whether the host has the list as it was let go.
+const agreed = () =>
+  String(state.tabs.map((t) => t.id)) === String(arranged.tabs) &&
+  state.tabs.find((t) => t.id === arranged.id)?.folder === arranged.folder;
 function keepOrder(id) {
-  const { tabs, panes } = arranged || {},
-    { grid, rest } = listed(state.tabs, null);
-  if (!tabs || String(tabs) + "|" + panes === String([...grid, ...rest]) + "|" + state.panes) return void (arranged = null);
+  const now = listed(state, null),
+    block = now.blocks.find((b) => b.includes(id)) || [],
+    folder = state.tabs.find((t) => t.id === id)?.folder;
+  if (!arranged || (String(arranged.tabs) === String(flat(now)) && String(arranged.split) === String(block) && arranged.folder === folder))
+    return void (arranged = null);
   const mine = arranged;
-  send({ arrange: [tabs, panes] });
+  send({ arrange: [mine.tabs, id, mine.split, mine.folder] });
   clearTimeout(settling);
   settling = setTimeout(() => {
     if (arranged !== mine || drag) return;
@@ -783,7 +862,10 @@ function endDrag(dropped, sorted) {
     if (sorted) keepOrder(d.id);
     else arranged = null;
     const cell = d.cell,
-      g = cells.get(d.id) === cell && tabGeometry().get(d.id),
+      all = tabGeometry(),
+      own = cells.get(d.id) === cell && all.get(d.id),
+      // Into a closed folder it goes by way of its head.
+      g = own && (own.f === 0 ? all.get(arranged?.folder ?? state.tabs.find((t) => t.id === d.id).folder) : own),
       list = tabList.getBoundingClientRect(),
       back = g && { x: list.x + g.x, y: list.y + g.y },
       [vx, vy] = release(d);
@@ -798,11 +880,13 @@ function endDrag(dropped, sorted) {
         carry.y.to(back.y, "release", vy),
       ]);
       home.then((done) => {
+        // Another tab may be in the hand by now. This one is still back.
+        if (drag?.cell !== cell) cell.o.to(1, "press");
         if (!done.every(Boolean)) return;
-        cell.o.to(1, "press");
         carry.o.to(0, "press");
       });
     }
+    for (const h of heads.values()) h.n.classList.remove("aimed");
     listKey = ""; // the list may have changed while it was held
     renderTabs();
   }

@@ -338,11 +338,50 @@ fn answer(chrome: &WebView) -> Result<()> {
 /// about Bluetooth. Such a build tells pages that it has no passkeys, and they
 /// ask for something else. Empty once floe is signed with the entitlement.
 pub fn passkeys() -> &'static str {
-    if entitled("com.apple.developer.web-browser.public-key-credential") {
+    if entitled(PASSKEYS) {
         ""
     } else {
         include_str!("passkeys.js")
     }
+}
+
+const PASSKEYS: &str = "com.apple.developer.web-browser.public-key-credential";
+
+/// With the entitlement WebKit does the rest, once the person has let floe use
+/// their passkeys. macOS asks them in a dialog of its own, one time. Without the
+/// entitlement nothing is asked, because the answer could only be no.
+pub fn ask_for_passkeys() {
+    use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
+    #[link(name = "AuthenticationServices", kind = "framework")]
+    extern "C" {}
+    /// `ASAuthorizationWebBrowserPublicKeyCredentialManagerAuthorizationStateNotDetermined`
+    const NOT_DETERMINED: isize = 2;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if !entitled(PASSKEYS) {
+            return;
+        }
+        // The class is there from macOS 13.3.
+        let Some(class) = AnyClass::get(c"ASAuthorizationWebBrowserPublicKeyCredentialManager")
+        else {
+            return;
+        };
+        // Both calls and their types are those of the framework's public header.
+        unsafe {
+            let manager: Retained<AnyObject> = msg_send![class, new];
+            let state: isize = msg_send![&*manager, authorizationStateForPlatformCredentials];
+            if state != NOT_DETERMINED {
+                return;
+            }
+            // The manager has to live until the dialog is answered.
+            let held = manager.clone();
+            let answered = RcBlock::new(move |_: isize| {
+                let _ = &held;
+            });
+            let _: () =
+                msg_send![&*manager, requestAuthorizationForPublicKeyCredentials: &*answered];
+        }
+    });
 }
 
 fn entitled(name: &str) -> bool {
@@ -384,9 +423,8 @@ fn entitled(name: &str) -> bool {
 
 #[test]
 fn a_test_binary_has_no_entitlement_for_passkeys() {
-    assert!(!entitled(
-        "com.apple.developer.web-browser.public-key-credential"
-    ));
+    assert!(!entitled(PASSKEYS));
+    ask_for_passkeys(); // asks nothing
     assert!(passkeys().contains("PublicKeyCredential"));
 }
 
@@ -682,7 +720,7 @@ fn download(mut urls: Vec<String>, done: Found) {
 use objc2::{rc::Retained, MainThreadOnly};
 use objc2_app_kit::{NSImage, NSImageScaling, NSImageView, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use wry::WryWebView;
 
 /// A viewport that clips the left edge of a full-width WKWebView during
@@ -690,6 +728,9 @@ use wry::WryWebView;
 pub struct Frame {
     view: Retained<NSView>,
     turn: Rc<RefCell<Turn>>,
+    /// WebKit only draws a view that is on screen. So a new page is there, but
+    /// clear, until it has drawn itself. The skeleton is seen in the meantime.
+    veiled: Cell<bool>,
 }
 
 /// A page that is taking a new width. WebKit lays a page out again in one
@@ -718,7 +759,8 @@ impl Turn {
     }
 }
 
-/// Seconds a page takes to leave for another container.
+/// Seconds a page takes to come in over its skeleton, or to leave for another
+/// container.
 const DISSOLVE: f64 = 0.26;
 
 /// Less than this of a picture is not worth keeping.
@@ -730,8 +772,8 @@ fn hang(viewport: &NSView, view: &NSView, (left, top): (f64, f64), size: NSSize)
     view.setFrame(NSRect::new(NSPoint::new(left, y), size));
 }
 
-/// Take a view to nothing on floe's curve, then call `done`.
-fn dissolve(view: &NSView, done: impl Fn() + 'static) {
+/// Take a view to an opacity on floe's curve, then call `done`.
+fn fade(view: &NSView, to: f64, done: impl Fn() + 'static) {
     use objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext};
     use objc2_quartz_core::CAMediaTimingFunction;
     let changes = RcBlock::new(|context: NonNull<NSAnimationContext>| {
@@ -741,7 +783,7 @@ fn dissolve(view: &NSView, done: impl Fn() + 'static) {
         context.setTimingFunction(Some(&CAMediaTimingFunction::functionWithControlPoints(
             0.65, 0., 0.35, 1.,
         )));
-        view.animator().setAlphaValue(0.);
+        view.animator().setAlphaValue(to);
     });
     let done = RcBlock::new(done);
     NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
@@ -760,15 +802,33 @@ impl Frame {
         frame.setWantsLayer(true);
         parent.addSubview(&frame);
         frame.addSubview(&page);
+        frame.setAlphaValue(0.);
         Ok(Self {
             view: frame,
             turn: Rc::default(),
+            veiled: Cell::new(true),
         })
+    }
+
+    /// The page has drawn itself and comes in over its skeleton.
+    pub fn rise(&self, _: &WebView) {
+        if self.veiled.replace(false) {
+            fade(&self.view, 1., || {});
+        }
+    }
+
+    /// The page has come in, or will not say so any more.
+    pub fn unveil(&self, _: &WebView) -> Result<()> {
+        if self.veiled.replace(false) {
+            self.view.setAlphaValue(1.);
+        }
+        Ok(())
     }
 
     pub fn show(&self, view: &WebView, visible: bool) -> Result<()> {
         self.turn.borrow_mut().drop_picture();
-        self.view.setAlphaValue(1.);
+        self.view
+            .setAlphaValue(if self.veiled.get() { 0. } else { 1. });
         self.view.setHidden(!visible);
         view.set_visible(visible)?;
         Ok(())
@@ -776,7 +836,7 @@ impl Frame {
 
     /// Fade out over the page that takes this one's place, then hide.
     pub fn leave(&self, view: &WebView, over: Option<&Self>) -> Result<()> {
-        if self.view.isHidden() {
+        if self.view.isHidden() || self.veiled.get() {
             return self.show(view, false);
         }
         let epoch = {
@@ -792,7 +852,7 @@ impl Frame {
             );
         }
         let (turn, frame, page) = (self.turn.clone(), self.view.clone(), view.webview());
-        dissolve(&self.view, move || {
+        fade(&self.view, 0., move || {
             if turn.borrow().epoch == epoch {
                 frame.setHidden(true);
                 page.setHidden(true);

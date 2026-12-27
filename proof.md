@@ -8,7 +8,7 @@ The Rust/Tao browser uses the original first-run film and an editable onboarding
 
 The 256 px sidebar gives the page 248 px back when hidden. An 8 px target remains. A peek leaves the viewport at its expanded width. The sidebar uses cubic-bezier(.65,0,.35,1) and keeps the current position on reversal. Blank tabs request just the selected WebP from the host. The CSS background fades for 480 ms and releases its image. A native sibling page can cover that fade as soon as it is ready.
 
-The local icon table matches the approved Prototype C file byte-for-byte. SHA-256 was `4CD606CB6344661B6E895B97950579796EBC82BFA0261B213BE56956BA3E1443`. The supplied reference credits Laris Lite by Thestudios, Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), for 15 Lucide icons and the measurements. The split and maximize outlines are Lucide columns-2 and square. See [license](assets/LUCIDE-LICENSE.txt).
+At the time, the local icon table matched the approved Prototype C file byte-for-byte. Icons have been added since. SHA-256 was `4CD606CB6344661B6E895B97950579796EBC82BFA0261B213BE56956BA3E1443`. The supplied reference credits Laris Lite by Thestudios, Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), for 15 Lucide icons and the measurements. The split and maximize outlines are Lucide columns-2 and square. See [license](assets/LUCIDE-LICENSE.txt).
 
 ## Windows release results
 
@@ -536,3 +536,19 @@ Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `30e2e61`
 `cargo fmt --check`, clippy with `-D warnings` and tests pass (79 + 15 on Windows, 79 + 20 on macOS 27). All 13 UI suites pass on the Windows release build, `--arrange` being new. `--setup` failed now and then under load until choices were numbered, and then passed three times. `tools/macos-popups.sh` passes, also with `live`.
 
 Not checked: a real Google account with 2-Step Verification, the dark bar on the screen where it was seen, the keys in an active window with a physical keyboard, a physical trackpad and VoiceOver.
+
+## Moving panes, folders, calm loading and passkeys, 27 December 2026
+
+Branch `feat/floe-splits-folders-skeleton-passkeys-2026-12-27` · parent `9d0546f`
+
+- **Dots.** Three dots above every pane drag it to a side of the window or onto another pane, with a preview, and open a menu to swap, turn, unsplit or close.
+- **Splits.** A new tab opens alone and the split stays in the list. Any of its tabs brings it back. Closing one of two leaves a full page, one of three a split of two.
+- **Folders.** Create Folder and Pin Folder on a tab, a folder and empty space. Tabs go in and out by dragging or from the menu. Pinned folders outlast their tabs and a restart, in their own container.
+- **Loading.** A fast page shows no skeleton lines at all. A slow one shows them after about 220 ms, one after the other, and then cross-fades. Pages with a dark color scheme used to flash white for one frame on the way. Every captured frame now stays between the start and the end.
+- **Passkeys.** Windows already passed the first two checks at `9d0546f` and still does. macOS is ready for the entitlement and waits for Apple's approval. See `docs/architecture.md`.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (89 + 22 on Windows, 89 + 27 on macOS 27). The UI suites pass on a Windows debug build, `--tiles`, `--folders` and `--arrival` being new. The PC was compiling other work at the time, and the usual limit of 10 seconds per wait was too short for the older build as well, so the final runs allowed 60. Under that load `--setup` failed once in four runs and `--arrival` once in five, each on frames that were not captured in time.
+
+`--passkeys` passed completely once, with the request reaching the Windows dialog and being called back. That last step could not be repeated: a dialog left by an earlier, interrupted run was still open, and Windows shows one at a time. `tools/macos-popups.sh` passes on macOS 27, now with a page fading in, panes moved by dots and menu, the life of a split and a pinned folder. Links handed over by macOS opened in new tabs, both when they started floe and while it ran.
+
+Not checked: passkeys on a Mac with the real entitlement, signing with a certificate and a profile, making a passkey with a real face, finger or PIN, screens above 100% scaling, a physical trackpad and screen readers.
