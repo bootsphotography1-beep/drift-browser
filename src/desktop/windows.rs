@@ -183,6 +183,26 @@ pub fn shortcuts(view: &WebView, proxy: Proxy) -> Result<()> {
 
 pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> Result<()> {
     shortcuts(view, proxy.clone())?;
+    block(view, filter)?;
+    if let Ok(core) = view.webview().cast::<ICoreWebView2_15>() {
+        let proxy = proxy.clone();
+        // The controller owns its handlers and must not be captured here.
+        unsafe {
+            core.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |view, _| match view {
+                    Some(view) => favicon(&view, proxy.clone(), id, false),
+                    None => Ok(()),
+                })),
+                &mut 0,
+            )?;
+        }
+    }
+    proxy.send_event(Event::Ready(id, true)).ok();
+    Ok(())
+}
+
+/// Answer blocked requests of a page or popup before they leave.
+pub fn block(view: &WebView, filter: Rc<Filter>) -> Result<()> {
     let core = view.webview();
     let environment = view.environment();
     // The controller owns its handlers. Do not capture the controller or
@@ -215,18 +235,7 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
             })),
             &mut 0,
         )?;
-        if let Ok(core) = core.cast::<ICoreWebView2_15>() {
-            let proxy = proxy.clone();
-            core.add_FaviconChanged(
-                &FaviconChangedEventHandler::create(Box::new(move |view, _| match view {
-                    Some(view) => favicon(&view, proxy.clone(), id, false),
-                    None => Ok(()),
-                })),
-                &mut 0,
-            )?;
-        }
     }
-    proxy.send_event(Event::Ready(id, true)).ok();
     Ok(())
 }
 

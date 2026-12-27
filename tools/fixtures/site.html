@@ -1,0 +1,16 @@
+<title>Site</title><style>*{margin:0}button,a{display:block;width:300px;height:50px}</style>
+<button id=sized>Sign in</button><button id=empty>Sign in, address later</button>
+<button id=plain>Sign in, no size</button><a id=link target=_blank href=/fixture-link>Link</a>
+<script>
+const idp = `http://localhost:${location.port}/idp`, size = "popup,width=500,height=600";
+let popup, answers = [];
+sized.onclick = () => popup = open(idp, "signin", size);
+empty.onclick = () => { popup = open("", "later", size); setTimeout(() => popup.location = idp, 50); };
+plain.onclick = () => popup = open(idp, "_blank");
+onmessage = e => {
+  answers.push({ origin: e.origin, from: e.source === popup, ...e.data });
+  document.title = `${answers.length} ${e.data.cookie}`;
+};
+let uninvited = "none";
+setTimeout(() => uninvited = String(open(idp, "early", size)), 0);
+</script>

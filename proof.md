@@ -509,3 +509,15 @@ Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `85d416c`
 `cargo fmt --check`, clippy with `-D warnings` and tests pass (78 + 12 on Windows, 78 + 16 on macOS 27). `--setup`, `--handoff`, `--icons`, `--stores`, `--ui`, `--craft`, `--lifecycle`, `--borders`, `--tiling`, `--scenery` and `--google` pass on the Windows release build. The first `--setup` run failed on the new check's own frame timing. After that was corrected it passed three times.
 
 Not checked: the finished build on the Mac's real screen, which was locked. Its glass was judged from floe's web views drawn over colors captured from the system's glass, and the pink line from the blur count, not from new captures. Also not checked: macOS before 26, reduced transparency, a physical trackpad and VoiceOver.
+
+## Sign-in popups, 27 December 2026
+
+Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `36202d8`
+
+"Sign in with Google" and "Sign in with Apple" did nothing because every page refused `window.open()`. Popups now open as described in `docs/architecture.md`.
+
+On both systems, in Personal and in a container, a page signs in with a page on another host: the popup has an opener and the container's cookie, its message arrives from the right window and origin, `window.close()` closes it and the page sees `popup.closed`. Also covered: an address set after opening, no size, closing by hand, closing the tab, a plain link, and no window without a click. On the Mac this also checks the store, the user agent, Command + W and that the closed view is released.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (78 + 15 on Windows, 78 + 19 on macOS 27). All 12 UI suites pass on the Windows release build. `tools/macos-popups.sh` passed three times on macOS 27, once with `live`: Google showed its sign-in form without `disallowed_useragent`, and Apple's sign-in page loaded.
+
+Not checked: signing in with a real account, a real site's "Sign in with Apple" button, passkeys and security keys, popups on the Mac's real screen (it was locked), several screens and full screen.

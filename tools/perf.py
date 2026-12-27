@@ -19,11 +19,20 @@ from pathlib import Path
 import psutil
 import websocket
 
+# site.html signs in with idp.html, which is on another host.
+PAGES = Path(__file__).parent / "fixtures"
 ICON = Path(__file__).parent.parent / "assets/sites/youtube.png"
+
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path in ("/site", "/idp"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write((PAGES / f"{self.path[1:]}.html").read_bytes())
+            return
         if self.path in ("/login/school", "/login/work", "/account"):
             identity = self.headers.get("Cookie", "anonymous")
             self.send_response(200)
@@ -72,16 +81,18 @@ def wait_for(fn, timeout=10):
 
 
 class App:
-    def __init__(self, exe, root, url, setup=False):
+    def __init__(self, exe, root, url, setup=False, port=None):
         self.root = root
         settings = root / "floe"
         settings.mkdir(exist_ok=True)
         (settings / "preferences.json").write_text(
             json.dumps({"onboarded": not setup, "sidebar_mode": "push", "glass": True})
         )
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = port
+        if port is None:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                self.port = s.getsockname()[1]
         env = dict(
             os.environ,
             LOCALAPPDATA=str(root),
@@ -1227,6 +1238,185 @@ def stores(exe, url):
         )
 
 
+class Target:
+    """One page or popup, over its own debugging connection."""
+
+    def __init__(self, port, path):
+        def find():
+            with (
+                contextlib.suppress(OSError),
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/json/list", timeout=2
+                ) as f,
+            ):
+                return next(
+                    (t for t in json.load(f) if t["url"].endswith(path)), None
+                )
+
+        found = wait_for(find)
+        self.ws = websocket.create_connection(
+            found["webSocketDebuggerUrl"], suppress_origin=True, timeout=20
+        )
+        self.seq = 0
+        self.seen = []
+
+    rpc = App.rpc
+    js = App.js
+    check = App.check
+
+    @property
+    def errors(self):
+        return self.seen
+
+    def click(self, x, y):
+        """A real press. WebView2 opens windows only for those."""
+        # A new window takes no input before its first frame.
+        self.js(
+            "new Promise(f=>requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(f,50))))"
+        )
+        for kind in ("mousePressed", "mouseReleased"):
+            self.rpc(
+                "Input.dispatchMouseEvent",
+                type=kind,
+                x=x,
+                y=y,
+                button="left",
+                clickCount=1,
+            )
+
+
+def port_of(profile):
+    """WebView2 writes the port it chose into the user-data folder."""
+
+    def read():
+        with contextlib.suppress(OSError, IndexError):
+            return int((profile / "EBWebView/DevToolsActivePort").read_text().split()[0])
+
+    return wait_for(read, 30)
+
+
+def windows_of(app):
+    """Titles of the visible top-level windows of the browser."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32, found = ctypes.windll.user32, {}
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == app.proc.pid and user32.IsWindowVisible(hwnd):
+            text = ctypes.create_unicode_buffer(200)
+            user32.GetWindowTextW(hwnd, text, 200)
+            found[text.value] = hwnd
+        return True
+
+    user32.EnumWindows(each, 0)
+    return found
+
+
+def signed_in(site, port, user, count):
+    """The site has its answer, from the right window, account and browser."""
+    site.check(f"answers.length==={count} && popup.closed")
+    got = site.js("answers.at(-1)")
+    assert got["cookie"] == user and got["from"], got
+    assert got["origin"] == f"http://localhost:{port}", got
+    agent = got["agent"]
+    assert agent == site.js("navigator.userAgent"), got
+    assert "Chrome/" in agent and "WebView" not in agent, got
+
+
+def popups(exe, url):
+    """Sign-in windows: opener, message, close, container and ownership."""
+    import ctypes
+
+    base = url.removesuffix("/fixture")
+    port = base.split(":")[-1]
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        root = Path(folder)
+        app = App(exe, root, None, port=0)
+        app.port = port_of(root / "floe" / "WebView2")
+
+        def named():
+            return next((h for t, h in windows_of(app).items() if "localhost" in t), None)
+
+        def gone():
+            wait_for(lambda: not named())
+
+        try:
+            app.attach()
+            for name in ("Personal", "work"):
+                if name == "work":
+                    app.js("send({addWorkspace:['work',null]})")
+                    app.check("state.spaces.at(-1)[1]==='work' && state.current===state.spaces.at(-1)[0]")
+                # The account page already knows this container.
+                app.js(f"send({{go:'http://localhost:{port}/login/{'work' if name == 'work' else 'school'}'}})")
+                app.check("active().title==='anonymous' && !active().loading")
+                app.js(f"send({{go:'{base}/site'}})")
+                app.check("active().title==='Site' && !active().loading")
+                where = app.port
+                if name == "work":
+                    where = port_of(next((root / "floe" / "Containers").glob("floe-*")))
+                user = "user=work" if name == "work" else "user=school"
+                site = Target(where, "/site")
+                opener = app.js("state.active")
+                time.sleep(0.2)
+                assert site.js("uninvited") == "null" and not named(), site.js("uninvited")
+
+                for count, y in ((1, 25), (2, 75)):
+                    site.click(20, y)
+                    popup = Target(where, "/idp")
+                    wait_for(lambda: "http://localhost · Account" in windows_of(app))
+                    inner = popup.js("[innerWidth,innerHeight,!!opener,name]")
+                    assert inner[:3] == [500, 600, True], inner
+                    popup.click(50, 50)
+                    gone()
+                    signed_in(site, port, user, count)
+                # Without a size it is a tab, and closing it leads back.
+                before = app.js("state.tabs.length")
+                site.click(20, 125)
+                popup = Target(where, "/idp")
+                app.check(f"state.tabs.length==={before + 1} && state.active!=={opener} && active().title==='Account'")
+                assert not named()
+                popup.click(50, 50)
+                signed_in(site, port, user, 3)
+                app.check(f"state.tabs.length==={before} && state.active==={opener}")
+                # The page notices when the user closes the window.
+                site.click(20, 25)
+                Target(where, "/idp")
+                ctypes.windll.user32.PostMessageW(wait_for(named), 0x10, 0, 0)
+                gone()
+                site.check("popup.closed && answers.length===3")
+                # A plain link gets a tab.
+                site.click(20, 175)
+                app.check(f"state.tabs.length==={before + 1} && active().url.endsWith('/fixture-link') && !active().loading")
+                app.js(f"send({{close:state.active}});send({{select:{opener}}})")
+                app.check(f"state.tabs.length==={before} && state.active==={opener}")
+                # A popup goes with its tab.
+                site.click(20, 25)
+                Target(where, "/idp")
+                wait_for(named)
+                app.js(f"send({{close:{opener}}})")
+                gone()
+                print(f"PASS popups in {name}: opener, message, close, tab, link and ownership")
+            # Erasing a container must not be stopped by its open popup.
+            app.js(f"send({{go:'{base}/site'}})")
+            app.check("active().title==='Site' && !active().loading")
+            Target(where, "/site").click(20, 25)
+            wait_for(named)
+            app.js("send({deleteContainer:state.current})")
+            gone()
+            app.check("state.spaces.length===1")
+            print("PASS a container closes its popups before it is erased")
+            app.close()
+        except Exception:
+            print(app.lines[-15:], app.errors[-1:], windows_of(app))
+            raise
+        finally:
+            app.cleanup()
+
+
 def google(exe, _url):
     """Opt-in live search. Allow time for a person to handle consent or verification."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -1717,6 +1907,7 @@ def main():
     parser.add_argument("--borders", action="store_true")
     parser.add_argument("--tiling", action="store_true")
     parser.add_argument("--scenery", action="store_true")
+    parser.add_argument("--popups", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
@@ -1725,7 +1916,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, scenery)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, scenery, popups)
         if getattr(args, f.__name__)
     ]
     if chosen:

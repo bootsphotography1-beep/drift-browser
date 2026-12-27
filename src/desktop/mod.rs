@@ -13,6 +13,7 @@ mod icons;
 #[cfg_attr(windows, path = "windows_gust.rs")]
 #[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
 mod petals;
+mod popup;
 mod session;
 
 const CLOSE: Duration = Duration::from_millis(380);
@@ -267,6 +268,16 @@ enum Event {
     Sample(TabId, u32, String),
     #[cfg(target_os = "macos")]
     DeleteFailed,
+    Popup(u32, popup::News),
+    /// A link in this tab wants a tab of its own.
+    #[cfg(target_os = "macos")]
+    Link(TabId, String),
+    /// Pages wait for windows they asked for.
+    #[cfg(windows)]
+    Asked,
+    /// The page called `window.close()`.
+    #[cfg(windows)]
+    Shut(TabId),
 }
 
 #[derive(Debug, Default, Copy, Clone, Deserialize)]
@@ -316,6 +327,10 @@ struct Snapshot {
 
 struct Page {
     frame: platform::Frame,
+    /// The tab whose page opened this one and may still talk to it.
+    opener: Option<TabId>,
+    #[cfg(target_os = "macos")]
+    _host: objc2::rc::Retained<popup::Host>,
     #[cfg(windows)]
     last_sample: Option<Instant>,
     view: WebView,
@@ -350,6 +365,8 @@ struct Palette {
 }
 
 struct Shell {
+    // Dropped first: these windows are attached to the main one.
+    popups: Rc<popup::Popups>,
     transition: Option<Transition>,
     peek: u32,
     motion: Option<bool>,
@@ -378,7 +395,9 @@ impl Shell {
         self.model.panes()
     }
 
-    fn create(&self, id: TabId, bounds: Bounds) -> Result<Page> {
+    /// With an `opener`, the page joins the environment of that tab and WebView2
+    /// loads it, so that both can talk to each other.
+    fn create(&self, id: TabId, bounds: Bounds, opener: Option<TabId>) -> Result<Page> {
         let route = self.proxy.for_window(self.window.id());
         let title = route.clone();
         let load = route.clone();
@@ -395,7 +414,13 @@ impl Shell {
             // Evergreen supplies a matching desktop Chrome token and Chromium
             // UA-CH metadata. Setting CoreWebView2Settings.UserAgent can clear
             // Sec-CH-UA and navigator.userAgentData, including in containers.
-            if let Some(key) = profile {
+            if let Some(tab) = opener.and_then(|id| self.pages.get(&id)) {
+                let builder = WebViewBuilder::new().with_environment(tab.view.environment());
+                match profile {
+                    Some(key) => builder.with_profile_name(platform::profile_name(key)),
+                    None => builder,
+                }
+            } else if let Some(key) = profile {
                 context = platform::container_context(key)?;
                 platform::browser(&mut context).with_profile_name(platform::profile_name(key))
             } else {
@@ -405,13 +430,7 @@ impl Shell {
         #[cfg(target_os = "macos")]
         let builder = {
             use wry::WebViewBuilderExtDarwin;
-            // Bare WKWebView omits Version/Safari, which can select basic
-            // search. Advertise desktop WebKit on page views only. WebKit
-            // does not implement Chromium client hints.
-            let builder = WebViewBuilder::new().with_user_agent(concat!(
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ",
-                "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
-            ));
+            let builder = WebViewBuilder::new().with_user_agent(platform::DESKTOP);
             match profile {
                 Some(key) => builder.with_data_store_identifier(key),
                 None => builder,
@@ -424,7 +443,6 @@ impl Shell {
             .with_navigation_handler(|url| {
                 url == BLANK || Url::parse(&url).is_ok_and(|u| address::permitted(&u))
             })
-            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .with_document_title_changed_handler(move |s| {
                 let _ = title.send_event(Event::Title(id, s.chars().take(180).collect()));
@@ -444,9 +462,25 @@ impl Shell {
             });
         let view = builder.build_as_child(&self.window)?;
         platform::verify_store(&view, profile)?;
+        #[cfg(target_os = "macos")]
+        let host = popup::Host::attach(
+            &view,
+            Rc::downgrade(&self.popups),
+            route.clone(),
+            id,
+            profile,
+            None,
+        )?;
+        #[cfg(windows)]
+        popup::listen(&view, &self.popups, route.clone(), id, move || {
+            Event::Shut(id)
+        })?;
         platform::install(&view, self.filter.clone(), route, id)?;
         Ok(Page {
             frame: platform::Frame::new(&view)?,
+            opener,
+            #[cfg(target_os = "macos")]
+            _host: host,
             #[cfg(windows)]
             last_sample: None,
             view,
@@ -506,6 +540,58 @@ impl Shell {
         self.model.tab(id).is_some() && self.model.current().tabs.iter().all(|t| t.id != id)
     }
 
+    /// Whether a window or tab that this one opened may still answer it.
+    fn awaited(&self, id: TabId) -> bool {
+        self.popups.answers(id) || self.pages.values().any(|p| p.opener == Some(id))
+    }
+
+    /// Give each page that asked for a window a popup, or a tab beside it.
+    #[cfg(windows)]
+    fn answer(&mut self, target: &EventLoopWindowTarget<Message>) -> Result<()> {
+        for ask in self.popups.asked() {
+            let here = &self.model.current().tabs;
+            if !here.iter().any(|t| t.id == ask.opener) || !self.pages.contains_key(&ask.opener) {
+                continue;
+            }
+            if !ask.is_tab() {
+                popup::open(self, &ask, target)?;
+                continue;
+            }
+            let bounds = self.placed.first().map(|p| p.bounds).unwrap_or_default();
+            let id = self.model.new_tab(ask.url.clone());
+            let made = self
+                .create(id, bounds, Some(ask.opener))
+                .and_then(|page| ask.answer(&page.view).map(|()| page));
+            match made {
+                Ok(page) => {
+                    self.pages.insert(id, page);
+                }
+                Err(error) => {
+                    self.model.close(id);
+                    self.sync()?;
+                    return Err(error);
+                }
+            }
+            self.sync()?;
+        }
+        Ok(())
+    }
+
+    fn popup(&mut self, id: u32, news: popup::News) -> Result<()> {
+        match news {
+            popup::News::Title(title) => self.popups.describe(id, title),
+            popup::News::Page => self.popups.describe(id, String::new()),
+            popup::News::Closed => {
+                if let Some(tab) = self.popups.close(id) {
+                    if let Some(page) = self.pages.get(&tab).filter(|_| self.on_screen(tab)) {
+                        page.view.focus()?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn sleep_hidden(&mut self) -> bool {
         let mut visible = self.visible().to_vec();
         visible.extend(self.placed.iter().map(|p| p.id));
@@ -513,7 +599,7 @@ impl Shell {
         let protected: Vec<_> = self
             .pages
             .iter()
-            .filter(|(_, p)| p.playing || p.dirty || !p.ready)
+            .filter(|(id, p)| p.playing || p.dirty || !p.ready || self.awaited(**id))
             .map(|(&id, _)| id)
             .collect();
         let stale = self
@@ -548,6 +634,7 @@ impl Shell {
         self.pages
             .retain(|id, _| self.model.tab(*id).is_some() || placed.iter().any(|p| p.id == *id));
         self.snapshots.retain(|id, _| self.model.tab(*id).is_some());
+        self.popups.retain(|id| self.model.tab(id).is_some());
         let open: HashSet<TabId> = (self.model.workspaces.iter())
             .flat_map(|w| w.tabs.iter().map(|t| t.id))
             .collect();
@@ -584,7 +671,7 @@ impl Shell {
                     .is_some_and(|t| t.url != BLANK && t.url != SETTINGS)
             {
                 let bounds = self.placed.first().map(|p| p.bounds).unwrap_or_default();
-                let page = self.create(id, bounds)?;
+                let page = self.create(id, bounds, None)?;
                 self.pages.insert(id, page);
                 self.snapshots.remove(&id);
             }
@@ -794,6 +881,7 @@ impl Shell {
         }
         // Model changes are persisted synchronously. Never await a web process
         // here. A stalled renderer must not keep the window alive.
+        self.popups.retain(|_| false);
         self.transition = None;
         self.transition = Some(Transition::start(
             &self.window,
@@ -1023,6 +1111,8 @@ impl Shell {
                         .find(|w| w.id == id && w.profile.is_some())
                     {
                         let profile = ws.profile.unwrap();
+                        // Nothing may hold the profile while it is erased.
+                        (self.popups).retain(|id| ws.tabs.iter().all(|t| t.id != id));
                         for tab in &ws.tabs {
                             self.pages.remove(&tab.id);
                         }
@@ -1253,6 +1343,33 @@ impl Shell {
                     .chrome
                     .evaluate_script("window.notice('WebKit could not erase all site data.')")?)
             }
+            Event::Popup(id, news) => return self.popup(id, news),
+            #[cfg(target_os = "macos")]
+            Event::Link(opener, url) => {
+                if self.model.current().tabs.iter().any(|t| t.id == opener)
+                    && Url::parse(&url).is_ok_and(|u| address::permitted(&u))
+                {
+                    self.model.new_tab(url);
+                    self.sync()?;
+                }
+                return Ok(());
+            }
+            #[cfg(windows)]
+            Event::Shut(id) => {
+                // Only a tab that a page opened. WebView2 keeps others open.
+                let opener = self.pages.get(&id).and_then(|p| p.opener);
+                if let (Some(opener), Some(_)) = (opener, self.model.tab(id)) {
+                    let active = self.model.current().active == id;
+                    self.model.close(id);
+                    if active && self.model.tab(opener).is_some() {
+                        self.model.select(opener);
+                    }
+                    self.sync()?;
+                }
+                return Ok(());
+            }
+            #[cfg(windows)]
+            Event::Asked => return Ok(()),
             Event::Icon(id, url, bytes) => {
                 if self.model.tab(id).is_some() && self.icons.set(id, &url, bytes.as_deref()) {
                     self.save_icons();
@@ -1282,7 +1399,10 @@ impl Shell {
             Event::Ready(_, true) => {
                 trace("content rules installed");
                 page.ready = true;
-                page.view.load_url(&tab.url)?;
+                // The page that opened it has already sent it somewhere.
+                if page.opener.is_none() {
+                    page.view.load_url(&tab.url)?;
+                }
             }
             Event::Ready(_, false) => {
                 trace("content rule compilation failed");
@@ -1450,6 +1570,7 @@ fn new_shell(
         .collect();
     let material = platform::Material::new(&window, &chrome);
     Ok(Shell {
+        popups: Rc::default(),
         transition: None,
         peek: 0,
         motion: None,
@@ -1490,7 +1611,8 @@ pub fn run() -> Result<()> {
     platform::shortcuts(&first.chrome, shortcuts.clone())?;
     let mut shells = HashMap::from([(first.window.id(), first)]);
     let mut next = Instant::now() + TICK;
-    events.run(move |event, _, flow| {
+    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    events.run(move |event, target, flow| {
         if Instant::now() >= next {
             next = Instant::now() + TICK;
             for shell in shells.values_mut() {
@@ -1538,6 +1660,15 @@ pub fn run() -> Result<()> {
             return;
         }
         *flow = ControlFlow::WaitUntil(wake);
+        #[cfg(windows)]
+        if let TaoEvent::WindowEvent {
+            window_id, event, ..
+        } = &event
+        {
+            if (shells.values()).any(|s| s.popups.window_event(*window_id, event)) {
+                return;
+            }
+        }
         match event {
             TaoEvent::WindowEvent {
                 window_id,
@@ -1587,7 +1718,14 @@ pub fn run() -> Result<()> {
                     *flow = ControlFlow::Poll;
                 }
                 let saved = matches!(event, Event::Command(Command::Preferences(_)));
-                if let Err(error) = shell.handle(event) {
+                #[cfg(windows)]
+                let result = match event {
+                    Event::Asked => shell.answer(target),
+                    event => shell.handle(event),
+                };
+                #[cfg(target_os = "macos")]
+                let result = shell.handle(event);
+                if let Err(error) = result {
                     eprintln!("floe: {error}");
                     let _ = shell
                         .chrome

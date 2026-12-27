@@ -1,0 +1,708 @@
+//! Windows that a page opens for itself, such as "Sign in with Google".
+//!
+//! A popup shares the profile, the process group and `window.opener` with the
+//! tab that asked for it. It belongs to that tab and closes with it.
+use super::{address, Event, Proxy, Result, TabId, BLANK};
+use std::cell::{Cell, RefCell};
+use url::Url;
+use wry::{PageLoadEvent, WebViewBuilder};
+
+#[derive(Debug)]
+pub enum News {
+    Title(String),
+    /// Another document is shown. Its title is not known yet.
+    Page,
+    Closed,
+}
+
+struct Popup {
+    id: u32,
+    opener: TabId,
+    title: String,
+    native: native::Native,
+}
+
+/// The popups of one window. Page callbacks hold it weakly, because the views
+/// that own those callbacks live in here.
+#[derive(Default)]
+pub struct Popups {
+    open: RefCell<Vec<Popup>>,
+    next: Cell<u32>,
+    #[cfg(windows)]
+    asked: RefCell<Vec<native::Ask>>,
+}
+
+impl Popups {
+    fn id(&self) -> u32 {
+        self.next.set(self.next.get().wrapping_add(1));
+        self.next.get()
+    }
+
+    /// A tab must stay awake while a popup may still answer it.
+    pub fn answers(&self, tab: TabId) -> bool {
+        self.open.borrow().iter().any(|p| p.opener == tab)
+    }
+
+    /// Close every popup whose tab is not kept. The views go after the borrow
+    /// has ended, since closing a window can call back in here.
+    pub fn retain(&self, keep: impl Fn(TabId) -> bool) {
+        let (stay, gone) = self.open.take().into_iter().partition(|p| keep(p.opener));
+        self.open.replace(stay);
+        drop::<Vec<Popup>>(gone);
+    }
+
+    /// Returns the tab to go back to, if the popup had the keyboard.
+    pub fn close(&self, id: u32) -> Option<TabId> {
+        let at = self.open.borrow().iter().position(|p| p.id == id)?;
+        let gone = self.open.borrow_mut().remove(at);
+        gone.native.focused().then_some(gone.opener)
+    }
+
+    pub fn describe(&self, id: u32, title: String) {
+        if let Some(popup) = self.open.borrow_mut().iter_mut().find(|p| p.id == id) {
+            popup.title = title;
+            let url = popup.native.view.url().unwrap_or_default();
+            popup.native.name(&caption(&url, &popup.title));
+        }
+    }
+}
+
+/// Only pages that a tab could show, and the empty page a site fills later.
+fn allowed(url: &str) -> bool {
+    url.is_empty() || url == BLANK || Url::parse(url).is_ok_and(|u| address::permitted(&u))
+}
+
+/// The size a page asked for, kept usable and on the screen.
+fn fit(asked: Option<(f64, f64)>, room: (f64, f64)) -> (f64, f64) {
+    let (w, h) = asked
+        .filter(|(w, h)| *w > 0. && *h > 0.)
+        .unwrap_or((980., 760.));
+    (
+        w.max(360.).min(room.0.max(360.)),
+        h.max(320.).min(room.1.max(320.)),
+    )
+}
+
+/// A popup has no address bar, so its title starts with the site. A long host
+/// keeps its end, which is the part that says who owns it.
+fn caption(url: &str, title: &str) -> String {
+    let Some(url) = Url::parse(url).ok().filter(address::permitted) else {
+        return "floe".into();
+    };
+    let host = url.host_str().unwrap_or_default();
+    let skip = host.chars().count().saturating_sub(48);
+    let mut name = String::new();
+    if url.scheme() == "http" {
+        name.push_str("http://");
+    }
+    if skip > 0 {
+        name.push('…');
+    }
+    name.extend(host.chars().skip(skip));
+    let title: String = title.chars().filter(|c| !c.is_control()).take(80).collect();
+    if !title.trim().is_empty() {
+        name.push_str(" · ");
+        name.push_str(title.trim());
+    }
+    name
+}
+
+/// The same limits as a page in a tab.
+fn dress<'a>(builder: WebViewBuilder<'a>, id: u32, proxy: &Proxy) -> WebViewBuilder<'a> {
+    let (title, load) = (proxy.clone(), proxy.clone());
+    builder
+        .with_navigation_handler(|url| allowed(&url))
+        .with_download_started_handler(|_, _| false)
+        .with_document_title_changed_handler(move |text| {
+            let _ = title.send_event(Event::Popup(id, News::Title(text)));
+        })
+        .with_on_page_load_handler(move |phase, _| {
+            if matches!(phase, PageLoadEvent::Started) {
+                let _ = load.send_event(Event::Popup(id, News::Page));
+            }
+        })
+}
+
+#[cfg(windows)]
+pub use native::{listen, open};
+#[cfg(target_os = "macos")]
+pub use native::{owner, Host};
+
+#[cfg(target_os = "macos")]
+mod native {
+    use super::*;
+    use crate::desktop::platform;
+    use objc2::{
+        define_class, msg_send,
+        rc::{Retained, Weak as WeakRef},
+        runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel},
+        DefinedClass, MainThreadMarker, MainThreadOnly,
+    };
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent, NSView, NSWindow, NSWindowDelegate,
+        NSWindowOrderingMode, NSWindowStyleMask,
+    };
+    use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
+    use objc2_web_kit::{
+        WKNavigationAction, WKNavigationType, WKUIDelegate, WKUserContentController, WKWebView,
+        WKWebViewConfiguration, WKWindowFeatures,
+    };
+    use std::{ptr::NonNull, rc::Weak};
+    use wry::{
+        raw_window_handle::{
+            AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle,
+        },
+        WebView, WebViewBuilderExtMacos, WebViewExtMacOS,
+    };
+
+    pub struct Native {
+        pub view: WebView,
+        window: Retained<NSWindow>,
+        parent: WeakRef<NSWindow>,
+        _host: Retained<Host>,
+    }
+
+    impl Native {
+        pub fn focused(&self) -> bool {
+            self.window.isKeyWindow()
+        }
+        pub fn name(&self, title: &str) {
+            self.window.setTitle(&NSString::from_str(title));
+        }
+    }
+
+    impl Drop for Native {
+        fn drop(&mut self) {
+            let focused = self.focused();
+            self.window.setDelegate(None);
+            if let Some(parent) = self.parent.load() {
+                parent.removeChildWindow(&self.window);
+                if focused {
+                    parent.makeKeyWindow();
+                }
+            }
+            self.window.close();
+        }
+    }
+
+    pub struct Ivars {
+        popups: Weak<Popups>,
+        proxy: Proxy,
+        opener: TabId,
+        profile: Option<[u8; 16]>,
+        /// Set when this view is itself a popup.
+        popup: Option<u32>,
+        /// wry's delegate, which picks files and answers for the camera.
+        rest: Retained<ProtocolObject<dyn WKUIDelegate>>,
+    }
+
+    define_class!(
+        /// Opens and closes windows for one web view, and leaves everything
+        /// else that WebKit asks to wry.
+        // SAFETY: NSObject has no subclassing requirements and Host has no Drop.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = Ivars]
+        #[name = "FloePageHost"]
+        pub struct Host;
+
+        impl Host {
+            #[unsafe(method(respondsToSelector:))]
+            fn responds(&self, name: Sel) -> bool {
+                let own: bool = unsafe { msg_send![super(self), respondsToSelector: name] };
+                own || self.ivars().rest.respondsToSelector(name)
+            }
+            #[unsafe(method(forwardingTargetForSelector:))]
+            fn forward(&self, _: Sel) -> *const AnyObject {
+                Retained::as_ptr(&self.ivars().rest).cast()
+            }
+        }
+
+        unsafe impl NSObjectProtocol for Host {}
+
+        unsafe impl WKUIDelegate for Host {
+            #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+            fn create(
+                &self,
+                view: &WKWebView,
+                config: &WKWebViewConfiguration,
+                action: &WKNavigationAction,
+                features: &WKWindowFeatures,
+            ) -> Option<Retained<WKWebView>> {
+                self.open(view, config, action, features)
+                    .unwrap_or_else(|error| {
+                        eprintln!("floe: popup refused: {error}");
+                        None
+                    })
+            }
+
+            #[unsafe(method(webViewDidClose:))]
+            fn did_close(&self, _: &WKWebView) {
+                self.closed();
+            }
+        }
+
+        unsafe impl NSWindowDelegate for Host {
+            #[unsafe(method(windowWillClose:))]
+            fn will_close(&self, _: &NSNotification) {
+                self.closed();
+            }
+        }
+    );
+
+    impl Host {
+        /// Take over from wry as the delegate of `view`. WebKit does not
+        /// retain it, so it has to live as long as the view.
+        pub fn attach(
+            view: &WebView,
+            popups: Weak<Popups>,
+            proxy: Proxy,
+            opener: TabId,
+            profile: Option<[u8; 16]>,
+            popup: Option<u32>,
+        ) -> Result<Retained<Self>> {
+            let main = MainThreadMarker::new().ok_or("WebKit requires the main thread")?;
+            let web = view.webview();
+            let rest = unsafe { web.UIDelegate() }.ok_or("No WebKit delegate")?;
+            let host = Self::alloc(main).set_ivars(Ivars {
+                popups,
+                proxy,
+                opener,
+                profile,
+                popup,
+                rest,
+            });
+            let host: Retained<Self> = unsafe { msg_send![super(host), init] };
+            unsafe {
+                web.setUIDelegate(Some(ProtocolObject::from_ref(&*host)));
+                // WebKit then opens a window only for a click or a key press.
+                web.configuration()
+                    .preferences()
+                    .setJavaScriptCanOpenWindowsAutomatically(false);
+            }
+            Ok(host)
+        }
+
+        /// The view is still on the stack here, so it goes on the next turn.
+        fn closed(&self) {
+            let me = self.ivars();
+            if let Some(id) = me.popup {
+                let _ = me.proxy.send_event(Event::Popup(id, News::Closed));
+            }
+        }
+
+        fn open(
+            &self,
+            view: &WKWebView,
+            config: &WKWebViewConfiguration,
+            action: &WKNavigationAction,
+            features: &WKWindowFeatures,
+        ) -> Result<Option<Retained<WKWebView>>> {
+            let me = self.ivars();
+            let main = self.mtm();
+            let (url, link, asked) = unsafe {
+                (
+                    (action.request().URL())
+                        .and_then(|url| url.absoluteString())
+                        .map_or_else(String::new, |url| url.to_string()),
+                    action.navigationType() == WKNavigationType::LinkActivated,
+                    features
+                        .width()
+                        .zip(features.height())
+                        .map(|(w, h)| (w.doubleValue(), h.doubleValue())),
+                )
+            };
+            if !allowed(&url) {
+                return Ok(None);
+            }
+            if link && asked.is_none() {
+                // A link to a new window is a tab, and it gets no opener.
+                let _ = me.proxy.send_event(Event::Link(me.opener, url));
+                return Ok(None);
+            }
+            let popups = me.popups.upgrade().ok_or("The window is closing")?;
+            let parent = view.window().ok_or("The page is not on screen")?;
+            let id = popups.id();
+
+            // Everything WebKit put in the configuration stays: the store, the
+            // process group and the opener. Only the scripts of the tab, which
+            // report to the tab, are left out.
+            let controller = unsafe { WKUserContentController::new(main) };
+            platform::block(&controller)?;
+            unsafe { config.setUserContentController(&controller) };
+
+            let around = parent.frame();
+            let room = parent.screen().map_or(around, |s| s.visibleFrame());
+            let (w, h) = fit(asked, (room.size.width, room.size.height - 28.));
+            let middle = |from: f64, length: f64, own: f64, low: f64, space: f64| {
+                (from + (length - own) / 2.).clamp(low, low + (space - own).max(0.))
+            };
+            let rect = NSRect::new(
+                NSPoint::new(
+                    middle(
+                        around.origin.x,
+                        around.size.width,
+                        w,
+                        room.origin.x,
+                        room.size.width,
+                    ),
+                    middle(
+                        around.origin.y,
+                        around.size.height,
+                        h,
+                        room.origin.y,
+                        room.size.height - 28.,
+                    ),
+                ),
+                NSSize::new(w, h),
+            );
+            let window = unsafe {
+                NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(main),
+                    rect,
+                    NSWindowStyleMask::Titled
+                        | NSWindowStyleMask::Closable
+                        | NSWindowStyleMask::Resizable,
+                    NSBackingStoreType::Buffered,
+                    false,
+                )
+            };
+            // Native owns the window. AppKit must not release it as well.
+            unsafe { window.setReleasedWhenClosed(false) };
+            window.setTitle(&NSString::from_str(&caption(&url, "")));
+
+            let content = window.contentView().ok_or("No content view")?;
+            let builder = WebViewBuilder::new()
+                .with_webview_configuration(config.into())
+                .with_user_agent(platform::DESKTOP);
+            let built = dress(builder, id, &me.proxy).build_as_child(&Anchor(content.clone()))?;
+            platform::verify_store(&built, me.profile)?;
+            let host = Self::attach(
+                &built,
+                me.popups.clone(),
+                me.proxy.clone(),
+                me.opener,
+                me.profile,
+                Some(id),
+            )?;
+            let page = built.webview();
+            page.setFrame(content.bounds());
+            page.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            window.setDelegate(Some(ProtocolObject::from_ref(&*host)));
+            unsafe { parent.addChildWindow_ordered(&window, NSWindowOrderingMode::Above) };
+            window.makeKeyAndOrderFront(None);
+            window.makeFirstResponder(Some(&page));
+            popups.open.borrow_mut().push(Popup {
+                id,
+                opener: me.opener,
+                title: String::new(),
+                native: Native {
+                    view: built,
+                    window,
+                    parent: WeakRef::from_retained(&parent),
+                    _host: host,
+                },
+            });
+            Ok(Some(Retained::into_super(page)))
+        }
+    }
+
+    /// The popup an event was sent to.
+    pub fn owner(event: &NSEvent) -> Option<u32> {
+        let window = event.window(MainThreadMarker::new()?)?;
+        let host = window.delegate()?;
+        let host: &AnyObject = (*host).as_ref();
+        host.downcast_ref::<Host>()?.ivars().popup
+    }
+
+    struct Anchor(Retained<NSView>);
+    impl HasWindowHandle for Anchor {
+        fn window_handle(&self) -> std::result::Result<WindowHandle<'_>, HandleError> {
+            let view = NonNull::from(&*self.0).cast();
+            // The view outlives the borrow of this handle.
+            Ok(unsafe {
+                WindowHandle::borrow_raw(RawWindowHandle::AppKit(AppKitWindowHandle::new(view)))
+            })
+        }
+    }
+}
+
+#[cfg(windows)]
+mod native {
+    use super::*;
+    use crate::desktop::{platform, window_bounds, Message, Shell};
+    use std::rc::Rc;
+    use tao::{
+        dpi::{LogicalSize, PhysicalPosition},
+        event::WindowEvent,
+        event_loop::EventLoopWindowTarget,
+        platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
+        window::{Window, WindowBuilder, WindowId},
+    };
+    use webview2_com::{
+        take_pwstr, AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::*,
+        NewWindowRequestedEventHandler, WindowCloseRequestedEventHandler,
+    };
+    use windows::{
+        core::PWSTR,
+        Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL},
+    };
+    use wry::{WebView, WebViewBuilderExtWindows, WebViewExtWindows};
+
+    pub struct Native {
+        // Declared first, so the view goes before its window.
+        pub view: WebView,
+        window: Window,
+    }
+
+    impl Native {
+        pub fn focused(&self) -> bool {
+            self.window.is_focused()
+        }
+        pub fn name(&self, title: &str) {
+            self.window.set_title(title);
+        }
+    }
+
+    /// A page waiting for its window. WebView2 keeps the script running and
+    /// the request open until this is answered or dropped.
+    pub struct Ask {
+        args: ICoreWebView2NewWindowRequestedEventArgs,
+        deferral: ICoreWebView2Deferral,
+        size: Option<(f64, f64)>,
+        pub opener: TabId,
+        pub url: String,
+    }
+
+    impl Ask {
+        /// Without a size it is a tab, as in any browser. An empty page has no
+        /// address to keep in a tab.
+        pub fn is_tab(&self) -> bool {
+            self.size.is_none() && !self.url.is_empty() && self.url != BLANK
+        }
+        pub fn answer(&self, view: &WebView) -> Result<()> {
+            unsafe { self.args.SetNewWindow(&view.webview())? };
+            Ok(())
+        }
+    }
+
+    impl Drop for Ask {
+        fn drop(&mut self) {
+            let _ = unsafe { self.deferral.Complete() };
+        }
+    }
+
+    /// Hear from `view` when it opens a window. `closed` is sent when the page
+    /// calls `window.close()`.
+    pub fn listen(
+        view: &WebView,
+        popups: &Rc<Popups>,
+        proxy: Proxy,
+        opener: TabId,
+        closed: impl Fn() -> Event + 'static,
+    ) -> Result<()> {
+        let core = view.webview();
+        let popups = Rc::downgrade(popups);
+        let close = proxy.clone();
+        unsafe {
+            core.add_NewWindowRequested(
+                &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                    let (Some(args), Some(popups)) = (args, popups.upgrade()) else {
+                        return Ok(());
+                    };
+                    // wry has no handler for this view and marks the request as
+                    // handled, so returning early refuses it.
+                    let mut wanted = Default::default();
+                    args.IsUserInitiated(&mut wanted)?;
+                    let mut uri = PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    let url = take_pwstr(uri);
+                    if !wanted.as_bool() || !allowed(&url) {
+                        return Ok(());
+                    }
+                    let features = args.WindowFeatures()?;
+                    let mut sized = Default::default();
+                    features.HasSize(&mut sized)?;
+                    let (mut w, mut h) = (0, 0);
+                    features.Width(&mut w)?;
+                    features.Height(&mut h)?;
+                    let deferral = args.GetDeferral()?;
+                    popups.asked.borrow_mut().push(Ask {
+                        args,
+                        deferral,
+                        size: sized.as_bool().then_some((w.into(), h.into())),
+                        opener,
+                        url,
+                    });
+                    // A new view cannot be made inside a WebView2 callback.
+                    let _ = proxy.send_event(Event::Asked);
+                    Ok(())
+                })),
+                &mut 0,
+            )?;
+            core.add_WindowCloseRequested(
+                &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                    let _ = close.send_event(closed());
+                    Ok(())
+                })),
+                &mut 0,
+            )?;
+        }
+        Ok(())
+    }
+
+    impl Popups {
+        pub fn asked(&self) -> Vec<Ask> {
+            self.asked.take()
+        }
+
+        /// Whether the event was for one of these windows.
+        pub fn window_event(&self, id: WindowId, event: &WindowEvent) -> bool {
+            let open = self.open.borrow();
+            let Some(popup) = open.iter().find(|p| p.native.window.id() == id) else {
+                return false;
+            };
+            match event {
+                WindowEvent::CloseRequested => {
+                    let popup = popup.id;
+                    drop(open);
+                    self.close(popup);
+                }
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    let bounds = window_bounds(&popup.native.window);
+                    let _ = popup.native.view.set_bounds(bounds);
+                }
+                _ => {}
+            }
+            true
+        }
+    }
+
+    /// Open a window for `ask` in the environment and profile of its tab.
+    pub fn open(shell: &Shell, ask: &Ask, target: &EventLoopWindowTarget<Message>) -> Result<()> {
+        let tab = shell.pages.get(&ask.opener).ok_or("The page is gone")?;
+        let (popups, owner, proxy) = (&shell.popups, &shell.window, &shell.proxy);
+        let profile = shell.model.current().profile;
+        let id = popups.id();
+        let scale = owner.scale_factor();
+        let screen = owner.current_monitor().ok_or("No screen")?;
+        let room = screen.size().to_logical::<f64>(screen.scale_factor());
+        let (w, h) = fit(ask.size, (room.width - 40., room.height - 100.));
+        let (at, around) = (owner.outer_position()?, owner.outer_size());
+        let middle = |from: i32, length: u32, own: f64, low: i32, space: u32| {
+            let own = (own * scale) as i32;
+            (from + (length as i32 - own) / 2).clamp(low, low + (space as i32 - own).max(0))
+        };
+        let (corner, space) = (screen.position(), screen.size());
+        let window = WindowBuilder::new()
+            .with_visible(false)
+            .with_title(caption(&ask.url, ""))
+            .with_inner_size(LogicalSize::new(w, h))
+            .with_min_inner_size(LogicalSize::new(320., 280.))
+            .with_position(PhysicalPosition::new(
+                middle(at.x, around.width, w, corner.x, space.width),
+                // Leave room for the title bar.
+                middle(at.y, around.height, h + 40., corner.y, space.height),
+            ))
+            .with_owner_window(owner.hwnd())
+            .build(target)?;
+        let mut builder = WebViewBuilder::new().with_environment(tab.view.environment());
+        if let Some(key) = profile {
+            builder = builder.with_profile_name(platform::profile_name(key));
+        }
+        let view = dress(builder, id, proxy)
+            .with_bounds(window_bounds(&window))
+            .build_as_child(&window)?;
+        platform::verify_store(&view, profile)?;
+        platform::block(&view, shell.filter.clone())?;
+        listen(&view, popups, proxy.clone(), ask.opener, move || {
+            Event::Popup(id, News::Closed)
+        })?;
+        keys(&view, id, proxy.clone())?;
+        ask.answer(&view)?;
+        window.set_visible(true);
+        window.set_focus();
+        view.focus()?;
+        popups.open.borrow_mut().push(Popup {
+            id,
+            opener: ask.opener,
+            title: String::new(),
+            native: Native { view, window },
+        });
+        Ok(())
+    }
+
+    /// Ctrl + W closes the popup. The other shortcuts belong to the main window.
+    fn keys(view: &WebView, id: u32, proxy: Proxy) -> Result<()> {
+        unsafe {
+            view.controller().add_AcceleratorKeyPressed(
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let (mut kind, mut code) = (COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, 0);
+                    args.KeyEventKind(&mut kind)?;
+                    args.VirtualKey(&mut code)?;
+                    if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                        && code == u32::from(b'W')
+                        && GetKeyState(VK_CONTROL.0.into()) < 0
+                    {
+                        args.SetHandled(true)?;
+                        let _ = proxy.send_event(Event::Popup(id, News::Closed));
+                    }
+                    Ok(())
+                })),
+                &mut 0,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_popup_names_its_site_first() {
+        let google = "https://accounts.google.com/o/oauth2/v2/auth?client_id=1";
+        assert_eq!(caption(google, "Sign in"), "accounts.google.com · Sign in");
+        assert_eq!(caption(google, " \n"), "accounts.google.com");
+        assert_eq!(caption("http://example.org/", ""), "http://example.org");
+        assert_eq!(caption(BLANK, "accounts.google.com"), "floe");
+        let long = format!(
+            "https://accounts.google.com.{}.evil.example/",
+            "a".repeat(50)
+        );
+        let shown = caption(&long, "Google");
+        assert!(shown.starts_with('…') && shown.contains(".evil.example · Google"));
+        assert!(!shown.contains("google.com"));
+    }
+
+    #[test]
+    fn a_popup_fits_the_screen() {
+        let room = (1440., 860.);
+        assert_eq!(fit(Some((500., 600.)), room), (500., 600.));
+        assert_eq!(fit(Some((1., 1.)), room), (360., 320.));
+        assert_eq!(fit(Some((9000., 9000.)), room), room);
+        assert_eq!(fit(Some((0., 0.)), room), fit(None, room));
+        // A screen smaller than the minimum must not panic.
+        assert_eq!(fit(None, (100., 100.)), (360., 320.));
+    }
+
+    #[test]
+    fn a_popup_opens_only_web_pages() {
+        for url in ["", BLANK, "https://appleid.apple.com/auth/authorize"] {
+            assert!(allowed(url), "{url}");
+        }
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "https://user:pass@example.org/",
+        ] {
+            assert!(!allowed(url), "{url}");
+        }
+    }
+}

@@ -4,7 +4,7 @@ use floe::filter::Filter;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags as Flags};
 use objc2_foundation::{NSError, NSString};
-use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore};
+use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKUserContentController};
 use std::{ptr::NonNull, rc::Rc};
 use wry::{WebView, WebViewExtMacOS};
 
@@ -143,12 +143,23 @@ pub fn shortcuts(_: &WebView, proxy: Proxy) -> Result<()> {
         if flags.contains(Flags::Command)
             && !flags.intersects(Flags::Option | Flags::Shift | Flags::Control)
         {
+            let popup = super::popup::owner(e);
             if let Some(action) = e
                 .charactersIgnoringModifiers()
                 .and_then(|s| s.to_string().chars().next())
                 .and_then(super::shortcut)
             {
-                let _ = proxy.send_event(Event::Command(action));
+                // The other shortcuts belong to the main window.
+                let event = match (popup, action) {
+                    (Some(id), super::Command::CloseActive) => {
+                        Event::Popup(id, super::popup::News::Closed)
+                    }
+                    (Some(_), action) if !matches!(action, super::Command::Quit) => {
+                        return event.as_ptr()
+                    }
+                    (_, action) => Event::Command(action),
+                };
+                let _ = proxy.send_event(event);
                 return std::ptr::null_mut();
             }
         }
@@ -185,7 +196,8 @@ fn trackpad(proxy: Proxy) -> Result<()> {
         let e = unsafe { event.as_ref() };
         let phase = e.phase();
         let mut gesture = active.borrow_mut();
-        if !e.hasPreciseScrollingDeltas()
+        if super::popup::owner(e).is_some()
+            || !e.hasPreciseScrollingDeltas()
             || !e.momentumPhase().is_empty()
             || phase.contains(Phase::Cancelled)
             || e.modifierFlags()
@@ -226,7 +238,11 @@ fn rim(proxy: Proxy) -> Result<()> {
     let near = std::cell::Cell::new(false);
     let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
         // AppKit provides a valid event for the duration of the callback.
-        let x = unsafe { event.as_ref() }.locationInWindow().x;
+        let e = unsafe { event.as_ref() };
+        if super::popup::owner(e).is_some() {
+            return event.as_ptr();
+        }
+        let x = e.locationInWindow().x;
         if let Some(on) = crossed(near.get(), x) {
             near.set(on);
             let _ = proxy.send_event(Event::Rim(on));
@@ -322,6 +338,28 @@ fn deliberate_horizontal_strokes() {
     }
 }
 
+/// Bare WKWebView omits Version/Safari, which can select basic search and which
+/// Google refuses to sign in. Advertise desktop WebKit on page views only.
+/// WebKit does not implement Chromium client hints.
+pub const DESKTOP: &str = concat!(
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ",
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+);
+
+thread_local! {
+    /// The compiled list. A popup loads as soon as it exists and cannot wait.
+    static RULES: std::cell::RefCell<Option<Retained<WKContentRuleList>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Block requests in a popup. Its tab has compiled the list before.
+pub fn block(controller: &WKUserContentController) -> Result<()> {
+    RULES.with_borrow(|rules| {
+        let rules = rules.as_ref().ok_or("Content rules are not ready")?;
+        unsafe { controller.addContentRuleList(rules) };
+        Ok(())
+    })
+}
+
 pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> Result<()> {
     let main = MainThreadMarker::new().ok_or("WebKit requires the main thread")?;
     // WKWebView and its content controller are used only on the main
@@ -333,6 +371,7 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
             let success = !list.is_null() && error.is_null();
             if success {
                 controller.addContentRuleList(&*list);
+                RULES.set(Retained::retain(list));
             }
             let _ = proxy.send_event(Event::Ready(id, success));
         });

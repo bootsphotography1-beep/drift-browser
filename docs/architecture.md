@@ -8,8 +8,18 @@ Each window has a local chrome view, zero to four visible page views, and one op
 
 - The local document allows one initial navigation. WebView2 reports its in-memory HTML as a data URL. The local content security policy forbids network assets, frames, forms and base URL changes. Tab titles and labels go into text nodes. Only local documents can submit browser commands.
 - Native callbacks post events to Tao. A page can report only document readiness, focus, scroll, media activity and possible edits. Treat these as untrusted hints. A report is scoped to its source tab. A hidden view cannot take focus. Remote documents never receive the local command handler.
-- Navigation accepts HTTP and HTTPS without embedded credentials. Explicit searches use Google unless Settings names Bing, DuckDuckGo or Brave. floe sends no suggestions while typing. Page-initiated pop-ups and downloads are disabled in this scaffold. The engine owns certificates, site storage, process isolation and web compatibility. Each container has a dedicated persistent profile.
+- Navigation accepts HTTP and HTTPS without embedded credentials. Explicit searches use Google unless Settings names Bing, DuckDuckGo or Brave. floe sends no suggestions while typing. Page-initiated downloads are disabled in this scaffold. A page can open a window only for a click or a key press. The engine owns certificates, site storage, process isolation and web compatibility. Each container has a dedicated persistent profile.
 - The library contains state and policy modules. A workspace always has a tab. Each workspace owns one to four distinct visible tab IDs including the active tab. Selecting another visible pane preserves their order. Selecting a hidden tab replaces the focused pane. Closing the last tab creates a fresh blank tab. Pins affect presentation within a workspace.
+
+### Windows opened by a page
+
+`popup.rs` handles `window.open()`, which "Sign in with Google" and "Sign in with Apple" depend on. A popup is a small native window attached to the main one. It shares the store of its container, the browser identity, the request filter and `window.opener` with its tab. It has no address bar, so its title starts with the host. It closes on `window.close()`, with its tab, and before its container is erased. A tab that waits for a popup is not put to sleep.
+
+- **macOS** asks for the view inside `createWebViewWithConfiguration`. `Host` is the UI delegate of every page and popup. It builds the view from the configuration WebKit passes and replaces only the content controller, whose scripts report to the tab. It passes every other delegate call on to wry, which has no `webViewDidClose:`.
+- **Windows** defers `NewWindowRequested`. The event loop then builds the window in the environment and profile of the tab and hands it over with `SetNewWindow`.
+- A link with `target=_blank` opens a tab. A `window.open()` without a size opens a tab that keeps its opener on Windows, and a larger popup on macOS.
+
+`tools/perf.py --popups` and `tools/macos-popups.sh` press the buttons of `tools/fixtures/site.html` in the real app on each system.
 
 ## Chrome and window layout
 
