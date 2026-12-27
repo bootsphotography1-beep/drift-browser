@@ -162,7 +162,10 @@ class App:
         return r["result"].get("value")
 
     def check(self, condition):
-        wait_for(lambda: self.js(condition))
+        try:
+            wait_for(lambda: self.js(condition))
+        except TimeoutError as error:
+            raise TimeoutError(condition) from error
 
     def snap(self, name):
         data = self.rpc("Page.captureScreenshot")["data"]
@@ -448,11 +451,28 @@ def key(app, name, code, text=""):
     )
 
 
-def click(app, selector):
-    x, y = app.js(
-        f"(()=>{{const r=document.querySelector({json.dumps(selector)}).getBoundingClientRect();"
-        "return [r.x+r.width/2,r.y+r.height/2]})()"
+def settings_ready(app):
+    app.check(
+        "active().url==='floe:settings' && settings.isConnected && "
+        "settings.querySelector('.line')?.offsetHeight > 0 && floeCurve.resting && !wiping"
     )
+    app.js("document.fonts.ready.then(()=>1)")
+
+
+def click(app, selector):
+    # Wait for a real hit target, including trays that scroll as they expand.
+    point = """(async selector=>{
+      const b=document.querySelector(selector);
+      if(!b || b.closest('.more')?.getAnimations().length) return null;
+      const r=b.getBoundingClientRect();
+      await new Promise(requestAnimationFrame);
+      const s=b.getBoundingClientRect(), x=s.x+s.width/2, y=s.y+s.height/2;
+      return r.x===s.x && r.y===s.y && b.contains(document.elementFromPoint(x,y)) ? [x,y] : null;
+    })"""
+    try:
+        x, y = wait_for(lambda: app.js(f"{point}({json.dumps(selector)})"))
+    except TimeoutError as error:
+        raise TimeoutError(selector) from error
     for kind in ("mousePressed", "mouseReleased"):
         app.rpc(
             "Input.dispatchMouseEvent",
@@ -579,9 +599,9 @@ def handoff(exe, url):
         try:
             reach_setup(app)
             app.check("!document.querySelector('#letter .begin').inert")
-            for selector in (".begin .btn", ".next", ".next"):
+            for page, selector in enumerate((".begin .btn", ".next", ".next"), 1):
                 click(app, "#letter " + selector)
-                app.check("!leaves.blowing")
+                app.check(f"letterUI.at==={page} && !leaves.blowing")
             app.check(
                 "letterUI.at===3 && document.activeElement.matches('.blank input')"
             )
@@ -681,7 +701,7 @@ def ui(exe, url):
                 "PASS intro skip, setup, solid material, appearance, blank focus, no outline around the window"
             )
             j("send('settings')")
-            app.check("active().url==='floe:settings'")
+            settings_ready(app)
             drawn = {
                 x: faces(app, x)
                 for x in (
@@ -702,7 +722,7 @@ def ui(exe, url):
                 ("pencil", "Klee One"),
             ):
                 j(f"choose('font','{k}')")
-                app.check(f"state.prefs.font==='{k}'")
+                app.check(f"state.prefs.font==='{k}' && root.dataset.font==='{k}'")
                 app.js("document.fonts.ready.then(()=>1)")
                 got = faces(app, ".tab.active .label")
                 assert len(got) == 1 and got[0].startswith(name), got
@@ -843,10 +863,7 @@ def craft(exe, url):
             app.attach()
             j("choose('appearance','dark')")
             j("send('settings')")
-            app.check(
-                "active().url==='floe:settings' && settings.isConnected && "
-                "settings.querySelector('.line').offsetHeight > 0 && floeCurve.resting"
-            )
+            settings_ready(app)
             columns = """(()=>{const l=[...settings.querySelectorAll('.line')].filter(n=>n.offsetHeight&&!n.closest('.shut'));
               const x=(f)=>[...new Set(l.map(n=>Math.round(f(n)*4)/4))];
               return [l.length,x(n=>n.children[0].getBoundingClientRect().x),x(n=>n.children[1].getBoundingClientRect().x),
@@ -857,15 +874,8 @@ def craft(exe, url):
               return h.top-p.top>=20 && document.elementFromPoint(h.x+20,h.y+h.height/2)===settings.querySelector('h1')})()"""
             assert j(title)
             click(app, ".set [data-row=theme] .line")
-            # Check the hit target after expansion. Under parallel load the
-            # grid can still be moving when a fixed 400 ms sleep ends.
             ink = ".set [data-row=theme].open [data-v=bengara]"
-            app.check(f"""(()=>{{
-              const b=document.querySelector('{ink}');
-              if(!b || b.closest('.more').getAnimations().length) return false;
-              const r=b.getBoundingClientRect();
-              return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
-            }})()""")
+            app.check("!!settings.querySelector('[data-row=theme].open')")
             assert j("settings.querySelectorAll('.row.open').length===1")
             j(
                 "window.wipes=0;const was=document.startViewTransition.bind(document);document.startViewTransition=f=>{wipes++;return was(f)}"
@@ -878,7 +888,7 @@ def craft(exe, url):
             time.sleep(0.2)
             assert j(title), "the title is cut off after scrolling"
             click(app, '.set [data-box=""] .line')
-            time.sleep(0.45)
+            app.check("document.activeElement.matches('.set .open .boxform input')")
             assert j("settings.querySelectorAll('.row.open').length===1")
             app.rpc("Input.insertText", text="Work")
             click(app, '.set [data-box=""] [data-hue=moss]')
@@ -1176,6 +1186,59 @@ def stores(exe, url):
         )
 
 
+def google(exe, _url):
+    """Opt-in live search. Allow time for a person to handle consent or verification."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        try:
+            app.attach()
+            app.check("scenic && !!document.querySelector('.start input')")
+            app.js("""(()=>{const field=document.querySelector('.start input');
+              field.value='drift ice season';field.form.requestSubmit()})()""")
+            app.check("active().url.startsWith('https:') && !active().loading")
+            with urllib.request.urlopen(f"http://127.0.0.1:{app.port}/json/list") as r:
+                link = next(
+                    p["webSocketDebuggerUrl"] for p in json.load(r)
+                    if p["type"] == "page" and p["url"].startswith("https:")
+                )
+            shell = app.ws
+            app.ws = websocket.create_connection(link, suppress_origin=True, timeout=20)
+            try:
+                probe = """(()=>({
+                  path:location.origin+location.pathname, ua:navigator.userAgent,
+                  hints:navigator.userAgentData?.toJSON(),
+                  field:document.querySelector('textarea[name=q]')?.value,
+                  headings:[...document.querySelectorAll('#search h3')].filter(h=>h.offsetWidth).length,
+                  controllers:document.querySelectorAll('[jscontroller]').length
+                }))()"""
+                last_path = None
+                deadline = time.monotonic() + 150
+                while time.monotonic() < deadline:
+                    data = app.js(probe)
+                    if data["path"] != last_path:
+                        print(data, flush=True)
+                        last_path = data["path"]
+                    if (
+                        last_path == "https://www.google.com/search"
+                        and data.get("field") == "drift ice season"
+                        and data["headings"] >= 2 and data["controllers"] > 0
+                        and data.get("hints", {}).get("mobile") is False
+                        and "Chrome/" in data["ua"]
+                    ):
+                        app.snap("target/google-results")
+                        print("PASS modern desktop Google Search", data)
+                        break
+                    time.sleep(1)
+                else:
+                    raise TimeoutError(f"No verified desktop results: {data}")
+            finally:
+                app.ws.close()
+                app.ws = shell
+            app.close()
+        finally:
+            app.cleanup()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", default="target/release/floe.exe")
@@ -1191,6 +1254,7 @@ def main():
     parser.add_argument("--icons", action="store_true")
     parser.add_argument("--craft", action="store_true")
     parser.add_argument("--stores", action="store_true")
+    parser.add_argument("--google", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
@@ -1199,7 +1263,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google)
         if getattr(args, f.__name__)
     ]
     if chosen:

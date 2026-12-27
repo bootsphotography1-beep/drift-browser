@@ -75,7 +75,7 @@ fn main() {
     fs::write(out.join("chrome.html"), html).unwrap();
 
     #[cfg(windows)]
-    {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=assets/floe.rc");
         println!("cargo:rerun-if-changed=assets/icons/floe.ico");
         println!("cargo:rerun-if-changed=assets/icons/floe-dark.ico");

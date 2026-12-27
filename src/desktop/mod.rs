@@ -360,6 +360,9 @@ impl Shell {
         #[cfg(windows)]
         let builder = {
             use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
+            // Evergreen supplies a matching desktop Chrome token and Chromium
+            // UA-CH metadata. Setting CoreWebView2Settings.UserAgent can clear
+            // Sec-CH-UA and navigator.userAgentData, including in containers.
             if let Some(key) = profile {
                 context = platform::container_context(key)?;
                 platform::browser(&mut context).with_profile_name(platform::profile_name(key))
@@ -370,7 +373,13 @@ impl Shell {
         #[cfg(target_os = "macos")]
         let builder = {
             use wry::WebViewBuilderExtDarwin;
-            let builder = WebViewBuilder::new();
+            // Bare WKWebView omits Version/Safari, which can select basic
+            // search. Advertise desktop WebKit on page views only. WebKit
+            // does not implement Chromium client hints.
+            let builder = WebViewBuilder::new().with_user_agent(concat!(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ",
+                "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+            ));
             match profile {
                 Some(key) => builder.with_data_store_identifier(key),
                 None => builder,

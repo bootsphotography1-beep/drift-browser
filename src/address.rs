@@ -30,6 +30,10 @@ pub fn resolve(input: &str, engine: Search) -> Option<Url> {
         }
         let mut search = Url::parse(engine.page()).ok()?;
         search.query_pairs_mut().append_pair("q", text);
+        if engine == Search::Google {
+            // Request UTF-8 without overriding the user's locale or result mode.
+            search.query_pairs_mut().append_pair("ie", "UTF-8");
+        }
         search
     };
     permitted(&url).then_some(url)
@@ -60,18 +64,25 @@ mod tests {
     }
 
     #[test]
-    fn search_is_one_query_parameter() {
+    fn google_keeps_terms_in_one_utf8_parameter() {
         let url = resolve("rust & webkit #1").unwrap();
         assert_eq!(
             url.as_str(),
-            "https://www.google.com/search?q=rust+%26+webkit+%231"
+            "https://www.google.com/search?q=rust+%26+webkit+%231&ie=UTF-8"
         );
+        let url = resolve("雪 + ice &gbv=1").unwrap();
+        let pairs: Vec<_> = url.query_pairs().collect();
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0].1, "雪 + ice &gbv=1");
     }
 
     #[test]
     fn every_engine_receives_the_same_terms() {
         for (engine, page) in [
-            (Search::Google, "https://www.google.com/search?q=two+words"),
+            (
+                Search::Google,
+                "https://www.google.com/search?q=two+words&ie=UTF-8",
+            ),
             (Search::Bing, "https://www.bing.com/search?q=two+words"),
             (Search::Duckduckgo, "https://duckduckgo.com/?q=two+words"),
             (Search::Brave, "https://search.brave.com/search?q=two+words"),

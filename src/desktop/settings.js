@@ -86,8 +86,12 @@ function openRow(row, open = !row.classList.contains("open")) {
   more.inert = !open;
   if (open) {
     (more.querySelector("input") || more.querySelector("[tabindex='0']"))?.focus({ preventScroll: true });
-    // The opened part grows for 280 ms. Follow it when it would leave the window.
-    setTimeout(() => row.isConnected && row.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" }), 290);
+    // Wait for both trays when switching rows. A closed tray must never steal scroll.
+    const motion = [...settings.querySelectorAll(".more")].flatMap((tray) => tray.getAnimations());
+    Promise.allSettled(motion.map((animation) => animation.finished)).then(() => {
+      if (row.isConnected && !more.inert && row.contains(document.activeElement))
+        row.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
+    });
   }
 }
 settings.addEventListener("click", (e) => {

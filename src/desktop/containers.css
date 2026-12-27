@@ -3,11 +3,11 @@
 .drop { position: absolute; z-index: 21; visibility: hidden }
 /* The slab has the size that can be seen. The words above it are only cut. */
 .slab { position: absolute; left: 0; top: 0; isolation: isolate }
-.slab .ice { --tint: color-mix(in srgb, var(--raised) 66%, transparent); --fog: 18px }
+.slab .ice { --tint: color-mix(in srgb, var(--raised) 80%, transparent); --fog: 18px }
 .slab .frost { --edge: 0px; mask: none }
 .slab .lens { display: none }
 .palette .slab .ice { --tint: var(--raised) }
-.panel { position: relative; border: 1px solid transparent; border-radius: 14px; overflow: hidden }
+.panel { position: relative; border: 1px solid transparent; border-radius: 15px; overflow: hidden }
 .ls, .fm { position: absolute; inset: 0 0 auto; margin: 6px 0; font: var(--fw) 14px/20px var(--fu) }
 .ls { padding: 0 6px; overflow: hidden auto; scrollbar-width: none }
 .o, .cap { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border-radius: 8px; text-align: left }

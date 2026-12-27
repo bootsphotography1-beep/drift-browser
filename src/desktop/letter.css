@@ -56,7 +56,7 @@
   will-change: opacity;
 }
 #letter .sheet > .ice {
-  --tint: color-mix(in srgb, var(--canvas) 66%, transparent);
+  --tint: color-mix(in srgb, var(--canvas) 72%, transparent);
   --fog: 20px;
   --clear: 6%; /* the rim is wide here, and lets the sunset through */
 }

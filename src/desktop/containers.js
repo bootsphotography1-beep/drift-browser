@@ -105,6 +105,8 @@ const containers = (() => {
     const v = p.value,
       f = morph.value,
       t = clamp(v),
+      // The row sits inside six pixels of padding and a one-pixel border.
+      radius = mix(8, 8 + PAD + 1, t).toFixed(1) + "px",
       tall = mix(size.list, size.form, f),
       full = Math.max(size.list, size.form);
     put(n, { visibility: v > 0.004 ? "visible" : "hidden" });
@@ -124,12 +126,12 @@ const containers = (() => {
       transform: at2(cut[3], cut[0]),
       width: Math.max(0, size.w - cut[1] - cut[3]) + "px",
       height: Math.max(0, full - cut[0] - cut[2]) + "px",
-      borderRadius: mix(8, 14, t).toFixed(1) + "px",
+      borderRadius: radius,
     });
     slab.style.setProperty("--on", reduced() ? t : clamp(t * 6).toFixed(3));
     put(panel, {
       height: full + "px",
-      clipPath: `inset(${cut.map((c) => Math.max(0, c).toFixed(2) + "px").join(" ")} round ${mix(8, 14, t).toFixed(1)}px)`,
+      clipPath: `inset(${cut.map((c) => Math.max(0, c).toFixed(2) + "px").join(" ")} round ${radius})`,
       opacity: reduced() ? t : clamp(t * 6),
     });
     // The name travels between the label and its row. It is never there twice.
