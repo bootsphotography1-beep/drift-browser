@@ -171,7 +171,7 @@ enum Command {
     Sidebar,
     Layout(Vec<Placement>),
     DropTab(TabId),
-    DragStart,
+    Unsplit(TabId),
     Settings,
     Preferences(Preferences),
     Replay,
@@ -205,6 +205,7 @@ fn shortcut(c: char) -> Option<Command> {
         'W' => Command::CloseActive,
         'R' => Command::Reload,
         'S' => Command::Sidebar,
+        'D' => Command::Split,
         'Q' => Command::Quit,
         _ => return None,
     })
@@ -283,8 +284,6 @@ struct Page {
     frame: platform::Frame,
     #[cfg(windows)]
     last_sample: Option<Instant>,
-    #[cfg(target_os = "macos")]
-    route: Proxy,
     view: WebView,
     ready: bool,
     revealed: bool,
@@ -337,7 +336,6 @@ struct Shell {
     prefs: Preferences,
     menu: Option<Menu>,
     material: Option<platform::Material>,
-    detached: bool,
     startup_url: Option<String>,
 }
 
@@ -412,13 +410,11 @@ impl Shell {
             });
         let view = builder.build_as_child(&self.window)?;
         platform::verify_store(&view, profile)?;
-        platform::install(&view, self.filter.clone(), route.clone(), id)?;
+        platform::install(&view, self.filter.clone(), route, id)?;
         Ok(Page {
             frame: platform::Frame::new(&view)?,
             #[cfg(windows)]
             last_sample: None,
-            #[cfg(target_os = "macos")]
-            route,
             view,
             ready: false,
             revealed: false,
@@ -490,12 +486,10 @@ impl Shell {
     }
 
     fn persist(&self) -> Result<()> {
-        if !self.detached {
-            if let Err(err) = session::save(&self.model) {
-                eprintln!("floe: session save failed: {err}");
-                self.chrome
-                    .evaluate_script("window.notice('Session changes could not be saved.')")?;
-            }
+        if let Err(err) = session::save(&self.model) {
+            eprintln!("floe: session save failed: {err}");
+            self.chrome
+                .evaluate_script("window.notice('Session changes could not be saved.')")?;
         }
         Ok(())
     }
@@ -555,7 +549,6 @@ impl Shell {
     fn near(&self) -> impl Iterator<Item = &floe::model::Workspace> {
         let here = self.model.current().id;
         let swipes = self.prefs.tab_position == preferences::TabPosition::Top
-            && !self.detached
             && platform::containers(&self.chrome);
         (self.model.workspaces.iter()).filter(move |w| swipes && w.id != here)
     }
@@ -590,8 +583,8 @@ impl Shell {
             "current": ws.id, "active": ws.active, "panes": self.visible(),
             "slots": layout::slots(self.visible().len()),
             "setup": self.setup, "prefs":self.prefs,
-            "material":self.material.is_some(),"containers":supported && !self.detached,
-            "detached":self.detached, "menu":menu, "near": near.collect::<Vec<_>>(),
+            "material":self.material.is_some(),"containers":supported,
+            "menu":menu, "near": near.collect::<Vec<_>>(),
             "mac": cfg!(target_os="macos"),
             "maximized": self.window.is_maximized(),
             "spaces": self.model.workspaces.iter().filter(|s|supported || s.profile.is_none()).map(|s| json!([s.id, s.name, s.color, s.tabs.len()])).collect::<Vec<_>>(),
@@ -609,11 +602,8 @@ impl Shell {
     }
 
     fn save_icons(&self) {
-        // A detached window's tabs are not part of the saved session.
-        if !self.detached {
-            if let Err(err) = self.icons.save() {
-                eprintln!("floe: icons were not saved: {err}");
-            }
+        if let Err(err) = self.icons.save() {
+            eprintln!("floe: icons were not saved: {err}");
         }
     }
 
@@ -949,10 +939,7 @@ impl Shell {
             }
             Command::EditContainer(id, name, color) => {
                 let name = name.trim();
-                if !self.detached
-                    && !name.is_empty()
-                    && floe::model::COLORS.contains(&color.as_str())
-                {
+                if !name.is_empty() && floe::model::COLORS.contains(&color.as_str()) {
                     if let Some(ws) = self.model.workspaces.iter_mut().find(|w| w.id == id) {
                         ws.name = name.chars().take(40).collect();
                         ws.color = color;
@@ -964,7 +951,7 @@ impl Shell {
                 if self.closed.as_ref().is_some_and(|(ws, _)| *ws == id) {
                     self.closed = None;
                 }
-                if !self.detached && platform::containers(&self.chrome) {
+                if platform::containers(&self.chrome) {
                     if let Some(ws) = self
                         .model
                         .workspaces
@@ -1011,11 +998,9 @@ impl Shell {
             | Command::Motion(_)
             | Command::Peek(_)
             | Command::Sky(_) => {}
-            Command::DragStart =>
-            {
-                #[cfg(target_os = "macos")]
-                if floe::wield::enabled() {
-                    self.chrome.evaluate_script("window.previewWindow()")?;
+            Command::Unsplit(id) => {
+                if self.model.unsplit(id) {
+                    self.sync()?;
                 }
             }
             Command::DropTab(id) => {
@@ -1154,7 +1139,7 @@ impl Shell {
             }
             Command::AddWorkspace(name, color) => {
                 let name = name.trim();
-                if !self.detached && platform::containers(&self.chrome) && !name.is_empty() {
+                if platform::containers(&self.chrome) && !name.is_empty() {
                     let id = self.model.add_workspace(name.chars().take(40).collect());
                     if let Some(ws) = self.model.workspaces.iter_mut().find(|w| w.id == id) {
                         if let Some(color) =
@@ -1413,56 +1398,10 @@ fn new_shell(
         placed: Vec::new(),
         prefs,
         material,
-        detached: false,
         menu: None,
         setup: !prefs.onboarded,
         startup_url,
     })
-}
-
-#[cfg(target_os = "macos")]
-fn detach(source: &mut Shell, id: TabId, target: &EventLoopWindowTarget<Message>) -> Result<Shell> {
-    let tab = source
-        .model
-        .current()
-        .tabs
-        .iter()
-        .find(|t| t.id == id)
-        .ok_or("Unknown tab")?
-        .clone();
-    let mut child = new_shell(
-        target,
-        source.proxy.sender.clone(),
-        Browser::from_tab(tab),
-        None,
-    )?;
-    child.detached = true;
-    child.setup = false;
-    let ws = &mut child.model.workspaces[0];
-    ws.profile = source.model.current().profile;
-    ws.name = source.model.current().name.clone();
-    ws.color = source.model.current().color.clone();
-    // Move the live WKWebView itself, including unsaved form state and history.
-    if let Some(page) = source.pages.get(&id) {
-        page.frame.transfer(&child.chrome)?;
-        page.route.target.set(child.window.id());
-    }
-    if let Some(page) = source.pages.remove(&id) {
-        child.pages.insert(id, page);
-    }
-    if let Some(snapshot) = source.snapshots.remove(&id) {
-        child.snapshots.insert(id, snapshot);
-    }
-    if !source.model.tab(id).is_some_and(|t| t.pinned) {
-        source.model.close(id);
-    } else if source.model.panes().contains(&id) {
-        source.model.new_tab(BLANK.into());
-    }
-    if let Err(e) = source.sync() {
-        eprintln!("Could not refresh source window: {e}");
-    }
-    trace("transferred tab to native window for Wield");
-    Ok(child)
 }
 
 pub fn run() -> Result<()> {
@@ -1481,7 +1420,7 @@ pub fn run() -> Result<()> {
     platform::shortcuts(&first.chrome, shortcuts.clone())?;
     let mut shells = HashMap::from([(first.window.id(), first)]);
     let mut next = Instant::now() + TICK;
-    events.run(move |event, _target, flow| {
+    events.run(move |event, _, flow| {
         if Instant::now() >= next {
             next = Instant::now() + TICK;
             for shell in shells.values_mut() {
@@ -1571,48 +1510,9 @@ pub fn run() -> Result<()> {
                 }
             }
             TaoEvent::UserEvent((window_id, event)) => {
-                #[cfg(target_os = "macos")]
-                let at_cap = shells.len() >= MAX_PANES;
-                if let Event::Command(Command::DeleteContainer(id)) = event {
-                    if let Some(owner) = shells.get(&window_id) {
-                        let profile = owner
-                            .model
-                            .workspaces
-                            .iter()
-                            .find(|w| w.id == id)
-                            .and_then(|w| w.profile);
-                        if shells
-                            .values()
-                            .any(|s| s.detached && s.model.current().profile == profile)
-                        {
-                            let _ = owner.chrome.evaluate_script(
-                                "window.notice('Close this container’s other windows first.')",
-                            );
-                            return;
-                        }
-                    }
-                }
                 let Some(shell) = shells.get_mut(&window_id) else {
                     return;
                 };
-                #[cfg(target_os = "macos")]
-                if let Event::Command(Command::DropTab(id)) = event {
-                    if !shell.setup && floe::wield::enabled() {
-                        if at_cap {
-                            let _ = shell.chrome.evaluate_script(
-                                "window.notice('Four windows are open. Close one to split again.')",
-                            );
-                            return;
-                        }
-                        match detach(shell, id, _target) {
-                            Ok(child) => {
-                                shells.insert(child.window.id(), child);
-                                return;
-                            }
-                            Err(error) => eprintln!("floe: {error}. Using in-window split."),
-                        }
-                    }
-                }
                 if matches!(event, Event::Command(Command::Motion(_))) {
                     *flow = ControlFlow::Poll;
                 }
@@ -1673,6 +1573,7 @@ mod tests {
         assert!(matches!(shortcut('k'), Some(Command::Palette)));
         assert!(matches!(shortcut('L'), Some(Command::Address)));
         assert!(matches!(shortcut('q'), Some(Command::Quit)));
+        assert!(matches!(shortcut('d'), Some(Command::Split)));
         assert!(shortcut('V').is_none());
     }
 }

@@ -36,21 +36,20 @@ Use ⌘ on macOS or Ctrl on Windows.
 | ⌘/Ctrl + L | Edit the address or search. Google is the default |
 | ⌘/Ctrl + T / W | Open / close a tab |
 | ⌘/Ctrl + R | Reload |
+| ⌘/Ctrl + D | Open or exit Split View |
 | ⌘/Ctrl + S | Hide or dock the sidebar. Point at the left edge to float it over the page |
 | ⌘/Ctrl + , | Open Settings |
 | ↑ / ↓, Enter, Esc | Select, run or dismiss a command |
 
 Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a short film leads into setup. In the film, a gust of cherry blossom turns floe into 流氷 and the camera flies through it to a sunset. Skip it at any time, or watch it again from **Replay setup** in Settings.
 
-Setup opens with a short poem, one line at a time, and then asks two things while petals and leaves blow the pages over: one of six Japanese inks, and Side or Top tabs. The last page reads “take me to” and opens whatever you type. Everything else is in Settings: light, dark or system appearance, the font (the system's own, Work Sans, Literata or Klee One), frosted glass or solid paper, and the search engine (Google, Bing, DuckDuckGo or Brave). With side tabs, the sidebar can float over the page, which keeps the viewport still, or make room for itself. The answer to “Heard about floe” is optional and stays on this device.
+Setup opens with a short poem, one line at a time, and then asks two things while petals and leaves blow the pages over: one of six Japanese inks, and Side or Top tabs. The last page reads “take me to” and opens whatever you type. Everything else is in Settings: light, dark or system appearance, the font (the system's own, Work Sans, Literata or Klee One), frosted glass or solid paper, how clear the glass is, and the search engine (Google, Bing, DuckDuckGo or Brave). With side tabs, the sidebar can float over the page, which keeps the viewport still, or make room for itself. The answer to “Heard about floe” is optional and stays on this device.
 
 Every tab shows the icon of its site, or a globe when the site has none. Start opens alongside Google, Wikipedia and YouTube. Those three tabs stay asleep until selected. With side tabs, click the container's name above the tab list to switch, create or edit containers. With top tabs, containers sit at the left of the strip: click one, press ← or → on it, or swipe sideways with two fingers over the strip. Click the current one for its menu. Each container has its own tabs, pins, splits and sign-ins. Personal keeps the existing profile. Additional profiles require macOS 14+ or a compatible WebView2 runtime. The menu and Settings both let you rename and recolor containers or delete an added container and its site data.
 
 Hover a tab to pin it, right-click to toggle its pin or use the palette. To transfer a tab, choose **Move to … and reload**. The next visit uses the destination’s sign-ins. Drag an empty part of the navigation row to move the window.
 
-Drag a tab from either tab bar onto the page to split the view. Two tabs sit side by side. A third splits the right side, and a fourth forms a grid. Close a pane to make room for another. Hover over the gap or focus it with Tab to reveal the grip. Drag to resize, use the arrow keys or double-click to center. The command palette also opens or exits Split View.
-
-On macOS with Wield running and window management enabled, a drag detaches the tab into a new native window. Wield chooses its position. The palette still opens an in-window split. floe can open up to four native windows this way.
+Split View tiles pages side by side inside the floe window. Press ⌘/Ctrl + D, use the split button, choose **Split with …** in the palette, press the split button on a tab’s row, or drag a tab onto the page. A third tab splits the right side, and a fourth forms a grid. A ring marks the page that has the keyboard. Drag the grip between pages to resize them, focus it with Tab and use the arrow keys, or double-click to center it. To leave, press ⌘/Ctrl + D again. The split button on a tab’s row takes out only that page. Its tab stays open.
 
 floe unloads eligible hidden tabs after two minutes or when more than two are hidden. The command palette labels sleeping tabs. The built-in [starter list](assets/blocklist.txt) blocks a small set of advertising and tracking hosts.
 

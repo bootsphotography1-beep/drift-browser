@@ -29,8 +29,8 @@
 .clarity input::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 6px;
-  background: linear-gradient(90deg, var(--line), var(--accent));
-  box-shadow: inset 0 0 0 1px var(--line);
+  background: linear-gradient(90deg, var(--stroke), var(--accent));
+  box-shadow: inset 0 0 0 1px var(--stroke);
 }
 .clarity input::-webkit-slider-thumb {
   appearance: none;
@@ -39,7 +39,7 @@
   margin-top: -8px;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 0 0 1px var(--line), 0 2px 6px var(--shadow);
+  box-shadow: 0 0 0 1px var(--stroke), 0 2px 6px var(--shadow);
   transition: transform 180ms var(--s);
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -56,15 +56,16 @@
 .toc [aria-current=true] { color: var(--ink) }
 /* The section in view rests on the same small slab as a tab does. */
 .toc button { position: relative }
-.toc i { position: absolute; inset: 0 0 auto; height: 34px; border-radius: 8px; background: linear-gradient(light-dark(#ffffffcf, #ffffff24), light-dark(#ffffff85, #ffffff12)); box-shadow: inset 0 1px color-mix(in srgb, var(--lift) 65%, transparent), inset 0 0 0 .75px light-dark(#ffffff7a, #ffffff14), 0 1px 2px color-mix(in srgb, var(--shadow) 45%, transparent); transform: translateY(calc(34px * var(--i))); transition: transform .28s var(--s) }
+.toc i { position: absolute; inset: 0 0 auto; height: 34px; border-radius: 8px; background: linear-gradient(light-dark(#ffffffcf, #ffffff24), light-dark(#ffffff85, #ffffff12)); box-shadow: inset 0 1px var(--stroke-top), inset 0 0 0 var(--hair) var(--stroke-slab), 0 1px 2px color-mix(in srgb, var(--shadow) 45%, transparent); transform: translateY(calc(34px * var(--i))); transition: transform .28s var(--s) }
 .set section + section { margin-top: 30px }
 .set h2 { margin: 0 0 4px; font: 600 13px/18px var(--fu); color: var(--muted) }
 .set section:first-child h2 { padding-top: 6px }
 /* A row that opens sinks into the sheet: a tray, a little wider than its line. */
-.row { position: relative; border-bottom: 1px solid var(--line); transition: border-color .28s var(--s) }
+.row { position: relative; border-bottom: 1px solid color-mix(in srgb, var(--line), var(--stroke-solid) calc(var(--drag, var(--solid)) * 100%)); transition: border-color .28s var(--s) }
+.row[style*="--drag"] { transition: none }
 .row::before {
-  content: ""; position: absolute; inset: 0 -14px; border-radius: 14px; pointer-events: none; opacity: 0; transition: opacity .28s var(--s);
-  background: light-dark(#1b233a0a, #00000038); box-shadow: inset 0 1px 3px light-dark(#1b233a24, #0008), inset 0 0 0 .75px var(--line), 0 1px var(--lift-low);
+  --drag: inherit; content: ""; position: absolute; inset: 0 -14px; border-radius: 14px; pointer-events: none; opacity: 0; transition: opacity .28s var(--s);
+  background: light-dark(#1b233a0a, #00000038); box-shadow: inset 0 1px 3px light-dark(#1b233a24, #0008), inset 0 0 0 calc(.75px + .25px * var(--drag, var(--solid))) color-mix(in srgb, var(--line), var(--stroke-solid) calc(var(--drag, var(--solid)) * 100%)), 0 1px var(--lift-low);
 }
 .row.open::before { opacity: 1 }
 .row.open, .row:has(+ .row.open) { border-color: transparent }
@@ -99,7 +100,7 @@
 .choice { position: relative; grid-template-columns: minmax(0, 1fr) 16px; height: 40px; padding: 0 12px; border-radius: 8px; color: var(--muted); transition: color .14s var(--s) }
 .choice[aria-checked=true] { color: var(--ink) }
 .choice .ck { color: var(--accent); stroke-width: 2.25 }
-.choices::before { content: ""; position: absolute; inset: 0 0 auto; height: 40px; border-radius: 8px; background: linear-gradient(light-dark(#ffffffcf, #ffffff21), light-dark(#ffffff85, #ffffff10)); box-shadow: inset 0 1px color-mix(in srgb, var(--lift) 65%, transparent), inset 0 0 0 .75px light-dark(#ffffff7a, #ffffff14), 0 1px 2px color-mix(in srgb, var(--shadow) 45%, transparent); transform: translateY(calc(40px * var(--i))); transition: transform .28s var(--s) }
+.choices::before { content: ""; position: absolute; inset: 0 0 auto; height: 40px; border-radius: 8px; background: linear-gradient(light-dark(#ffffffcf, #ffffff21), light-dark(#ffffff85, #ffffff10)); box-shadow: inset 0 1px var(--stroke-top), inset 0 0 0 var(--hair) var(--stroke-slab), 0 1px 2px color-mix(in srgb, var(--shadow) 45%, transparent); transform: translateY(calc(40px * var(--i))); transition: transform .28s var(--s) }
 .choices[style*="--i:-1"]::before, .choices[style*="--i: -1"]::before { opacity: 0 }
 .choice [data-face] { font-size: 16px }
 .set .inks { margin: 2px 0 16px calc(var(--ic) + var(--gap) - 12px) }

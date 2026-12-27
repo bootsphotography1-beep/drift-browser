@@ -545,7 +545,7 @@ function onWheel(e) {
 const swipes = (on) => (on ? sidebar.addEventListener : sidebar.removeEventListener).call(sidebar, "wheel", onWheel, { passive: false });
 
 window.containerStep = (step) => {
-  if (!state || state.setup || state.detached || state.menu || containers.on || mode || drag || held || last() < 1) return;
+  if (!state || state.setup || state.menu || containers.on || mode || drag || held || last() < 1) return;
   const next = boxAt() + step;
   if (next < 0 || next > last()) return;
   if (!across() && !reduced()) {
@@ -664,6 +664,5 @@ function showContainers(first) {
   );
   space.title = "Container, " + item[1];
   space.setAttribute("aria-label", space.title);
-  space.disabled = state.detached;
   if (named) sharpen(space.querySelector("span"), 1);
 }

@@ -58,7 +58,12 @@ function clarityLabel(value) {
 }
 // Keep pointer tracking local. Only commit to the host on change.
 let previewClarity = null;
-function paintClarity(value, surface = root) {
+// Solid paper paints balanced glass under borders that are fully solid.
+function paintClarity(value, surface = root, solid = value / 100) {
+  const own = surface.matches(".pane,.row") ? "--drag" : "--solid";
+  if (value === null) surface.style.removeProperty(own);
+  else surface.style.setProperty(own, solid);
+  if (surface.matches(".row,.lit,.slide,#field")) return;
   const amount = (value - 50) / 50;
   const shift = amount * (amount < 0 ? .4 : .18);
   // A non-inherited color leaves the settings rows out of style recalculation.
@@ -77,7 +82,7 @@ function paintClarity(value, surface = root) {
 }
 function updateChoices() {
   const clarity = previewClarity ?? prefs.clarity;
-  paintClarity(glass ? prefs.clarity : 50);
+  paintClarity(glass ? prefs.clarity : 50, root, glass ? prefs.clarity / 100 : 1);
   const selected = {
     clarity,
     appearance: prefs.appearance,
@@ -147,7 +152,7 @@ function wireChoices(view) {
   slider.oninput = () => {
     surfaces ??= state.setup
       ? view.querySelectorAll(".sheet > .ice")
-      : document.querySelectorAll(".mat, #surface, .pane.sheet, .start .ice, .slab .ice");
+      : document.querySelectorAll(".mat, #surface, .pane.sheet, .set .row, .start .ice, .slab .ice, .lit, #field, #dock .slide");
     previewClarity = slider.valueAsNumber;
     slider.setAttribute("aria-valuetext", clarityLabel(previewClarity));
     for (const surface of surfaces) paintClarity(previewClarity, surface);

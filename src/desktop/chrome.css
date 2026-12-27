@@ -40,27 +40,27 @@ body.mac {
   position: absolute;
   inset: 0 auto 0 0;
   width: 1px;
-  background: var(--line);
+  background: var(--stroke);
 }
 #mat-top {
   left: 0;
   right: 0;
   height: 44px;
-  box-shadow: inset 0 -1px var(--line);
+  box-shadow: inset 0 -1px var(--stroke);
 }
 .glass .mat {
   background: var(--glass-tint);
 }
 .glass #mat-side {
-  box-shadow: inset 0 1px var(--glass-edge);
+  box-shadow: inset 0 1px var(--stroke-edge);
 }
 .glass #mat-side i {
-  background: var(--glass-seam);
+  background: var(--stroke-seam);
 }
 .glass #mat-top {
   box-shadow:
-    inset 0 1px var(--glass-edge),
-    inset 0 -1px var(--glass-seam);
+    inset 0 1px var(--stroke-edge),
+    inset 0 -1px var(--stroke-seam);
 }
 .glass aside {
   --secondary: var(--glass-muted);
@@ -179,7 +179,7 @@ button svg:not(.dab),
   min-width: 0;
   border-radius: 10px;
   background: color-mix(in srgb, var(--ink) 5%, transparent);
-  box-shadow: inset 0 0 0 0.75px var(--line);
+  box-shadow: inset 0 0 0 var(--hair) var(--stroke);
   padding: 0 2px 0 12px;
   flex: 16;
   margin: 0 8px;
@@ -204,7 +204,7 @@ button svg:not(.dab),
   padding: 7px 14px;
   background: var(--raised);
   border-radius: 10px;
-  box-shadow: 0 1px 6px var(--shadow);
+  box-shadow: 0 0 0 var(--hair) var(--stroke), 0 1px 6px var(--shadow);
   pointer-events: none;
 }
 #panes > .stage {
@@ -370,7 +370,7 @@ aside {
   position: absolute;
   top: 0;
   left: 0;
-  background: var(--line);
+  background: var(--stroke);
   pointer-events: none;
 }
 .tab:focus-within {
@@ -420,12 +420,18 @@ aside {
 .regular .pin {
   right: 27px;
 }
+.act.tile {
+  right: 50px;
+}
+.pinned .act.tile {
+  display: none;
+}
 .tab:focus-within .act {
   opacity: 1;
   pointer-events: auto;
 }
 .regular .tab:focus-within .select {
-  padding-right: 50px;
+  padding-right: 74px;
 }
 .pinned .tab:not(.active) {
   background-color: var(--hover);
@@ -478,6 +484,14 @@ body:not(.wide, .top) .select {
   flex: 1;
   height: 100%;
 }
+@container (max-width:150px) {
+  .tab .act.tile {
+    display: none !important;
+  }
+  .regular .tab:is(:hover, :focus-within) .select {
+    padding-right: 50px;
+  }
+}
 @container (max-width:98px) {
   .tab .act,
   .tab .select .label {
@@ -514,10 +528,7 @@ body:not(.wide, .top) .select {
 .pane,
 #panes > .stage {
   inset: 0 auto auto 0;
-  border: 1px solid var(--line);
-}
-.pane.focused {
-  box-shadow: 0 0 0 2px var(--selected);
+  border: 1px solid var(--stroke);
 }
 .divider {
   z-index: 1;
@@ -560,7 +571,7 @@ body:not(.wide, .top) .select {
   border-radius: 8px;
   background: var(--raised);
   box-shadow:
-    0 0 0 1px var(--line),
+    0 0 0 1px var(--stroke),
     0 8px 20px -6px var(--shadow);
   font-weight: 600;
   pointer-events: none;
@@ -599,7 +610,7 @@ body:not(.wide, .top) .select {
     pointer-events: auto;
   }
   .regular .tab:hover .select {
-    padding-right: 50px;
+    padding-right: 74px;
   }
   .btn:hover {
     filter: brightness(1.08);
@@ -677,7 +688,7 @@ body:not(.wide, .top) .select {
   left: 8px;
   right: 8px;
   background: var(--raised);
-  border: 1px solid var(--line);
+  border: 1px solid var(--stroke);
   padding: 8px;
 }
 .palette #bar {

@@ -260,18 +260,6 @@ impl Browser {
     }
 
     /// A transferred native view retains its identity and all page state.
-    pub fn from_tab(tab: Tab) -> Self {
-        let mut browser = Self {
-            next_tab_id: tab.id + 1,
-            ..Self::default()
-        };
-        let ws = browser.current_mut();
-        ws.active = tab.id;
-        ws.panes[0] = tab.id;
-        ws.tabs[0] = tab;
-        browser
-    }
-
     /// Open `url` in a new tab appended to the current workspace and focus
     /// it. When split view is on, the new tab replaces the focused pane and
     /// the split pane stays visible. Returns the new tab's id.
@@ -583,6 +571,24 @@ impl Browser {
         true
     }
 
+    /// Take one pane out of Split View and keep its tab. The neighbors stay in
+    /// order, and focus moves to the pane that takes its place. Returns
+    /// `false` when `id` is not a pane or is the only one.
+    pub fn unsplit(&mut self, id: TabId) -> bool {
+        let ws = self.current_mut();
+        let Some(i) = ws.panes.iter().position(|&p| p == id) else {
+            return false;
+        };
+        if ws.panes.len() == 1 {
+            return false;
+        }
+        ws.panes.remove(i);
+        if ws.active == id {
+            ws.active = ws.panes[i.min(ws.panes.len() - 1)];
+        }
+        true
+    }
+
     /// Flip `pinned` on tab `id`. Does not reorder `tabs`. Stale id: no-op.
     pub fn toggle_pin(&mut self, id: TabId) {
         if let Some(t) = self.tab_mut(id) {
@@ -751,6 +757,28 @@ mod tests {
             }
         }
         assert!(b.valid(), "valid() must agree with the invariants");
+    }
+
+    #[test]
+    fn unsplit_keeps_the_tab_and_moves_focus_to_a_neighbor() {
+        let mut b = Browser::default();
+        for id in 2..=3 {
+            b.new_tab("https://example.org".into());
+            b.select(1);
+            assert!(b.split_tab(id));
+            b.select(1);
+        }
+        assert_eq!(b.panes(), &[1, 2, 3]);
+        assert!(!b.unsplit(99));
+        // Another pane keeps the focus where it is.
+        assert!(b.unsplit(3));
+        assert_eq!((b.panes(), b.current().active), (&[1, 2][..], 1));
+        // The focused pane hands it on.
+        assert!(b.unsplit(1));
+        assert_eq!((b.panes(), b.current().active), (&[2][..], 2));
+        assert!(!b.unsplit(2), "one pane always stays");
+        assert_eq!(b.current().tabs.len(), 3);
+        assert_invariants(&b);
     }
 
     #[test]

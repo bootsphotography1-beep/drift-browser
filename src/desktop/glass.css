@@ -9,6 +9,26 @@
   --lift-low: light-dark(#ffffff8c, #ffffff1f);
   --fall: light-dark(#2a1c3a3d, #00000080); /* the shade a slab throws on the evening */
 }
+/* Every border is drawn with a --stroke token. --solid follows the clarity
+   slider: 0 leaves a stroke as clear as the glass, 1 (Frosted, or solid paper)
+   makes it opaque and a whole pixel wide. The tokens are declared again on each
+   surface that a drag previews, because a mix is resolved where it is declared.
+   Settings have many children, so its sheet and rows take --drag instead. It is
+   not inherited, and a step of the slider restyles only the borders themselves. */
+@property --drag { syntax: "*"; inherits: false }
+:root { --solid: .5 }
+:root, .mat, #surface, .ice, .lit, #field, #dock .slide {
+  --stroke-solid: light-dark(color-mix(in srgb, var(--ink) 28%, var(--canvas)), color-mix(in srgb, var(--ink) 40%, var(--canvas)));
+  --much: calc(var(--solid) * 100%);
+  --hair: calc(.75px + .25px * var(--solid));
+  --stroke: color-mix(in srgb, var(--line), var(--stroke-solid) var(--much));
+  --stroke-edge: color-mix(in srgb, var(--glass-edge), var(--stroke-solid) var(--much));
+  --stroke-seam: color-mix(in srgb, var(--glass-seam), var(--stroke-solid) var(--much));
+  --stroke-lift: color-mix(in srgb, var(--lift-low), var(--stroke-solid) var(--much));
+  --stroke-rim: color-mix(in srgb, var(--lift), var(--stroke-solid) var(--much));
+  --stroke-slab: color-mix(in srgb, light-dark(#ffffff7a, #ffffff14), var(--stroke-solid) var(--much));
+  --stroke-top: color-mix(in srgb, color-mix(in srgb, var(--lift) 65%, transparent), var(--stroke-solid) var(--much));
+}
 .ice, .ice > i { position: absolute; inset: 0; border-radius: inherit; pointer-events: none }
 .ice { z-index: -1; --tint: color-mix(in srgb, var(--canvas) calc(46% + var(--tint-shift)), transparent); --fog: 14px }
 .ice > i { opacity: var(--on) }
@@ -26,10 +46,10 @@
   mask-composite: intersect;
 }
 /* One light, from above and to the left, and its answer in the opposite corner. */
-.ice .rim { box-shadow: inset 0 0 22px -8px var(--lift-low), inset 0 1px 0 var(--lift) }
+.ice .rim { box-shadow: inset 0 1px 0 var(--stroke-rim), inset 0 0 22px -8px var(--lift-low) }
 .ice .rim::before, .ice .rim::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px;
-  background: linear-gradient(142deg, var(--lift), var(--lift-low) 22%, light-dark(#ffffff33, #ffffff12) 48%, var(--lift-low) 78%, var(--lift));
+  background: linear-gradient(142deg, var(--stroke-rim), var(--stroke-lift) 22%, color-mix(in srgb, light-dark(#ffffff33, #ffffff12), var(--stroke-solid) var(--much)) 48%, var(--stroke-lift) 78%, var(--stroke-rim));
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
@@ -49,7 +69,7 @@ body.mac .ice .frost {
   backdrop-filter: blur(calc(var(--fog) * var(--fog-scale))) saturate(1.25);
   transform: translateZ(0);
 }
-body.mac .ice .rim { box-shadow: inset 0 0 22px -8px var(--lift-low), inset 0 1px 0 var(--lift), inset 0 0 0 1px var(--lift-low) }
+body.mac .ice .rim { box-shadow: inset 0 1px 0 var(--stroke-rim), inset 0 0 0 1px var(--stroke-lift), inset 0 0 22px -8px var(--lift-low) }
 body.mac .ice .rim::before { display: none }
 body.mac .ice .rim::after { padding: 1px }
 body:not(.glass) .ice .lens { display: none }

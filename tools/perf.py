@@ -1,4 +1,4 @@
-"""Windows release host benchmark. Run with uv run --with websocket-client --with psutil."""
+"""Windows release host benchmark. Run with uv run --with websocket-client --with psutil --with pillow."""
 
 import argparse
 import base64
@@ -1253,6 +1253,279 @@ def google(exe, _url):
             app.cleanup()
 
 
+def window_shot(app, name):
+    """The whole window with its native pages, which CDP leaves out."""
+    import ctypes
+    from ctypes import wintypes
+
+    from PIL import Image
+
+    user, gdi = ctypes.windll.user32, ctypes.windll.gdi32
+    for lib, names in (
+        (user, ("GetDC",)),
+        (gdi, ("CreateCompatibleDC", "CreateCompatibleBitmap", "SelectObject")),
+    ):
+        for n in names:
+            getattr(lib, n).restype = ctypes.c_void_p
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visitor(hwnd, _):
+        pid = wintypes.DWORD()
+        user.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+        title = ctypes.create_unicode_buffer(64)
+        user.GetWindowTextW(wintypes.HWND(hwnd), title, 64)
+        if pid.value == app.proc.pid and title.value == "floe":
+            found.append(hwnd)
+        return True
+
+    user.EnumWindows(visitor, 0)
+    hwnd = wintypes.HWND(found[0])
+    box = wintypes.RECT()
+    user.GetClientRect(hwnd, ctypes.byref(box))
+    w, h = box.right, box.bottom
+    screen = ctypes.c_void_p(user.GetDC(None))
+    dc = ctypes.c_void_p(gdi.CreateCompatibleDC(screen))
+    bitmap = ctypes.c_void_p(gdi.CreateCompatibleBitmap(screen, w, h))
+    gdi.SelectObject(dc, bitmap)
+    # Client area only, with the content the compositor draws.
+    assert user.PrintWindow(hwnd, dc, 3)
+    head = (ctypes.c_uint32 * 10)(40, w, 2**32 - h, 1 | 32 << 16)
+    data = ctypes.create_string_buffer(w * h * 4)
+    assert gdi.GetDIBits(dc, bitmap, 0, h, data, head, 0) == h
+    for free, handle in ((gdi.DeleteObject, bitmap), (gdi.DeleteDC, dc)):
+        free(handle)
+    user.ReleaseDC(None, screen)
+    image = Image.frombuffer("RGB", (w, h), data, "raw", "BGRX", 0, 1)
+    image.save(name + ".png")
+    return image
+
+
+# How opaque each border is on screen, read from the finished styles.
+STROKES = """(()=>{
+  const alpha=x=>{const c=x.match(/(?:rgba?|color)\\([^)]*\\)/)[0],m=c.match(/[\\d.]+/g).map(Number);return c.includes('/')||c.startsWith('rgba')?m.at(-1):1};
+  const shadow=(s,pseudo)=>{const n=document.querySelector(s);if(!n)return;
+    // Only the strokes: no blur, so one color after "0px" and a sharp edge.
+    const parts=getComputedStyle(n,pseudo).boxShadow.split(/,(?![^(]*\\))/).map(x=>x.trim());
+    const sharp=parts.filter(x=>/ 0px (?:0\\.\\d+|1)px(?: inset)?$/.test(x)||/ (?:1px|0px) (?:1px|0px) 0px 0px inset$/.test(x)||/ -1px 0px 0px 0px inset$/.test(x));
+    return sharp.length?Math.min(...sharp.map(alpha)):undefined};
+  const rim=document.querySelector('.ice .rim'),out={
+    sidebar:shadow('#mat-side'),panel:shadow('.pane.sheet'),input:shadow('#field'),tab:shadow('.lit'),
+    card:alpha(getComputedStyle(document.querySelector('.set .row:not(.open,:has(+ .open),:last-child)')||document.body).borderBottomColor),
+    tray:shadow('.set .row.open','::before'),
+    popover:rim?Math.min(...getComputedStyle(rim,'::before').backgroundImage.match(/(?:rgba?|color)\\([^)]*\\)/g).map(alpha)):undefined};
+  return Object.fromEntries(Object.entries(out).filter(([,v])=>v!==undefined))})()"""
+
+
+def borders(exe, url):
+    """Strokes are clear at 0, opaque at 100, and only ever get more solid between."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        j = app.js
+        try:
+            app.attach()
+            j("send('settings')")
+            settings_ready(app)
+            click(app, ".set [data-row=clarity] .line")
+            app.check("!document.querySelector('.more').getAnimations().length")
+            for tone in ("light", "dark"):
+                j(f"choose('appearance','{tone}')")
+                app.check(f"state.prefs.appearance==='{tone}'")
+                last = None
+                for value in (0, 25, 50, 75, 100):
+                    # A drag previews first. Letting go must not change a thing.
+                    j(
+                        "(()=>{const s=settings.querySelector('.clarity input');"
+                        f"s.value={value};s.oninput()}})()"
+                    )
+                    held = j(STROKES)
+                    j("settings.querySelector('.clarity input').onchange()")
+                    app.check(f"state.prefs.clarity==={value}")
+                    time.sleep(0.35)
+                    now = j(STROKES)
+                    assert set(now) >= {
+                        "sidebar",
+                        "panel",
+                        "card",
+                        "tray",
+                        "input",
+                        "tab",
+                    }, now
+                    assert held == now, (tone, value, held, now)
+                    flat = list(now.values())
+                    if value == 0:
+                        assert max(flat) < 0.9, now
+                    if value == 100:
+                        assert min(flat) == 1, now
+                    if last:
+                        assert all(b > a for a, b in zip(last, flat)), (last, flat)
+                    last = flat
+                    if value in (0, 50, 100):
+                        time.sleep(0.45)
+                        app.snap(f"target/borders-{tone}-{value}")
+            assert j(
+                "[...document.querySelectorAll('.set .row')].filter(r=>r.offsetHeight).length>5"
+            )
+            j("choose('clarity',0)")
+            app.check("state.prefs.clarity===0")
+            j("choose('glass','0')")
+            app.check("!glass && !state.prefs.glass")
+            paper = j(STROKES)
+            assert paper["input"] == paper["card"] == paper["sidebar"] == 1, paper
+            j("choose('glass','1')")
+            app.check("glass && state.prefs.glass")
+            print("PASS strokes: clear at 0, rising, opaque at 100 and on solid paper")
+            times = j("""new Promise(done=>{const s=settings.querySelector('.clarity input'),a=[];let n=0,l=performance.now();
+              (function f(){requestAnimationFrame(()=>{const t=performance.now();a.push(t-l);l=t;
+              if(++n>240){s.onchange();return done(a.slice(1))}s.value=50+50*Math.sin(n/20);s.oninput();f()})})()})""")
+            print("clarity drag frame ms", summary(times))
+            # The start field, a popover and the palette use the same tokens.
+            j("choose('clarity',100)")
+            j("send('new')")
+            app.check("active().url==='about:blank' && scenic")
+            time.sleep(1.2)
+            assert j(STROKES)["popover"] == 1
+            app.snap("target/borders-start-100")
+            assert not app.errors, app.errors[:1]
+        finally:
+            if app.errors:
+                print(str(app.errors)[:900])
+            app.cleanup()
+
+
+def tiling(exe, url):
+    """Split View inside the window: motion, focus, dividers, and every way out."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), url)
+        j = app.js
+        rest = "floeCurve.resting && views.every(v=>!v.leaving && !v.dropping)"
+        ring = """views.map(v=>[v.id,/ 0px 0px 0px 2px/.test(getComputedStyle(v.n).boxShadow)])"""
+        try:
+            app.attach()
+            app.check("active().title==='Local fixture' && !active().loading")
+            j("choose('appearance','light')")
+            j(
+                "state.tabs.filter(t=>t.id!==state.active).forEach(t=>send({close:t.id}))"
+            )
+            app.check("state.tabs.length===1")
+            j("send('new')")
+            app.check("state.tabs.length===2")
+            j("send({go:" + json.dumps(url.replace("fixture", "second")) + "})")
+            app.check(
+                "state.tabs.every(t=>t.title==='Local fixture' && !t.loading) && " + rest
+            )
+            time.sleep(1.2)
+            # Every moving edge travels exactly one slot.
+            seen = j("""new Promise(done=>{const t0=performance.now(),seen=[];
+              send('split');(function f(){requestAnimationFrame(now=>{
+                const s=views.flatMap(v=>v.e).find(s=>s.moving);
+                if(s)seen.push([now,1-Math.abs(s.value-s.target)/1000]);
+                if((seen.length&&!s)||performance.now()-t0>3000)return done(seen);f()})})()})""")
+            assert len(seen) > 6 and seen[0][1] < 0.2, seen
+            path = [p for _, p in seen]
+            assert path == sorted(path) and path[-1] <= 1, path  # never overshoots
+
+            # Turn each position back into a time on the curve. It must follow the clock.
+            def when(p):
+                lo, hi = 0.0, 1.0
+                for _ in range(40):
+                    t = (lo + hi) / 2
+                    y = t * t * (3 - 2 * t)
+                    lo, hi = (t, hi) if y < p else (lo, t)
+                x = 3 * (1 - lo) ** 2 * lo * 0.65 + 3 * (1 - lo) * lo**2 * 0.35 + lo**3
+                return 300 * x
+
+            # The sampler may run just before the curve moves, and then it reads
+            # what the frame before drew. Which of the two holds for a whole run.
+            def spread(late):
+                lag = [
+                    seen[i - late][0] - when(seen[i][1])
+                    for i in range(1, len(seen))
+                    if 0.02 < seen[i][1] < 0.98
+                ]
+                return round(max(lag) - min(lag), 1)
+
+            error = min(spread(0), spread(1))
+            assert error < 10, (error, seen)
+            assert j("floeCurve.CSS") == "cubic-bezier(.65,0,.35,1)"
+            app.check("state.panes.length===2 && " + rest)
+            boxes = j("JSON.parse(lastLayout)")
+            left, right = sorted(boxes, key=lambda b: b["x"])
+            assert left["x"] + left["width"] + 8 == right["x"], boxes
+            assert abs(left["width"] - right["width"]) <= 1, boxes
+            assert left["height"] == right["height"], boxes
+            assert j("document.querySelectorAll('.tab.paned').length") == 2
+            print("PASS two native pages side by side on the S-curve, off by ms", error)
+
+            focused = j(ring)
+            assert [id for id, on in focused if on] == [j("state.active")], focused
+            other = j("state.panes.find(id=>id!==state.active)")
+            j(f"send({{select:{other}}})")
+            app.check(f"state.active==={other}")
+            time.sleep(0.3)
+            focused = j(ring)
+            assert [id for id, on in focused if on] == [other], focused
+            print("PASS one ring, on the page with the keyboard")
+            window_shot(app, "target/tiling-two")
+
+            x, y = j("[main.x+main.w/2,main.y+main.h/2]")
+
+            def mouse(kind, x, **k):
+                app.rpc("Input.dispatchMouseEvent", type=kind, x=x, y=y, **k)
+
+            mouse("mouseMoved", x)
+            mouse("mousePressed", x, button="left", clickCount=1)
+            for i in range(1, 13):
+                mouse("mouseMoved", x + i * 12, button="left", buttons=1)
+            app.check("Math.abs(splitX.value-(500+144000/main.w))<2")
+            live = sorted(j("JSON.parse(lastLayout)"), key=lambda b: b["x"])
+            assert live[0]["width"] - left["width"] in range(142, 147), live
+            mouse("mouseReleased", x + 144, button="left", clickCount=1)
+            app.check("!gripping() && " + rest)
+            window_shot(app, "target/tiling-resized")
+            j("vertical.focus()")
+            key(app, "ArrowLeft", 37)
+            app.check("Number(vertical.ariaValueNow)===60 && Math.abs(splitX.value-600)<1 && " + rest)
+            j("vertical.ondblclick()")
+            app.check("splitX.value===500")
+            print("PASS divider: drag 1:1, arrow keys, double-click to center")
+
+            j("send('new')")
+            app.check("state.tabs.length===3 && active().url==='about:blank'")
+            third = j("state.tabs.find(t=>!state.panes.includes(t.id)).id")
+            click_tile = f"cells.get({third}).tile.click()"
+            assert j(f"cells.get({third}).tile.title") == "Open in Split View"
+            j(click_tile)
+            app.check("state.panes.length===3 && " + rest)
+            assert j(f"cells.get({third}).tile.title") == "Take out of Split View"
+            time.sleep(0.5)
+            window_shot(app, "target/tiling-three")
+            j(click_tile)
+            app.check("state.panes.length===2 && state.tabs.length===3 && " + rest)
+            j("$('split').click()")
+            app.check("state.panes.length===1 && state.tabs.length===3 && " + rest)
+            assert j(
+                "vertical.hidden && !document.body.classList.contains('tiled') && $('split').ariaPressed==='false'"
+            )
+            print("PASS a tab joins and leaves, and one button ends Split View")
+
+            app.rpc(
+                "Emulation.setEmulatedMedia",
+                features=[{"name": "prefers-reduced-motion", "value": "reduce"}],
+            )
+            app.check("reduced()")
+            j("send('split')")
+            app.check("state.panes.length===2")
+            assert j("floeCurve.resting")
+            app.rpc("Emulation.setEmulatedMedia", features=[])
+            assert not app.errors, app.errors[:1]
+            print("PASS reduced motion tiles at once")
+        finally:
+            if app.errors:
+                print(str(app.errors)[:900])
+            app.cleanup()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", default="target/release/floe.exe")
@@ -1269,6 +1542,8 @@ def main():
     parser.add_argument("--craft", action="store_true")
     parser.add_argument("--stores", action="store_true")
     parser.add_argument("--google", action="store_true")
+    parser.add_argument("--borders", action="store_true")
+    parser.add_argument("--tiling", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
@@ -1277,7 +1552,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling)
         if getattr(args, f.__name__)
     ]
     if chosen:

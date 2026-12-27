@@ -457,3 +457,17 @@ Windows GNU release, fresh WebView2 profiles, 1220 by 800, loopback fixture. Tim
 Summed RSS double-counts shared pages. A second run recorded setup 12.55 / 39.4 / 342.2 and a 125.3 ms handoff maximum. Large spikes remain. An earlier candidate measured setup 7.0 / 8.4 / 31.2. The baseline completed ten stress rounds with peak sampled host / tree RSS 26.27 / 880.58 MiB. The final build closed 96 blank and 18 native tabs through round six, with host / tree RSS 25.06 / 596.11 MiB at that checkpoint. The seventh round timed out waiting for a local page. No long-soak or leak-free claim.
 
 Formatting, Clippy with warnings denied, 74 library and 9 binary tests, and Ruff passed. Five concurrent suites passed together before the last setup refinements. The final release passed standalone setup and handoff. Parallel reruns under heavy load had startup, navigation, film and swipe failures. The ink check passed in both parallel reruns. It now waits for expansion and verifies the exact Bengara hit target and persisted choice. Further Windows testing stopped at Fin's request. Mac installation evidence is recorded separately.
+
+## Solid borders and native tiling, 27 December 2026
+
+Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `7377ffc`
+
+- Borders use the `--stroke` tokens. Their opacity follows Glass Clarity: as clear as before at 0, halfway at 50, opaque and one pixel wide at 100 and on solid paper.
+- The Wield integration is gone, with the separate windows that existed only for it. Split View always tiles inside the window. New: ⌘/Ctrl + D, a split button on each tab's row, "Split with …" in the palette, taking out one pane, a visible grip and a focus ring. The old ring never showed around web pages.
+- Tiles and dividers move on cubic-bezier(.65,0,.35,1). A dropped tab no longer carries the speed of the pointer.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (71 + 11 on Windows, 71 + 13 on macOS 27). `--setup`, `--handoff`, `--icons`, `--stores`, `--ui`, `--craft`, `--lifecycle` and the new `--borders` and `--tiling` pass on the Windows release build.
+
+Dragging the clarity slider got slower, because the borders now repaint too: median frame 7.8 to 12.1 ms against 7.0 to 9.5 ms at `7377ffc`, p95 14.6 to 16.0 ms against 10.5 to 11.8 ms.
+
+Not checked: ⌘/Ctrl + D through a physical keyboard, dragging a tab onto the page in this pass, screen readers, screens above 100% scaling, the live Google suite and the memory soak.

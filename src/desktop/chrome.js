@@ -167,7 +167,13 @@ function suggestions() {
   const actions = [
     ["New tab", "new", primary + "T"],
     ...(state.canRestore ? [["Reopen closed tab", "restore"]] : []),
-    [state.panes.length > 1 ? "Exit Split View" : "Open Split View", "split"],
+    [state.panes.length > 1 ? "Exit Split View" : "Open Split View", "split", primary + "D"],
+    ...(state.panes.length > 1 ? [["Take this pane out of Split View", { unsplit: state.active }]] : []),
+    ...(state.panes.length < 4
+      ? state.tabs
+          .filter((t) => !state.panes.includes(t.id))
+          .map((t) => ["Split with " + t.title, { dropTab: t.id }])
+      : []),
     [active().pinned ? "Unpin this tab" : "Pin this tab", { pin: state.active }],
     ...(state.tabs.some((t) => !t.pinned) ? [["Close all unpinned tabs", "closeAll"]] : []),
     ["Settings", "settings", primary + ","],
@@ -218,7 +224,7 @@ function suggestions() {
       const icon =
         typeof action === "string"
           ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings",restore:"undo-2" }[action]
-          : action.go ? "external-link" : action.select ? "history" : action.workspace
+          : action.dropTab || action.unsplit ? "split" : action.go ? "external-link" : action.select ? "history" : action.workspace
             ? "layers"
             : action.pin
               ? "pin"
@@ -393,7 +399,7 @@ window.render = (next) => {
   if (floating) {
     const transparent = prefs.glass && !solid.matches;
     document.body.classList.toggle("glass", transparent);
-    paintClarity(transparent ? prefs.clarity : 50);
+    paintClarity(transparent ? prefs.clarity : 50, root, transparent ? prefs.clarity / 100 : 1);
     // This view is kept between uses, so start clean every time.
     exiting = false;
     mode = "";
@@ -417,7 +423,7 @@ window.render = (next) => {
   if (!mode || prev?.active !== state.active || prev?.current !== state.current) dismiss();
   if (prev?.current !== state.current || prev?.panes.length !== state.panes.length) {
     for (const grip of [vertical, horizontal]) {
-      if (prev && prev.current === state.current) ratio(grip, 50, "pane");
+      if (prev && prev.current === state.current) ratio(grip, 50, floeCurve.MS.page);
       else ratio(grip, 50);
     }
   }
@@ -427,7 +433,12 @@ window.render = (next) => {
   renderTabs();
   syncViews(prev);
   applyPreferences();
-  $("split").setAttribute("aria-pressed", state.panes.length > 1);
+  const tiled = state.panes.length > 1,
+    says = (tiled ? "Exit Split View " : "Split View ") + primary + "D";
+  document.body.classList.toggle("tiled", tiled);
+  $("split").setAttribute("aria-pressed", tiled);
+  $("split").title = says;
+  $("split").setAttribute("aria-label", says);
   if (state.setup) letterUI.arrived();
   // Arrow keys in the switcher keep the keyboard there.
   if (!dock.querySelector(":focus-visible") && !state.setup && active().url === "about:blank" && (prev?.active !== state.active || prev?.setup))

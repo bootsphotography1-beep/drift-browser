@@ -217,7 +217,7 @@ fn trackpad(proxy: Proxy) -> Result<()> {
 
 impl super::Shell {
     pub(super) fn swipe(&self, x: f64, bottom: f64, step: i8) -> Result<()> {
-        if self.setup || self.detached || self.menu.is_some() || self.model.workspaces.len() < 2 {
+        if self.setup || self.menu.is_some() || self.model.workspaces.len() < 2 {
             return Ok(());
         }
         let y = f64::from(self.window.inner_size().height) / self.window.scale_factor() - bottom;
@@ -402,12 +402,6 @@ impl Frame {
         parent.addSubview(&frame);
         frame.addSubview(&page);
         Ok(Self(frame))
-    }
-
-    pub fn transfer(&self, chrome: &WebView) -> Result<()> {
-        let parent = unsafe { chrome.webview().superview() }.ok_or("Missing destination window")?;
-        parent.addSubview(&self.0);
-        Ok(())
     }
 
     pub fn show(&self, view: &WebView, visible: bool) -> Result<()> {

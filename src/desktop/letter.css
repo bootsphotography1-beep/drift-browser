@@ -288,7 +288,7 @@
   border-radius: 13px;
   overflow: hidden;
   background: var(--sky, var(--sidebar)) 50% 62% / cover;
-  box-shadow: 0 0 0 0.75px var(--line), 0 1px 2px var(--shadow), 0 10px 22px -16px var(--fall);
+  box-shadow: 0 0 0 var(--hair) var(--stroke), 0 1px 2px var(--shadow), 0 10px 22px -16px var(--fall);
   transition: transform 0.36s var(--s), box-shadow 0.36s var(--s), opacity 0.36s var(--s);
 }
 #letter .opt:not([aria-checked="true"]) .shot {
@@ -359,7 +359,7 @@
   padding: 9% 12%;
   border-radius: 7px; /* 13 px outside, 6 px of padding */
   background: var(--raised);
-  box-shadow: 0 0 0 0.5px var(--line), 0 6px 14px -10px var(--fall);
+  box-shadow: 0 0 0 0.5px var(--stroke), 0 6px 14px -10px var(--fall);
 }
 #letter .web b {
   display: block;

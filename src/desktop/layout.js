@@ -1,6 +1,7 @@
-/* Window geometry. A few springs hold the whole picture: how far the sidebar is
-   open, how much room the pages make for it, side or top tabs, and the four
-   edges of every pane. Each frame is computed from their current values, so any
+/* Window geometry. A few numbers hold the whole picture: how far the sidebar is
+   open, how much room the pages make for it, side or top tabs, the dividers and
+   the four edges of every pane. The sidebar and the tiles move on one curve,
+   cubic-bezier(.65,0,.35,1). Each frame is computed from their current values, so any
    change can be turned around without a jump.
 
    Web pages are native views. A page keeps the larger of its old and new sizes
@@ -17,8 +18,8 @@ const drawLater = batch(drawNow);
 const drawer = floeCurve.make(0, drawLater),
   room = floeCurve.make(0, drawLater),
   tabsUp = S(0, drawLater, "ratio"),
-  splitX = S(500, drawLater),
-  splitY = S(500, drawLater);
+  splitX = floeCurve.make(500, drawLater),
+  splitY = floeCurve.make(500, drawLater);
 let railMode = "hover",
   hovering = false,
   hoverTimer,
@@ -183,7 +184,7 @@ function showScenery(on) {
 /* ---------- panes ---------- */
 // Edges are left, top, right, bottom in slot units. 0 to 2 is the page area.
 let views = [];
-const edges = (at) => at.map((v) => S(v * UNIT, drawLater));
+const edges = (at) => at.map((v) => floeCurve.make(v * UNIT, drawLater));
 const goals = (v) => v.e.map((s) => s.target / UNIT);
 const values = (v) => v.e.map((s) => s.value / UNIT);
 // Which way a pane comes from, and goes back to.
@@ -323,7 +324,7 @@ function syncViews(prev) {
         goals(v).map((x) => clamp(Math.round(x), 0, 2)),
         here.length,
       );
-      v.e.forEach((s, k) => s.to(to[k] * UNIT, "pane"));
+      v.e.forEach((s, k) => s.to(to[k] * UNIT, floeCurve.MS.page));
     }
   }
   const last = views.filter((v) => v.leaving && !v.stale && !next.includes(v));
@@ -337,7 +338,7 @@ function syncViews(prev) {
   });
   if (landing && ids.includes(landing.id)) landing = null;
 }
-// A dropped tab becomes its pane where the pointer let go, at the same speed.
+// A dropped tab becomes its pane where the pointer let go.
 function dropFrom(v, slot, count) {
   if (landing?.id !== v.id) return;
   const down = count > 2,
@@ -345,19 +346,16 @@ function dropFrom(v, slot, count) {
     size = down ? main.h : main.w,
     at = (down ? landing.y - main.y : landing.x - main.x) - mid,
     start = clamp(1 + at / (size - mid), 1.02, 2),
-    speed = (UNIT * (down ? landing.vy : landing.vx)) / (size - mid),
     k = down ? 1 : 0;
   v.e[k].set(start * UNIT);
   v.e[k + 2].set((start + 1) * UNIT);
-  v.drop = [0, 0, 0, 0];
-  v.drop[k] = v.drop[k + 2] = clamp(speed, -9000, 9000);
   v.dropping = true;
 }
 
 /* ---------- targets ---------- */
-function aim(spring, to, token, speed) {
+function aim(spring, to, token) {
   if (spring.target === to) return;
-  started ? spring.to(to, token, speed) : spring.set(to);
+  started ? spring.to(to, token) : spring.set(to);
 }
 let drag = null,
   landing = null; // a tab let go over the drop zone, until its pane exists
@@ -366,7 +364,7 @@ const zone = $("zone"),
 panes.prepend(zone); // under every pane, so an arriving page covers it
 let zoneSlot;
 function previewing() {
-  const id = landing?.id ?? (drag?.over && !drag.detach ? drag.id : null);
+  const id = landing?.id ?? (drag?.over ? drag.id : null);
   if (id === null || state.setup) return null;
   const count = state.panes.length;
   return count < 4 && state.tabs.length > 1 && (count === 1 || !state.panes.includes(id)) ? id : null;
@@ -400,12 +398,11 @@ function layout() {
     if (zone.textContent !== title) zone.textContent = title;
   }
   aim(zoned, guest !== null || views.some((v) => v.dropping) ? 1 : 0, "menu");
-  document.body.classList.toggle("full", !!drag?.over && !drag.detach && count === 4);
+  document.body.classList.toggle("full", !!drag?.over && count === 4);
   if (!state.setup)
     views.forEach((v, i) => {
       if (v.leaving || !slots[i]) return;
-      slots[i].forEach((x, k) => aim(v.e[k], x * UNIT, v.drop ? "drop" : "pane", v.drop?.[k]));
-      v.drop = null;
+      slots[i].forEach((x, k) => aim(v.e[k], x * UNIT, floeCurve.MS.page));
     });
   vertical.hidden = count < 2 || state.setup;
   horizontal.hidden = count < 3 || state.setup;
@@ -603,10 +600,10 @@ function drawZone() {
 
 /* ---------- dividers ---------- */
 const axis = (grip) => (grip === vertical ? splitX : splitY);
-function ratio(grip, value, token) {
+function ratio(grip, value, ms) {
   const v = clamp(value, 25, 75);
   grip.setAttribute("aria-valuenow", Math.round(v));
-  if (token) axis(grip).to(v * 10, token);
+  if (ms) axis(grip).to(v * 10, ms);
   else axis(grip).set(v * 10);
 }
 for (const grip of [vertical, horizontal]) {
@@ -618,7 +615,7 @@ for (const grip of [vertical, horizontal]) {
   // 1:1 while held, soft past the limits, then back to the nearest one.
   grip.onlostpointercapture = () => {
     panes.classList.remove("resizing");
-    ratio(grip, axis(grip).value / 10, "snap");
+    ratio(grip, axis(grip).value / 10, floeCurve.MS.row);
   };
   grip.onpointermove = (e) => {
     if (!grip.hasPointerCapture(e.pointerId)) return;
@@ -629,12 +626,12 @@ for (const grip of [vertical, horizontal]) {
     grip.setAttribute("aria-valuenow", Math.round(v));
     axis(grip).set(10 * (reduced() ? v : v + floeMotion.rubber(raw - v, 12)));
   };
-  grip.ondblclick = () => ratio(grip, 50, "snap");
+  grip.ondblclick = () => ratio(grip, 50, floeCurve.MS.row);
   grip.onkeydown = (e) => {
     const step = { ArrowLeft: -5, ArrowUp: -5, ArrowRight: 5, ArrowDown: 5 }[e.key];
     if (step) {
       e.preventDefault();
-      ratio(grip, Number(grip.getAttribute("aria-valuenow")) + step, "snap");
+      ratio(grip, Number(grip.getAttribute("aria-valuenow")) + step, floeCurve.MS.row);
     }
   };
 }
@@ -663,12 +660,6 @@ function inViewport(e) {
     e.clientY < main.y + main.h
   );
 }
-window.previewWindow = () => {
-  if (!drag) return;
-  drag.detach = true;
-  $("address").value = ghost.lastChild.textContent = "New window";
-  layout();
-};
 // The pointer's speed over its last 80 ms, in pixels per second.
 function release({ trail }) {
   const a = trail[0],
@@ -689,14 +680,12 @@ function pickUp() {
   carry.o.to(1, "press");
   cell.o.to(0.44, "menu");
   document.body.classList.add("dragging");
-  if (state.mac) send("dragStart");
 }
 function endDrag(dropped) {
   if (!drag) return;
   const d = drag;
   drag = null;
   document.body.classList.remove("dragging");
-  if (d.detach) $("address").value = locationText();
   if (d.moved) {
     const cell = d.cell,
       back = cells.get(d.id) === cell && cell.n.getBoundingClientRect(),
@@ -770,8 +759,7 @@ tabList.onpointerup = (e) => {
   }
   const fits = drop && previewing() !== null;
   if (fits) {
-    const [vx, vy] = release(drag),
-      held = { id, vx, vy, x: carry.x.value, y: carry.y.value };
+    const held = { id, x: carry.x.value, y: carry.y.value };
     landing = held; // keep the zone open until the pane arrives
     setTimeout(() => {
       if (landing !== held) return;
@@ -779,8 +767,7 @@ tabList.onpointerup = (e) => {
       layout();
     }, 600);
   }
-  const detach = drag.detach;
-  endDrag(fits || (drop && detach));
+  endDrag(fits);
   if (drop) send({ dropTab: id });
 };
 tabList.onlostpointercapture = tabList.onpointercancel = cancelDrag;

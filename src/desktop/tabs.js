@@ -164,6 +164,7 @@ function tabGeometry(tabs = state.tabs, space4 = room4tabs) {
   return g;
 }
 
+const paned = (id) => state.panes.length > 1 && state.panes.includes(id);
 function makeCell(id) {
   const n = el('<div class="tab"></div>'),
     c = { id, n };
@@ -183,6 +184,9 @@ function makeCell(id) {
   c.pin = button("", () => send({ pin: id }));
   c.pin.append(glyph("pin"));
   c.pin.className = "act pin";
+  c.tile = button("", () => send(paned(id) ? { unsplit: id } : { dropTab: id }));
+  c.tile.append(glyph("split"));
+  c.tile.className = "act tile";
   c.close = button("", () => send({ close: id }));
   c.close.append(glyph("close"));
   c.close.className = "act close";
@@ -193,7 +197,7 @@ function makeCell(id) {
   c.select.onauxclick = (e) => {
     if (e.button === 1 && !c.pinned) c.close.click();
   };
-  n.append(c.select, c.pin, c.close);
+  n.append(c.select, c.tile, c.pin, c.close);
   return c;
 }
 const LATE = 12000; // a page that takes longer is not about to arrive
@@ -224,10 +228,12 @@ function fillCell(c, tab, active = state.active) {
   drawMark(c.mark, tab, c.hope);
   c.n.classList.toggle("naming", naming);
   c.n.classList.toggle("active", on);
+  c.n.classList.toggle("paned", paned(tab.id));
   c.select.setAttribute("aria-current", on);
   c.select.setAttribute("aria-busy", tab.loading);
   say(c.select, title + (tab.asleep ? ", sleeping" : ""));
   say(c.pin, tab.pinned ? "Unpin this tab" : "Pin this tab");
+  say(c.tile, paned(tab.id) ? "Take out of Split View" : "Open in Split View");
   say(c.close, "Close " + title);
   c.close.hidden = tab.pinned;
   c.zz.style.display = tab.asleep ? "" : "none";
@@ -274,7 +280,7 @@ let listKey = "",
   geometry;
 function renderTabs() {
   if (drag?.moved) return;
-  const key = JSON.stringify([state.current, state.tabs, state.active]);
+  const key = JSON.stringify([state.current, state.tabs, state.active, state.panes]);
   if (key === listKey) return;
   listKey = key;
   tabDirty = true;
