@@ -30,27 +30,19 @@ const scene = (() => {
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
+  // The hour decides the colors, and the ink runs through all of them a little.
   function palette(ink, dark) {
     const t = ink[dark ? "dark" : "light"],
-      sky = dark
-        ? [blend(t.canvas, "#10183a", 0.5), "#28254f", "#5d3768", "#b4544f", "#f0985c"]
-        : [blend(t.canvas, "#f8dccf", 0.45), "#fbdcc8", "#fcc6a6", "#f9a684", "#f58a6c"],
-      deep = dark ? blend(t.canvas, t.wave, 0.17) : blend(t.ink, t.wave, 0.3);
+      f = daylight.now;
     return {
-      dark,
+      ...f,
+      light: f,
+      dark: f.daylight < 0.5,
       paper: t.canvas,
       text: t.wordmark,
-      sky: sky.map((c) => blend(c, t.wave, dark ? 0.08 : 0.05)),
-      deep,
-      haze: blend(sky[4], t.wave, dark ? 0.24 : 0.16),
-      sun: dark ? "#ffd9a0" : "#fff0cf",
-      disc: dark ? ["#fff0d8", "#ffb673"] : ["#f2684a", "#fba173"],
-      glow: dark ? "#ff9d5c" : "#ffc98a",
-      bark: dark ? blend(t.canvas, "#2a1420", 0.5) : blend(t.ink, "#4a2430", 0.45),
-      bloom: dark
-        ? ["#7c4470", "#ad6289", "#d98ba6", "#f3b3bb", "#ffd6cd"]
-        : ["#cf7089", "#e795a6", "#f4b5bf", "#fbd2d5", "#fff0ec"],
-      water: dark ? "#ffb27a" : "#ffe3bd",
+      sky: f.sky.map((c) => blend(c, t.wave, 0.05)),
+      deep: blend(f.deep, t.wave, 0.08),
+      haze: blend(f.haze, t.wave, 0.08),
     };
   }
 
@@ -111,20 +103,53 @@ const scene = (() => {
   }
 
   /* ---------- layers, far to near ---------- */
-  function sky(c, { W, H, p, rand }) {
+  const PICTURE = [1600, 1001],
+    STOPS = [0, 0.34, 0.62, 0.86, 1],
+    // The sun looks largest close to the horizon.
+    orbSize = (orb) => (orb.moon ? 0.046 : mix(0.05, 0.082, clamp((orb.y - 0.2) / 0.35)));
+  const starfield = (() => {
+    const rand = dice(60);
+    return Array.from({ length: 190 }, () => [rand(), 0.6 * rand() ** 1.5, 0.4 + 1.1 * rand() ** 4, 0.35 + 0.65 * rand(), rand() * 7]);
+  })();
+  function starlight(c, W, H) {
+    // A faint river of light behind the stars.
+    for (let i = 0; i < 9; i++) glow(c, W * (0.2 + i * 0.085), H * (0.36 - i * 0.045), W * 0.13, H * 0.075, "#8fa6dc", 0.085);
+    c.fillStyle = "#f2f5ff";
+    for (const [x, y, r, a] of starfield) {
+      c.globalAlpha = a * clamp((0.6 - y) / 0.2);
+      c.beginPath();
+      c.arc(x * W, y * H, (r * H) / 900, 0, 7);
+      c.fill();
+    }
+    c.globalAlpha = 1;
+  }
+  function heaven(c, { W, H, p }) {
     const w = W * OVER,
       h = H * OVER,
-      sx = SUN.x * W,
-      sy = SUN.y * H,
+      { x, y, moon } = p.orb,
+      sx = x * W,
+      sy = y * H,
+      low = Math.min(y, 0.72) * H,
       R = Math.max(W, H);
     let g = c.createLinearGradient(0, 0, 0, LAND * H);
-    p.sky.forEach((s, i) => g.addColorStop([0, 0.34, 0.62, 0.86, 1][i], s));
+    p.sky.forEach((s, i) => g.addColorStop(STOPS[i], s));
     c.fillStyle = g;
     c.fillRect(-w, -h, W + 2 * w, H + 2 * h);
-    glow(c, sx, sy, 0.95 * R, 0.6 * R, p.glow, p.dark ? 0.42 : 0.6);
-    glow(c, sx, sy, 0.5 * R, 0.36 * R, p.glow, p.dark ? 0.5 : 0.66);
-    const r = Math.min(H * 0.088, W * 0.1);
-    glow(c, sx, sy, r * 3.4, r * 3.4, p.sun, 0.75);
+    if (p.stars) {
+      c.save();
+      c.globalAlpha = p.stars;
+      const field = document.createElement("canvas");
+      field.width = W;
+      field.height = Math.round(H * 0.6);
+      starlight(field.getContext("2d"), W, H);
+      c.drawImage(field, 0, 0);
+      field.width = field.height = 0;
+      c.restore();
+    }
+    glow(c, sx, low, 0.64 * R, 0.4 * R, p.glow, 0.75 * p.glowing);
+    glow(c, sx, low, 0.28 * R, 0.2 * R, p.glow, 0.75 * p.glowing);
+    const r = Math.min(H * orbSize(p.orb), W * 0.1);
+    glow(c, sx, sy, r * 3, r * 3, p.sun, moon ? 0.35 : 0.7);
     g = c.createLinearGradient(0, sy - r, 0, sy + r);
     g.addColorStop(0, p.disc[0]);
     g.addColorStop(1, p.disc[1]);
@@ -132,28 +157,188 @@ const scene = (() => {
     c.beginPath();
     c.arc(sx, sy, r, 0, 7);
     c.fill();
-    // Long flat clouds, lit from below.
-    for (let i = 0; i < 15; i++) {
-      const y = mix(0.2, 0.61, Math.pow(rand(), 0.7)) * H,
-        x = (rand() * 1.3 - 0.15) * W,
-        long = mix(0.09, 0.3, rand()) * W,
-        thick = mix(0.0025, 0.008, rand()) * H;
-      for (let k = 0; k < 5; k++) {
-        const dx = (rand() - 0.5) * long * 0.8,
-          l = long * mix(0.25, 0.7, rand()),
-          cy = y + (k - 2) * thick * 1.15;
-        g = c.createLinearGradient(x + dx - l, 0, x + dx + l, 0);
-        const color = blend(k > 2 ? p.sun : p.haze, p.sky[2], 0.25),
-          a = (p.dark ? 0.24 : 0.36) * mix(0.5, 1, y / (0.6 * H));
-        g.addColorStop(0, fade(color, 0));
-        g.addColorStop(0.5, fade(color, a));
-        g.addColorStop(1, fade(color, 0));
-        c.fillStyle = g;
+  }
+  /* Three depths of cloud: thin ones high up, long flat ones, and banks over the
+     hills. `lap` is how many seconds one needs to cross the picture. */
+  const CLOUDS = [
+    { box: [0.02, 0.32], scale: 0.5, seed: 3, lap: 340 },
+    { box: [0.16, 0.56], scale: 0.5, seed: 14, lap: 230 },
+    { box: [0.36, 0.7], scale: 0.75, seed: 27, lap: 480 },
+  ];
+  // With `round` what leaves on one side comes back on the other.
+  function clouds(c, { W, H, p, rand }, tier, round) {
+    const [lit, shade] = p.cloud,
+      turns = round ? [-W, 0, W] : [0],
+      streak = (x, y, long, thick, color, a) => {
+        for (const dx of turns) {
+          if (x + dx + long < 0 || x + dx - long > W) continue;
+          const g = c.createLinearGradient(x + dx - long, 0, x + dx + long, 0);
+          for (const [at, k] of [[0, 0], [0.25, 0.55], [0.5, 1], [0.75, 0.55], [1, 0]]) g.addColorStop(at, fade(color, a * k));
+          c.fillStyle = g;
+          c.beginPath();
+          c.ellipse(x + dx, y, long, thick, 0, 0, 7);
+          c.fill();
+        }
+      },
+      puff = (x, y, rx, ry, color, a) => {
+        for (const dx of turns) if (x + dx + rx > 0 && x + dx - rx < W) glow(c, x + dx, y, rx, ry, color, a);
+      };
+    if (tier < 2)
+      for (let i = 0; i < 9; i++) {
+        const x = ((i + rand()) / 9) * W,
+          y = (tier ? mix(0.22, 0.5, rand()) : mix(0.06, 0.28, rand())) * H,
+          long = mix(0.08, tier ? 0.2 : 0.26, rand()) * W,
+          thick = mix(0.003, tier ? 0.011 : 0.006, rand()) * H;
+        if (tier) puff(x, y, long * 0.8, thick * 5, lit, 0.2);
+        for (let k = 0; k < 5; k++)
+          streak(
+            x + (rand() - 0.5) * long * 0.8,
+            y + (k - 2) * thick * 1.2,
+            long * mix(0.25, 0.75, rand()),
+            thick,
+            k > 2 ? blend(lit, shade, 0.6) : lit,
+            tier ? 0.34 : 0.24,
+          );
+      }
+    else
+      for (let i = 0; i < 6; i++) {
+        const x = ((i + 0.7 * rand()) / 6) * W,
+          y = mix(0.53, 0.63, rand()) * H,
+          w = mix(0.07, 0.14, rand()) * W,
+          h = mix(0.03, 0.062, rand()) * H,
+          heads = Array.from({ length: 20 }, () => {
+            const u = rand() + rand() - 1,
+              r = h * mix(0.45, 1, rand()) * Math.sqrt(1 - 0.85 * Math.abs(u));
+            return [x + u * w, y - r * mix(0.3, 1.35, rand()) * (1 - Math.abs(u)), r];
+          });
+        // Shade below, light on the heads.
+        puff(x, y + h * 0.2, w * 1.25, h * 0.7, shade, 0.5);
+        for (const [hx, hy, r] of heads) puff(hx, hy + r * 0.3, r * 1.7, r * 1.1, shade, 0.3);
+        for (const [hx, hy, r] of heads) puff(hx, hy - r * 0.15, r * 1.25, r * 0.85, lit, 0.42);
+      }
+  }
+  function allClouds(c, s) {
+    c.globalAlpha = s.p.clouds;
+    for (const [i, { seed }] of CLOUDS.entries()) clouds(c, { ...s, rand: dice(seed) }, i);
+  }
+  // The light of the sun or moon on the water: a glow, and short strokes that
+  // are wider as they come closer.
+  function reflection(c, { W, H, p, rand }, low = 0.99) {
+    const top = LAND * H,
+      { x, y, moon } = p.orb,
+      up = clamp((0.8 - y) / 0.08), // none before it has risen
+      a = up * (moon ? 0.62 : mix(0.55, 1, clamp((y - 0.2) / 0.3)));
+    if (!a) return;
+    c.save();
+    c.beginPath();
+    c.rect(-W, top, 3 * W, H);
+    c.clip();
+    glow(c, x * W, top, W * 0.26, H * 0.42, p.water, 0.7 * a);
+    for (let i = 0; i < 130; i++) {
+      const d = Math.pow(rand(), 1.5),
+        w = mix(5, 52, d) * (0.3 + rand()) * (W / 1300 + 0.3);
+      c.fillStyle = fade(blend(p.sun, "#ffffff", 0.3), a * mix(0.85, 0.16, d));
+      c.beginPath();
+      c.ellipse(x * W + (rand() + rand() - 1) * mix(16, 150, d), mix(top + 2, H * low, d), w, mix(0.45, 1.5, d), 0, 0, 7);
+      c.fill();
+    }
+    c.restore();
+  }
+  /* What moves in front of the picture: light on the water, a few stars, birds
+     and fireflies. Each only depends on the time in seconds. `at` is the place of
+     the picture on the canvas. */
+  const AMBIENT = (() => {
+    const rand = dice(71);
+    return {
+      glints: Array.from({ length: 56 }, () => {
+        const d = rand() ** 1.35;
+        return { d, x: (rand() + rand() - 1) * mix(0.02, 0.11, d), w: mix(0.005, 0.03, d) * mix(0.55, 1.35, rand()), t: rand() * 7, v: mix(0.65, 1.75, rand()) };
+      }),
+      // Ripples all over the paddies, much fainter than the sun's path.
+      ripples: Array.from({ length: 40 }, () => ({ d: rand(), x: rand(), t: rand() * 7, v: mix(0.3, 0.8, rand()) })),
+      twinkles: starfield.filter(([x, y, r]) => r > 0.5 && x > 0.27 && x < 0.56 && y < 0.36),
+      flies: Array.from({ length: 34 }, () => ({ x: rand(), y: mix(0.6, 0.97, rand() ** 0.8), t: rand() * 7, v: mix(0.5, 1.2, rand()), r: mix(0.6, 1.25, rand()) })),
+      flock: Array.from({ length: 5 }, (_, i) => [((i + 1) >> 1) * (i % 2 ? 1 : -1), rand(), rand() * 7]),
+      EVERY: 44, // seconds from one flock to the next
+      CROSS: 27,
+    };
+  })();
+  let lamp;
+  function ambient(c, at, dpr, clock) {
+    const f = daylight.now,
+      A = AMBIENT,
+      s = at.w / PICTURE[0];
+    c.setTransform(dpr, 0, 0, dpr, at.x * dpr, at.y * dpr);
+    const { x, y, moon } = f.orb,
+      up = clamp((0.8 - y) / 0.08);
+    c.fillStyle = blend(f.water, "#ffffff", 0.3);
+    for (const g of up ? A.glints : []) {
+      c.globalAlpha = up * (moon ? 0.5 : 0.72) * Math.max(0, Math.sin(clock * g.v + g.t)) ** 2.4;
+      c.beginPath();
+      c.ellipse((x + g.x + 0.004 * Math.sin(clock * 0.7 + g.t)) * at.w, mix(0.71, 0.9, g.d) * at.h, g.w * at.w, mix(0.6, 1.9, g.d) * s * 1.25, 0, 0, 7);
+      c.fill();
+    }
+    for (const g of A.ripples) {
+      c.globalAlpha = 0.3 * Math.max(0, Math.sin(clock * g.v + g.t)) ** 3;
+      c.beginPath();
+      c.ellipse((g.x + 0.006 * Math.sin(clock * 0.3 + g.t)) * at.w, mix(0.715, 0.88, g.d) * at.h, mix(9, 46, g.d) * s, mix(0.4, 1.1, g.d) * s, 0, 0, 7);
+      c.fill();
+    }
+    if (f.stars) {
+      c.fillStyle = "#fff";
+      for (const [x, y, r, , t] of A.twinkles) {
+        c.globalAlpha = f.stars * 0.9 * Math.max(0, Math.sin(clock * 1.1 + t * 9)) ** 3;
         c.beginPath();
-        c.ellipse(x + dx, cy, l, thick, 0, 0, 7);
+        c.arc(x * at.w, y * at.h, r * 1.7 * s, 0, 7);
         c.fill();
       }
     }
+    const beat = clock % A.EVERY,
+      u = (beat - 3) / A.CROSS;
+    if (f.birds && u > 0 && u < 1) {
+      const trip = Math.floor(clock / A.EVERY),
+        way = trip % 2 ? -1 : 1,
+        height = 0.17 + 0.05 * (trip % 3);
+      c.strokeStyle = blend(f.deep, f.haze, 0.2);
+      c.lineCap = "round";
+      for (const [place, off, t] of A.flock.slice(0, 3 + (trip % 3))) {
+        const far = mix(-0.1, 1.1, u) - Math.abs(place) * 0.022 - off * 0.008,
+          x = (way > 0 ? far : 1 - far) * at.w,
+          y = (height + place * 0.011 + off * 0.01 - 0.05 * Math.sin(u * 3) + 0.004 * Math.sin(clock * 0.9 + t)) * at.h,
+          // A few beats of the wings, then a glide.
+          beatIt = clamp(Math.sin(clock * 0.8 + t) * 3 + 1),
+          wing = mix(0.22, Math.sin(clock * 9 + t), beatIt),
+          r = (7.5 + 2.5 * off) * s;
+        c.globalAlpha = f.birds * 0.78;
+        c.lineWidth = 1.5 * s;
+        c.beginPath();
+        for (const side of [-1, 1]) {
+          c.moveTo(x, y);
+          c.quadraticCurveTo(x + side * r * 0.5, y - r * (0.35 + 0.35 * wing), x + side * r * (1.1 - 0.15 * Math.abs(wing)), y - r * 0.62 * wing);
+        }
+        c.stroke();
+      }
+    }
+    if (f.fireflies) {
+      lamp ??= stamp(48, 1, (g) => {
+        glow(g, 0, 0, 23, 23, "#ffc65c", 0.42);
+        glow(g, 0, 0, 9, 9, "#ffe59a", 0.85);
+        glow(g, 0, 0, 3.6, 3.6, "#fffbe0", 1);
+      });
+      for (const q of A.flies) {
+        const lit = Math.max(0, Math.sin(clock * q.v + q.t) + 0.25) / 1.25,
+          size = 27 * q.r * s * (0.8 + 0.2 * lit);
+        c.globalAlpha = f.fireflies * lit ** 1.3;
+        c.drawImage(
+          lamp,
+          (q.x + 0.022 * Math.sin(clock * 0.21 * q.v + q.t) + 0.007 * Math.sin(clock * 0.9 + 2 * q.t)) * at.w - size / 2,
+          (q.y + 0.016 * Math.sin(clock * 0.33 * q.v + 3 * q.t) + 0.006 * Math.cos(clock * 1.1 + q.t)) * at.h - size / 2,
+          size,
+          size,
+        );
+      }
+    }
+    c.globalAlpha = 1;
   }
   function mountains(c, s) {
     const { W, H, p, rand } = s,
@@ -244,7 +429,8 @@ const scene = (() => {
     c.lineTo(x + w * 0.24, y - h * 2.35);
     c.quadraticCurveTo(x + w * 0.34, y - h * 1.35, x + w * 0.56, y - h * 0.8);
     c.fill();
-    c.fillStyle = p.dark ? "#ffd08a" : "#ffdf9f";
+    // Lamps are lit in the evening and put out in the morning.
+    c.fillStyle = blend(blend(p.deep, "#000000", 0.25), "#ffd48c", clamp((0.97 - p.daylight) / 0.15));
     for (const k of lit) c.fillRect(x + w * k, y - h * 0.66, w * 0.1, h * 0.44);
   }
   function torii(c, x, y, h) {
@@ -295,17 +481,8 @@ const scene = (() => {
       c.lineTo(x, top + (0.01 + 0.16 * Math.pow(Math.abs(x / W - 0.68) * 1.55, 1.5) + rand() * 0.004) * H);
     c.lineTo(x1, top);
     c.fill();
-    glow(c, sx, top, W * 0.26, H * 0.5, p.sun, 0.8);
-    // The sun's path on the water: short strokes, wider as they come closer.
-    for (let i = 0; i < 130; i++) {
-      const d = Math.pow(rand(), 1.5),
-        y = mix(top + 2, H * 0.99, d),
-        w = mix(5, 52, d) * (0.3 + rand()) * (W / 1300 + 0.3);
-      c.fillStyle = fade(blend(p.sun, "#ffffff", 0.3), mix(0.85, 0.16, d));
-      c.beginPath();
-      c.ellipse(sx + (rand() + rand() - 1) * mix(16, 150, d), y, w, mix(0.45, 1.5, d), 0, 0, 7);
-      c.fill();
-    }
+    // A picture is kept without it: the sun moves on.
+    if (!p.still) reflection(c, s);
     // Banks between the paddies follow the land. They thicken as they come closer.
     const rows = [0.03, 0.075, 0.145, 0.25, 0.41, 0.66, 1],
       line = (i, x) =>
@@ -622,7 +799,8 @@ const scene = (() => {
   // less), its seed, the part of the window it covers, and how the wind moves it.
   const E = 1 + OVER,
     LAYERS = [
-      [sky, 60, 3, [-OVER, -OVER, E, LAND + 0.05]],
+      [heaven, 60, 3, [-OVER, -OVER, E, LAND + 0.05]],
+      [allClouds, 40, 3, [-OVER, 0, E, LAND]],
       [mountains, 24, 11, [-OVER, 0.36, E, LAND + 0.04]],
       [hills, 11, 4, [-OVER, 0.42, E, LAND + 0.05]],
       [fields, 6, 8, [-OVER, LAND - 0.12, E, E]],
@@ -650,7 +828,7 @@ const scene = (() => {
       });
       c.setTransform(dpr, 0, 0, dpr, -x * W * dpr, -y * H * dpr);
       n.append(node);
-      n.layers.push({ n: node, depth, pivot, sway });
+      n.layers.push({ n: node, depth, pivot, sway, drifts: draw === allClouds });
       await draw(c, { W, H, p, dpr, pause, rand: dice(seed), k: clamp(Math.min(W / 1200, H / 780), 0.42, 1.5) });
       await pause();
     }
@@ -661,5 +839,8 @@ const scene = (() => {
       for (const c of list) c.width = c.height = 0;
     flowerCache.clear();
   }
-  return { SUN, OVER, palette, blend, fade, petal, stamp, paint, dice, clearCache };
+  return {
+    SUN, OVER, PICTURE, STOPS, CLOUDS, LAYERS, palette, blend, fade, petal, stamp, paint, dice, clearCache,
+    clouds, reflection, heaven, starlight, orbSize, ambient,
+  };
 })();

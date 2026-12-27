@@ -41,7 +41,7 @@ Use ⌘ on macOS or Ctrl on Windows.
 | ⌘/Ctrl + , | Open Settings |
 | ↑ / ↓, Enter, Esc | Select, run or dismiss a command |
 
-Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a short film leads into setup. In the film, a gust of cherry blossom turns floe into 流氷 and the camera flies through it to a sunset. Skip it at any time, or watch it again from **Replay setup** in Settings.
+Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a short film leads into setup. In the film, a gust of cherry blossom turns floe into 流氷 and the camera flies through it to a landscape that follows the time of day. Skip it at any time, or watch it again from **Replay setup** in Settings.
 
 Setup opens with a short poem, one line at a time, and then asks two things while petals and leaves blow the pages over: one of six Japanese inks, and Side or Top tabs. The last page reads “take me to” and opens whatever you type. Everything else is in Settings: light, dark or system appearance, the font (the system's own, Work Sans, Literata or Klee One), frosted glass or solid paper, how clear the glass is, and the search engine (Google, Bing, DuckDuckGo or Brave). With side tabs, the sidebar can float over the page, which keeps the viewport still, or make room for itself. The answer to “Heard about floe” is optional and stays on this device.
 

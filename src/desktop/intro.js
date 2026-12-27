@@ -20,6 +20,7 @@ const film = (() => {
     air = n.firstChild,
     haze = n.lastChild,
     tintWash = el('<div class="tint-wash" aria-hidden="true"></div>'),
+    dim = el('<i class="sky-dim"></i>'),
     c = air.getContext("2d"),
     gale = el('<canvas id="gale" aria-hidden="true" hidden></canvas>'),
     w2 = gale.getContext("2d"),
@@ -44,7 +45,7 @@ const film = (() => {
     lookY = ratio(0);
   haze.style.opacity = 0;
   haze.style.visibility = "hidden";
-  air.before(tintWash);
+  air.before(tintWash, dim);
   let land = null,
     old = null,
     draft = null, // still being painted
@@ -74,12 +75,17 @@ const film = (() => {
     node.remove();
   }
   async function paint() {
-    const id = ++painting,
-      dark = isNight(),
+    const id = ++painting;
+    daylight.ask();
+    await daylight.ready;
+    if (id !== painting || n.hidden) return;
+    const dark = isNight(),
       theme = prefs.theme;
     tone = theme + dark;
     toneNight = dark;
     colors = inked(scene.palette(THEMES[theme], dark));
+    draw();
+    sky.shade(dim);
     // Never pile up old + land + draft canvases at once during rapid ink swaps.
     if (old) {
       fresh.set(1);
@@ -126,7 +132,7 @@ const film = (() => {
     land.classList.remove("draft");
     ready = true;
     for (const a of sway) a.cancel();
-    sway = reduced() ? [] : land.layers.flatMap((l) => (l.sway ? [breeze(l)] : []));
+    sway = reduced() ? [] : land.layers.flatMap((l) => (l.sway ? [breeze(l)] : l.drifts ? [waft(l)] : []));
     if (theme === prefs.theme) tintWash.style.opacity = "0";
     fresh.set(old ? 0 : 1);
     if (!old && !playing) land.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 420, easing: "ease" });
@@ -138,11 +144,12 @@ const film = (() => {
     breathe();
   }
   function tint() {
-    if (n.hidden) return;
+    if (n.hidden || !daylight.now) return;
     const dark = isNight(),
       now = prefs.theme + dark;
     if (tone === now) return;
     tone = now;
+    sky.shade(dim);
     colors = inked(scene.palette(THEMES[prefs.theme], dark));
     // Keep the painted landscape mounted across ink changes. Recolor only
     // the wash and foreground, even after a burst of clicks.
@@ -162,6 +169,14 @@ const film = (() => {
       easing: "cubic-bezier(.37,0,.63,1)",
     });
   }
+  const waft = ({ n }) =>
+    n.animate([{ translate: "-3.5% 0" }, { translate: "3.5% 0" }], {
+      duration: 90000,
+      delay: -30000,
+      direction: "alternate",
+      iterations: Infinity,
+      easing: "cubic-bezier(.37,0,.63,1)",
+    });
   // Paper near the viewer, evening light on the sheets behind it.
   const inked = (p) => ({
     ...p,
@@ -288,7 +303,7 @@ const film = (() => {
         r = clamp((0.021 * H) / q.z, 3, 90);
       if (x < -r || x > W + r || y < -r || y > H + r) continue;
       const flip = Math.cos(q.b);
-      c.globalAlpha = (trial ? 1 : wind.value) * q.age * clamp((q.z - 0.16) / 0.16) * mix(0.95, 0.6, clamp(q.z / 3));
+      c.globalAlpha = (trial ? 1 : wind.value * mix(0.4, 1, colors.petals)) * q.age * clamp((q.z - 0.16) / 0.16) * mix(0.95, 0.6, clamp(q.z / 3));
       const t = q.a + 0.6 * Math.sin(q.b * 0.5),
         w = r * mix(0.3, 1, Math.abs(flip)) * (flip < 0 ? -1 : 1);
       c.setTransform(dpr * Math.cos(t), dpr * Math.sin(t), -dpr * Math.sin(t), dpr * Math.cos(t), dpr * x, dpr * y);
@@ -402,7 +417,7 @@ const film = (() => {
   // The kanji's box: as large as the window comfortably holds.
   const plate = (W, H) => Math.min(W * 0.62, H * 0.98, 760);
   function frame() {
-    if (n.hidden || !state) return;
+    if (n.hidden || !state || !colors) return;
     const [W, H, dpr] = size,
       d = trial || (closed ? 0 : dive.value),
       lit = trial || light.value,
@@ -524,6 +539,9 @@ const film = (() => {
       }
       c.globalAlpha = 1;
     }
+    // Once the camera has arrived the country comes to life.
+    if (petals && !trial && !playing && e === 1 && !solid)
+      scene.ambient(c, { x: (lookX.value * W) / 6, y: (lookY.value * H) / 6, w: W, h: H }, dpr, breath);
     if (petals && !trial) drawPetals(0.16, front || 9, vx, vy);
     const v = veil.value;
     put(haze, { opacity: v, visibility: v > 0.002 ? "visible" : "hidden" });

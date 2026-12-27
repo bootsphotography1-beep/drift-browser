@@ -65,7 +65,8 @@ function paintClarity(value, surface = root, solid = value / 100) {
   else surface.style.setProperty(own, solid);
   if (surface.matches(".row,.lit,.slide,#field")) return;
   const amount = (value - 50) / 50;
-  const shift = amount * (amount < 0 ? .4 : .18);
+  // Clear glass over a sky of the other tone would leave its words unreadable.
+  const shift = sky.clash ? mix(.1, .18, value / 100) : amount * (amount < 0 ? .4 : .18);
   // A non-inherited color leaves the settings rows out of style recalculation.
   if (surface.classList.contains("pane")) {
     surface.style.backgroundColor = value === null ? "" :

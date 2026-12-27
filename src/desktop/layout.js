@@ -157,17 +157,8 @@ function materialAt(peeking,side) {
   }
   if (value!==lastPeek) send({peek:lastPeek=value});
 }
-let sceneryTimer, scenic = false, skyTone;
-window.receiveSky = (dark,data) => {
-  // The small windows in the setup look out on the same evening.
-  if (state.setup && dark === isNight()) root.style.setProperty("--sky", "url(data:image/webp;base64,"+data+")");
-  if (scenic && dark === isNight()) $("scenery").style.backgroundImage = "url(data:image/webp;base64,"+data+")";
-};
+let sceneryTimer, scenic = false;
 function showScenery(on) {
-  if (on && skyTone !== isNight()) {
-    skyTone = isNight();
-    send({sky:skyTone});
-  }
   if (on === scenic) return;
   scenic = on;
   const scenery = $("scenery");
@@ -176,10 +167,7 @@ function showScenery(on) {
   scenery.classList.toggle("on",on);
   sky.show(on);
   scenery.classList.remove("steady");
-  if (!on) sceneryTimer = setTimeout(()=>{
-    scenery.style.backgroundImage = "";
-    skyTone = undefined;
-  },reduced()?0:490);
+  if (!on) sceneryTimer = setTimeout(sky.clear,reduced()?0:490);
 }
 /* ---------- panes ---------- */
 // Edges are left, top, right, bottom in slot units. 0 to 2 is the page area.

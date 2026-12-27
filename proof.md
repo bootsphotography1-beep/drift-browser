@@ -471,3 +471,28 @@ Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `7377ffc`
 Dragging the clarity slider got slower, because the borders now repaint too: median frame 7.8 to 12.1 ms against 7.0 to 9.5 ms at `7377ffc`, p95 14.6 to 16.0 ms against 10.5 to 11.8 ms.
 
 Not checked: ⌘/Ctrl + D through a physical keyboard, dragging a tab onto the page in this pass, screen readers, screens above 100% scaling, the live Google suite and the memory soak.
+
+## Time of day and the Frosted search bar, 27 December 2026
+
+Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `cdebbcb`
+
+- **Band in the search bar.** The frost under the field was masked to fade over 22 px from each edge. The field is 62 px high, so only a strip of about 18 px had full frost, and at Frosted that strip was nearly opaque. The frost now fills the field without a mask. The spread between the brightest and darkest row, light at 0 / 50 / 100, was 14 / 48 / 64 and is 6 / 4 / 2. Dark was 14 / 48 / 63 and is 3 / 3 / 4.
+- **Time of day.** The landscape follows the local clock through dawn, morning, afternoon, golden hour, dusk and night, eased in between. Clouds, trees, petals, birds, fireflies, stars and the light on the water move. The headline does not.
+
+`cargo fmt --check`, clippy with `-D warnings` and 78 + 11 tests pass on Windows. `--setup`, `--handoff`, `--icons`, `--stores`, `--ui`, `--craft`, `--lifecycle`, `--borders`, `--tiling` and the new `--scenery` pass on the release build.
+
+| Windows, against `cdebbcb` | Before | Now |
+| --- | ---: | ---: |
+| Release executable, bytes | 2,438,656 | 2,785,792 |
+| Idle new tab, CPU % of one core, all processes | 107 to 122 | 43 to 78 |
+| Idle new tab, GPU % | 1.9 to 3.0 | 1.2 to 1.9 |
+| New tab, tree private, MiB (3 runs) | about 285 | about 334 |
+| After moving to a web page, tree private, MiB (3 runs) | about 341 | about 380 |
+| Clarity drag median / p95 / max, ms (1 run) | 13.0 / 16.7 / 36.4 | 15.9 / 27.7 / 46.6 |
+| First blank handoff p95, ms (2 runs) | 20.6, 20.0 | 27.2, 31.8 |
+| Setup page turn max, ms (2 runs) | 63.8, 55.7 | 159.6, 186.9 |
+| Median CDP ready, ms (3 starts) | 1148.73 | 1118.39 |
+
+The new background costs about 49 MiB on a new tab and 39 MiB after leaving it, mostly in the GPU process. CPU was measured on the release build just before a last change to how its canvases are drawn, and memory on a debug build after it. Dragging the clarity slider, the first handoff and the worst setup page turn are slower than before.
+
+Not checked: screens above 100% scaling, screen readers, a real clock running through a whole day, the live Google suite and the memory soak.

@@ -4,6 +4,7 @@ import argparse
 import base64
 import contextlib
 import http.server
+import io
 import json
 import os
 import socket
@@ -333,7 +334,7 @@ def verify(app):
     ]
     assert all(abs(a - b) <= 0.1 for a, b in zip(actual, expected)), (actual, expected)
     assert app.js(
-        "Object.keys(LUCIDE).length===24 && !$('scenery').style.backgroundImage"
+        "Object.keys(LUCIDE).length===24 && !$('scenery').dataset.phase"
     )
     print("PASS sidebar 24 dimensions, 24 icons and scenery cleared", actual)
 
@@ -692,7 +693,7 @@ def ui(exe, url):
             )
             time.sleep(0.8)
             verify_blank = j(
-                'getComputedStyle($("scenery")).opacity==="1" && !!$("scenery").style.backgroundImage'
+                'getComputedStyle($("scenery")).opacity==="1" && !!$("scenery").dataset.phase'
             )
             assert verify_blank
             assert j(
@@ -761,7 +762,7 @@ def ui(exe, url):
                 + """;document.querySelector(".start form").requestSubmit()"""
             )
             app.check(
-                "active().title==='Local fixture' && !scenic && !$('scenery').style.backgroundImage"
+                "active().title==='Local fixture' && !scenic && !$('scenery').dataset.phase"
             )
             app.check("fadeLog.includes(.48)")
             j('$("toggle").click()')
@@ -1526,6 +1527,151 @@ def tiling(exe, url):
             app.cleanup()
 
 
+def shot(app):
+    from PIL import Image
+
+    data = app.rpc("Page.captureScreenshot")["data"]
+    return Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
+
+
+def field_profile(app):
+    """Brightness of every row inside the start field, away from its words.
+
+    The picture behind is swapped for one flat color, so whatever changes from
+    row to row is drawn by the field itself.
+    """
+    from PIL import ImageStat
+
+    app.check("!document.querySelector('.start').getAnimations({subtree:true}).length")
+    x, y, w, h = app.js(
+        "(()=>{const r=document.querySelector('.start form').getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()"
+    )
+    app.js(
+        "$('scenery').style.cssText+=';background:#c9764f';for(const n of $('scenery').children)n.style.visibility='hidden';0"
+    )
+    time.sleep(0.4)
+    image = shot(app)
+    app.js(
+        "$('scenery').style.background='';for(const n of $('scenery').children)n.style.visibility='';0"
+    )
+    box = (int(x + w * 0.6), int(y) + 4, int(x + w * 0.9), int(y + h) - 4)
+    part = image.crop(box).convert("L")
+    return [
+        ImageStat.Stat(part.crop((0, i, part.width, i + 1))).mean[0]
+        for i in range(part.height)
+    ]
+
+
+PHASES = [
+    (6, "dawn"),
+    (9.5, "morning"),
+    (14, "afternoon"),
+    (18, "golden"),
+    (19.5, "dusk"),
+    (23, "night"),
+]
+
+
+def scenery(exe, url):
+    """The country behind a new tab: its light, its life, its end, and the field on it."""
+    from PIL import ImageChops, ImageStat
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        j = app.js
+        try:
+            app.attach()
+            app.check("scenic && !!$('scenery').dataset.phase")
+            now = time.localtime()
+            late = j("daylight.now.minute") - now.tm_hour * 60 - now.tm_min
+            assert abs(late) <= 1 or abs(late) >= 1438, late
+            print("PASS follows the local clock:", j("$('scenery').dataset.phase"))
+
+            for tone in ("light", "dark"):
+                j(f"choose('appearance','{tone}')")
+                for value in (0, 50, 100):
+                    j(f"choose('clarity',{value})")
+                    app.check(f"state.prefs.clarity==={value}")
+                    rows = field_profile(app)
+                    spread = max(rows) - min(rows)
+                    assert spread < 9, (tone, value, spread, [round(r) for r in rows])
+            print("PASS search field is one even surface at 0, 50 and 100, light and dark")
+
+            seen = {}
+            for hour, phase in PHASES:
+                j(f"daylight.preview({hour * 60})")
+                app.check(f"$('scenery').dataset.phase==='{phase}'")
+                for tone in ("light", "dark"):
+                    j(f"choose('appearance','{tone}');sky.clock=14")
+                    app.check(f"state.prefs.appearance==='{tone}'")
+                    time.sleep(0.6)
+                    image = shot(app)
+                    if tone == "light":
+                        seen[phase] = image
+                    image.save(f"target/scenery-{tone}-{phase}.png")
+            frames = list(seen.values())
+            for a, b in zip(frames, frames[1:] + frames[:1]):
+                assert sum(ImageStat.Stat(ImageChops.difference(a, b)).mean) > 12
+            print("PASS six phases, each with its own light")
+
+            # Everything moves by itself, and the words do not.
+            words = "JSON.stringify(document.querySelector('.start h2').getBoundingClientRect())"
+            for hour in (14, 23):
+                j(f"daylight.preview({hour * 60});sky.clock=8")
+                time.sleep(0.6)
+                still, a = j(words), shot(app)
+                time.sleep(2.5)
+                assert j(words) == still
+                delta = ImageChops.difference(a, shot(app)).convert("L")
+                for name, box in {
+                    "sky": (420, 60, 860, 280),
+                    "trees": (900, 0, 1220, 150),
+                    "water": (300, 590, 1200, 740),
+                }.items():
+                    part = delta.crop(box).point(lambda v: 255 * (v > 3))
+                    share = ImageStat.Stat(part).mean[0] / 255
+                    assert share > 0.002, (hour, name, share)
+            print("PASS clouds, trees and water move, the words stay still")
+
+            app.rpc(
+                "Emulation.setEmulatedMedia",
+                features=[{"name": "prefers-reduced-motion", "value": "reduce"}],
+            )
+            app.check("reduced() && !$('scenery').classList.contains('living')")
+            time.sleep(0.4)
+            j("document.activeElement.blur()")
+            a = shot(app)
+            time.sleep(1)
+            assert not ImageChops.difference(a, shot(app)).getbbox()
+            app.rpc("Emulation.setEmulatedMedia", features=[])
+            app.check("$('scenery').classList.contains('living')")
+            print("PASS a still picture with reduced motion")
+
+            j(f"send({{go:{json.dumps(url)}}})")
+            app.check("active().title==='Local fixture' && !scenic")
+            app.check(
+                "!$('scenery').dataset.phase && !$('scenery').classList.contains('living') && "
+                "[...$('scenery').querySelectorAll('canvas')].every(c=>!c.width&&!c.height)"
+            )
+            j(
+                "window.frames_=0;const old=CanvasRenderingContext2D.prototype.clearRect;"
+                "CanvasRenderingContext2D.prototype.clearRect=function(...a){frames_++;return old.apply(this,a)};0"
+            )
+            time.sleep(1)
+            assert j("frames_") == 0
+            j("send('new')")
+            app.check("scenic && $('scenery').dataset.phase==='night'")
+            time.sleep(1)
+            drawn = j("frames_")
+            assert 15 < drawn < 45, drawn
+            print("PASS nothing left on a web page, back on a new tab")
+            assert not app.errors, app.errors[:1]
+        finally:
+            if app.errors:
+                print(str(app.errors)[:900])
+            app.cleanup()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", default="target/release/floe.exe")
@@ -1544,6 +1690,7 @@ def main():
     parser.add_argument("--google", action="store_true")
     parser.add_argument("--borders", action="store_true")
     parser.add_argument("--tiling", action="store_true")
+    parser.add_argument("--scenery", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
@@ -1552,7 +1699,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, scenery)
         if getattr(args, f.__name__)
     ]
     if chosen:

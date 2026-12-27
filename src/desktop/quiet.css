@@ -10,7 +10,7 @@ body { --s: cubic-bezier(.65,0,.35,1); font-variant-numeric: tabular-nums }
 .setting-up #bar, .setting-up aside, .setting-up .mat { display:none }
 #controls { z-index:72 }
 #scenery, #samples { position:absolute; inset:0; pointer-events:none; overflow:hidden }
-#scenery { opacity:0; background:center 60%/cover }
+#scenery { opacity:0 }
 #scenery.on { opacity:1 }
 #samples { z-index:1 }
 #samples canvas { position:absolute }
@@ -24,15 +24,16 @@ body { --s: cubic-bezier(.65,0,.35,1); font-variant-numeric: tabular-nums }
 /* One sentence, and a slab of ice to finish it on. */
 .pane .start { container-type:size }
 .pane .start .col { align-content:center; row-gap:clamp(16px,4cqh,30px); padding-bottom:7cqh }
-.start h2 { margin:0; font-size:clamp(30px,min(7.6cqw,10.6cqh),72px); font-weight:400; line-height:1.1; color:var(--ink); white-space:nowrap }
+.start h2 { margin:0; font-size:clamp(30px,min(7.6cqw,10.6cqh),72px); font-weight:400; line-height:1.1; color:var(--say,var(--ink)); transition:color .48s var(--s); white-space:nowrap }
 @container (max-height:230px) { .start h2 { display:none } }
 .start form {
   position:relative; isolation:isolate; display:flex; align-items:center; gap:14px; width:min(620px,90cqw); height:62px; padding:0 22px;
   border-radius:20px; font:var(--fw) 17px/24px var(--fu); color:var(--ink)
 }
 .start form>.ice { --tint:light-dark(color-mix(in srgb,var(--canvas) calc(50% + var(--tint-shift)),transparent),color-mix(in srgb,var(--canvas) calc(46% + var(--tint-shift)),transparent)); --fog:12px }
-.start form>.ice .frost { inset:3px; border-radius:17px; --edge:22px }
-body.mac .start form>.ice .frost { inset:0; border-radius:inherit }
+/* The field is only 62px high. A frost that fades out towards its edges leaves a
+   band across the middle there, which turns black once the tint is solid. */
+.start form>.ice .frost { inset:0; border-radius:inherit; -webkit-mask:none; mask:none }
 .start form>.ice .rim { transition:box-shadow .28s var(--s) }
 .start form>.ice .fall { box-shadow:0 1px 3px var(--shadow) }
 .start form:focus-within>.ice { --tint:light-dark(color-mix(in srgb,var(--canvas) calc(62% + var(--tint-shift)),transparent),color-mix(in srgb,var(--canvas) calc(56% + var(--tint-shift)),transparent)) }

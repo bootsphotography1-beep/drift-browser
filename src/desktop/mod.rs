@@ -73,7 +73,7 @@ impl Transition {
     }
 }
 use floe::{
-    address,
+    address, daylight,
     filter::Filter,
     idle::Idle,
     layout,
@@ -136,6 +136,20 @@ fn trace(message: &str) {
     }
 }
 
+/// The painted landscape: the land in each light, and the two cherry trees.
+fn picture(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "dawn" => include_bytes!("../../assets/sky/dawn.webp"),
+        "day" => include_bytes!("../../assets/sky/day.webp"),
+        "golden" => include_bytes!("../../assets/sky/golden.webp"),
+        "dusk" => include_bytes!("../../assets/sky/dusk.webp"),
+        "night" => include_bytes!("../../assets/sky/night.webp"),
+        "grove" => include_bytes!("../../assets/sky/grove.webp"),
+        "branch" => include_bytes!("../../assets/sky/branch.webp"),
+        _ => return None,
+    })
+}
+
 fn window_bounds(window: &Window) -> Rect {
     let size = window.inner_size().to_logical::<u32>(window.scale_factor());
     Bounds {
@@ -190,7 +204,10 @@ enum Command {
     CloseWindow,
     Quit,
     Motion(bool),
-    Sky(bool),
+    /// The light at a minute of the local day.
+    Daylight(f32),
+    /// One picture of the landscape, by name.
+    Sky(String),
     Restore,
     Peek(u32),
     Font(Font),
@@ -752,16 +769,20 @@ impl Shell {
     }
 
     fn command(&mut self, command: Command) -> Result<()> {
-        if let Command::Sky(dark) = command {
+        if let Command::Daylight(minute) = command {
+            let light = serde_json::to_string(&daylight::at(minute))?;
+            self.chrome
+                .evaluate_script(&format!("window.receiveDaylight({light})"))?;
+            return Ok(());
+        }
+        if let Command::Sky(name) = command {
             use base64::prelude::*;
-            let image: &[u8] = if dark {
-                include_bytes!("../../assets/sky-d.webp")
-            } else {
-                include_bytes!("../../assets/sky-l.webp")
+            let Some(image) = picture(&name) else {
+                return Ok(());
             };
             let encoded = BASE64_STANDARD.encode(image);
             self.chrome
-                .evaluate_script(&format!("window.receiveSky({dark},'{encoded}')"))?;
+                .evaluate_script(&format!("window.receiveSky('{name}','{encoded}')"))?;
             return Ok(());
         }
         if let Command::Peek(width) = command {
@@ -997,6 +1018,7 @@ impl Shell {
             | Command::Quit
             | Command::Motion(_)
             | Command::Peek(_)
+            | Command::Daylight(_)
             | Command::Sky(_) => {}
             Command::Unsplit(id) => {
                 if self.model.unsplit(id) {

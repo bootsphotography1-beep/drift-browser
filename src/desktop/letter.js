@@ -447,11 +447,9 @@ const letterUI = (() => {
     return new DOMRect(r.x, r.bottom - 0.15 * parseFloat(getComputedStyle(n).fontSize) - 3, r.width, 4);
   }
   // The picture for the two small windows.
-  let skyFor;
-  function lookOut() {
-    if (skyFor === isNight()) return;
-    root.style.removeProperty("--sky");
-    send({ sky: (skyFor = isNight()) });
+  async function lookOut() {
+    const picture = await sky.postcard();
+    if (shown) root.style.setProperty("--sky", `url(${picture})`);
   }
 
   function show() {
@@ -465,7 +463,6 @@ const letterUI = (() => {
     lines.replaceChildren();
     begin.inert = true;
     skip.inert = false;
-    skyFor = undefined;
     lookOut();
     for (const n of [begin, skip]) for (const a of n.getAnimations()) a.cancel();
     if (!node.isConnected) document.body.append(node);
@@ -493,12 +490,8 @@ const letterUI = (() => {
     node = sheet = foot = back = next = label = step = lines = begin = skip = input = size = hint = null;
     pages = [];
     unseen = [];
-    // Reuse the decoded thumbnail source for the full-size evening.
-    const image = root.style.getPropertyValue("--sky");
-    if (image && skyFor === isNight() && active().url === "about:blank") {
-      $("scenery").style.backgroundImage = image;
-      skyTone = skyFor;
-    }
+    // A new tab uses the same pictures. Any other page has no use for them.
+    if (active().url !== "about:blank") sky.clear();
     root.style.removeProperty("--sky");
     if (handoff) {
       // The new tab puts its own words in the same place in this very frame.
@@ -514,7 +507,6 @@ const letterUI = (() => {
     hide,
     sync,
     turn,
-    sky: () => shown && lookOut(),
     arrived,
     refuse,
     get node() {

@@ -12,7 +12,6 @@
   transform: translateX(-2px) !important;
 }
 .preparing-tab #scenery {
-  background-image: var(--sky);
   animation: prepare-evening .8s var(--s);
   transform: scale(1.025);
 }
@@ -81,8 +80,11 @@
   backdrop-filter: none;
   -webkit-mask-image: none;
   mask-image: none;
-  background: radial-gradient(48% 42% at 50% 50%, color-mix(in srgb, var(--canvas) 74%, transparent), color-mix(in srgb, var(--canvas) 44%, transparent) 58%, transparent);
+  /* A dark window has turned its daylight down already and needs less of it. */
+  background: radial-gradient(48% 42% at 50% 50%, color-mix(in srgb, var(--canvas) var(--mist), transparent), color-mix(in srgb, var(--canvas) calc(var(--mist) * .6), transparent) 58%, transparent);
+  --mist: 74%;
 }
+[data-night] #film .mist { --mist: 40% }
 #letter .sheet .fall {
   box-shadow: 0 2px 4px var(--shadow), 0 50px 90px -40px var(--fall), 0 20px 44px -22px var(--fall);
 }
