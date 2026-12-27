@@ -47,54 +47,29 @@ impl Idle {
         live.sort_unstable();
         live.dedup();
 
-        // Discard stale entries for tabs that are no longer live.
-        self.last_seen.retain(|id, _| live.contains(id));
+        self.last_seen
+            .retain(|id, _| live.binary_search(id).is_ok());
 
-        // Re-seeing a tab resets its idle clock.
-        for id in visible {
-            if live.contains(id) {
-                self.last_seen.insert(*id, now);
+        // Reuse the snapshot for candidates. Protected tabs consume capacity
+        // and continue aging, but never enter the eviction list.
+        let mut hidden: usize = 0;
+        live.retain(|id| {
+            let seen = self.last_seen.entry(*id).or_insert(now);
+            if visible.contains(id) {
+                *seen = now;
+                return false;
             }
-        }
+            hidden += 1;
+            !protected.contains(id)
+        });
 
-        // Hidden = live minus visible; start the clock on first sight.
-        let hidden: Vec<u64> = live
-            .iter()
-            .copied()
-            .filter(|id| !visible.contains(id))
-            .collect();
-        for id in &hidden {
-            self.last_seen.entry(*id).or_insert(now);
-        }
-
-        // Unload candidates: hidden and not protected.
-        let candidates: Vec<u64> = hidden
-            .iter()
-            .copied()
-            .filter(|id| !protected.contains(id))
-            .collect();
-
-        // Expired tabs (idle >= timeout); these are always the oldest candidates.
-        let mut to_drop: Vec<u64> = candidates
-            .iter()
-            .copied()
-            .filter(|id| now.saturating_duration_since(self.last_seen[id]) >= self.timeout)
-            .collect();
-
-        // Oldest excess over the hidden cap, after accounting for expired drops.
-        let excess = (hidden.len() - to_drop.len()).saturating_sub(self.max_hidden);
-        if excess > 0 {
-            let mut by_age: Vec<u64> = candidates
-                .iter()
-                .copied()
-                .filter(|id| !to_drop.contains(id))
-                .collect();
-            by_age.sort_by_key(|id| (self.last_seen[id], *id));
-            to_drop.extend(by_age.into_iter().take(excess));
-        }
-
-        to_drop.sort_by_key(|id| (self.last_seen[id], *id));
-        to_drop
+        // Expired tabs are already a prefix of the oldest-first list.
+        live.sort_unstable_by_key(|id| (self.last_seen[id], *id));
+        let expired = live.partition_point(|id| {
+            now.saturating_duration_since(self.last_seen[id]) >= self.timeout
+        });
+        live.truncate(expired.max(hidden.saturating_sub(self.max_hidden)));
+        live
     }
 }
 

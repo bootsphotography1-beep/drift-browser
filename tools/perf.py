@@ -559,6 +559,40 @@ def setup(exe, url):
             app.cleanup()
 
 
+def handoff(exe, url):
+    """Measure the first blank tab, including the whole 820 ms field morph."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None, setup=True)
+        try:
+            reach_setup(app)
+            app.check("!document.querySelector('#letter .begin').inert")
+            for selector in (".begin .btn", ".next", ".next"):
+                click(app, "#letter " + selector)
+                app.check("!leaves.blowing")
+            app.check(
+                "letterUI.at===3 && document.activeElement.matches('.blank input')"
+            )
+            frames = app.js("""new Promise(done=>{
+              const frames=[],start=performance.now();
+              let last=start;
+              document.querySelector('#letter .next').click();
+              function sample(){
+                const now=performance.now();
+                frames.push(now-last); last=now;
+                if(now-start<2100) requestAnimationFrame(sample);
+                else done(frames);
+              }
+              requestAnimationFrame(sample);
+            })""")
+            app.check(
+                "!state.setup && active().url==='about:blank' && !letterUI.node && !!document.querySelector('.start form')"
+            )
+            print("first blank handoff ms", summary(frames))
+            assert not app.errors, app.errors[:1]
+        finally:
+            app.cleanup()
+
+
 def icons(exe, url):
     """Real tabs: a site with an icon, one without, and both after a restart."""
     bare = url.replace("127.0.0.1", "localhost")
@@ -808,14 +842,22 @@ def craft(exe, url):
               return h.top-p.top>=20 && document.elementFromPoint(h.x+20,h.y+h.height/2)===settings.querySelector('h1')})()"""
             assert j(title)
             click(app, ".set [data-row=theme] .line")
-            time.sleep(0.4)
+            # Check the hit target after expansion. Under parallel load the
+            # grid can still be moving when a fixed 400 ms sleep ends.
+            ink = ".set [data-row=theme].open [data-v=bengara]"
+            app.check(f"""(()=>{{
+              const b=document.querySelector('{ink}');
+              if(!b || b.closest('.more').getAnimations().length) return false;
+              const r=b.getBoundingClientRect();
+              return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+            }})()""")
             assert j("settings.querySelectorAll('.row.open').length===1")
             j(
                 "window.wipes=0;const was=document.startViewTransition.bind(document);document.startViewTransition=f=>{wipes++;return was(f)}"
             )
-            click(app, ".set [data-v=bengara], .set .inks .opt:nth-child(4)")
+            click(app, ink)
             app.check(
-                "wipes===1 && !wiping && state.prefs.theme===prefs.theme && prefs.theme!=='gunjo'"
+                "wipes===1 && !wiping && state.prefs.theme===prefs.theme && prefs.theme==='bengara'"
             )
             j("settings.scrollTop=1e4")
             time.sleep(0.2)
@@ -1080,6 +1122,7 @@ def main():
     parser.add_argument("--ui", action="store_true")
     parser.add_argument("--lifecycle", action="store_true")
     parser.add_argument("--setup", action="store_true")
+    parser.add_argument("--handoff", action="store_true")
     parser.add_argument("--icons", action="store_true")
     parser.add_argument("--craft", action="store_true")
     args = parser.parse_args()
@@ -1089,7 +1132,9 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
-        f for f in (ui, lifecycle, setup, icons, craft) if getattr(args, f.__name__)
+        f
+        for f in (ui, lifecycle, setup, handoff, icons, craft)
+        if getattr(args, f.__name__)
     ]
     if chosen:
         for f in chosen:

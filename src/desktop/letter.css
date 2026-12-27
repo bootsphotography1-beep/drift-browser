@@ -1,6 +1,31 @@
 /* The setup over the film's evening: a poem, two pages on one sheet of glass,
    and a last page without any. Sheet, pages and buttons share one box, so
    nothing but the words changes place when a page turns. */
+.preparing-tab > .pane {
+  width: 80%;
+  height: 90%;
+  pointer-events: none;
+}
+.preparing-tab #mat-side {
+  display: block;
+  visibility: visible !important;
+  transform: translateX(-2px) !important;
+}
+.preparing-tab #scenery {
+  background-image: var(--sky);
+  animation: prepare-evening .8s var(--s);
+  transform: scale(1.025);
+}
+/* At this endpoint the outgoing mask is completely opaque. Compile both
+   directions while the poem is at rest, before the first page moves. */
+.preparing-tab #letter .poem {
+  mask-image: linear-gradient(90deg, transparent 46%, #000 54%);
+  mask-position: 100% 0;
+}
+@keyframes prepare-evening {
+  from { opacity: .1; filter: blur(26px) saturate(1.2) }
+  to { opacity: .9; filter: blur(0) saturate(1) }
+}
 #letter {
   --w: min(880px, calc(100vw - 32px));
   --h: min(520px, calc(100vh - 104px));
@@ -20,11 +45,15 @@
   width: var(--w);
 }
 #letter .sheet {
+  will-change: transform;
   top: calc(50% - var(--h) / 2);
   height: var(--h);
   border-radius: 34px;
   pointer-events: none;
   isolation: isolate;
+}
+#letter .sheet .ice > i, #letter .foot {
+  will-change: opacity;
 }
 #letter .sheet > .ice {
   --tint: color-mix(in srgb, var(--canvas) 66%, transparent);
@@ -54,15 +83,19 @@
   opacity: 0.005 !important;
   --on: 1 !important;
   mask-image: linear-gradient(90deg, #000 46%, transparent 54%);
-  mask-position: 20% 0;
+  mask-position: 35% 0;
+  transform: translateX(12.5px);
 }
 /* Glass under a faint parent sees nothing and is skipped, so it is faint itself. */
 #letter .sheet.ready {
   opacity: 1 !important;
+  transform: translateY(10.5px);
   --on: 0.006 !important;
   mask-image: none;
 }
 #letter .pg > .in {
+  /* Keep the paper grain and text rasterized while the parent mask moves. */
+  will-change: transform;
   position: relative;
   display: flex;
   flex-direction: column;

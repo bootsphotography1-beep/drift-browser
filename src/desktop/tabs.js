@@ -3,9 +3,9 @@
 let tabDirty = true;
 
 /* ---------- site icons ---------- */
-// The host sends each picture once and then only names it.
+// A null update releases the data URL once the last tab using it leaves.
 const siteIcons = new Map();
-window.siteIcon = (key, data) => siteIcons.set(key, data);
+window.siteIcon = (key, data) => data === null ? siteIcons.delete(key) : siteIcons.set(key, data);
 // A cherry blossom, one path for each petal. A new tab wears it, and the setup fills it in.
 const BLOSSOM = `<svg class="blossom" viewBox="-13 -12.6 26 26" aria-hidden="true">${[0, 72, 144, 216, 288]
   .map((a) => `<path transform="rotate(${a})" d="M0-1.6C-3.4-3.4-6.6-8.6-2.5-12.2L0-10L2.5-12.2C6.6-8.6 3.4-3.4 0-1.6Z"/>`)

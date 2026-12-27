@@ -151,8 +151,6 @@ fn window_bounds(window: &Window) -> Rect {
 enum Command {
     Init,
     DarkMode(bool),
-    PreparePalette,
-    ReleasePalette,
     ShowPalette,
     Dismiss,
     New,
@@ -305,12 +303,12 @@ impl Page {
 }
 
 /// The command view and the top container menu share one child webview. It is
-/// built while the window rests and then only shown and hidden, because
-/// building one takes up to 700 ms.
+/// allocated on first use and kept briefly for repeated commands.
 struct Palette {
     view: WebView,
     ready: bool,
     shown: bool,
+    hidden_since: Option<Instant>,
 }
 
 struct Shell {
@@ -670,6 +668,7 @@ impl Shell {
                 view,
                 ready: false,
                 shown: false,
+                hidden_since: None,
             });
         }
         Ok(())
@@ -682,6 +681,7 @@ impl Shell {
         let Some(palette) = &mut self.palette else {
             return Ok(());
         };
+        palette.hidden_since = None;
         if palette.shown || !palette.ready {
             // A view that is still loading opens as soon as it reports back.
             palette.shown = true;
@@ -704,6 +704,7 @@ impl Shell {
         if let Some(palette) = self.palette.as_mut().filter(|p| p.shown) {
             palette.shown = false;
             palette.view.set_visible(false)?;
+            palette.hidden_since = Some(Instant::now());
         }
         Ok(())
     }
@@ -788,8 +789,6 @@ impl Shell {
         if !matches!(
             command,
             Command::Layout(_)
-                | Command::ReleasePalette
-                | Command::PreparePalette
                 | Command::ShowPalette
                 | Command::Palette
                 | Command::DarkMode(_)
@@ -824,6 +823,32 @@ impl Shell {
                     self.command(Command::Go(url))?;
                 } else {
                     self.sync()?;
+                }
+                #[cfg(target_os = "macos")]
+                if std::env::var_os("FLOE_DIAGNOSTICS").is_some() {
+                    // Use the tab's computed family in the running WKWebView.
+                    // Compare glyph metrics without logging any browsing data.
+                    self.chrome.evaluate_script_with_callback(
+                        r#"(() => {
+                          const tab = document.querySelector('.tab .label');
+                          if (!tab) return 'no tab label';
+                          const family = getComputedStyle(tab).fontFamily;
+                          const probe = document.createElement('span');
+                          probe.style.cssText = 'position:fixed;visibility:hidden;white-space:pre;font-size:14px';
+                          document.body.append(probe);
+                          const widths = face => {
+                            probe.style.fontFamily = face;
+                            return ['Containers', 'Settings', 'WiM 012345'].map(s => {
+                              probe.textContent = s;
+                              return probe.getBoundingClientRect().width;
+                            });
+                          };
+                          const result = { family, tab: widths(family), system: widths('-apple-system'), control: widths('monospace') };
+                          probe.remove();
+                          return result;
+                        })()"#,
+                        |metrics| trace(&format!("UI font {metrics}")),
+                    )?;
                 }
             }
             Command::Glass(enabled) => {
@@ -966,12 +991,6 @@ impl Shell {
                         "window.notice('Open another tab to use Split View.')"
                     };
                     self.chrome.evaluate_script(notice)?;
-                }
-            }
-            Command::PreparePalette => self.prepare_palette()?,
-            Command::ReleasePalette => {
-                if !self.palette.as_ref().is_some_and(|p| p.shown) {
-                    self.palette = None;
                 }
             }
             Command::Palette => self.open_palette()?,
@@ -1404,6 +1423,14 @@ pub fn run() -> Result<()> {
         if Instant::now() >= next {
             next = Instant::now() + TICK;
             for shell in shells.values_mut() {
+                if shell
+                    .palette
+                    .as_ref()
+                    .and_then(|p| p.hidden_since)
+                    .is_some_and(|since| since.elapsed() >= Duration::from_secs(30))
+                {
+                    shell.palette = None;
+                }
                 // Keep the window reachable even if local chrome fails to initialize.
                 if shell.motion.is_none() && shell.transition.is_none() {
                     shell.window.set_visible(true);

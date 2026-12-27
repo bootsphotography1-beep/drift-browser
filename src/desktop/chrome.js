@@ -428,13 +428,4 @@ window.render = (next) => {
   // Arrow keys in the switcher keep the keyboard there.
   if (!dock.querySelector(":focus-visible") && !state.setup && active().url === "about:blank" && (prev?.active !== state.active || prev?.setup))
     focusStart();
-  if (!state.setup && !prepared && active().url !== "about:blank") preparePalette();
 };
-// Build the command view once, while nothing is moving, so it opens at once.
-let prepared = false;
-function preparePalette() {
-  if (prepared) return;
-  prepared = true;
-  setTimeout(() => send("preparePalette"), 1500);
-  setTimeout(() => send("releasePalette"), 30000);
-}

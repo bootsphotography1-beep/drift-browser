@@ -231,6 +231,7 @@ const letterUI = (() => {
     // The country itself comes first, for whoever skipped the film.
     if (document.querySelector("#film .land.draft")) return frame();
     const now = unseen.shift() || [];
+    if (now.includes(2) && !reduced() && !state.mac && glass) prepareTab();
     for (const i of now) pages[i].classList.add("ready");
     if (now.includes(1)) {
       sheet.classList.add("ready");
@@ -239,6 +240,28 @@ const letterUI = (() => {
     for (let k = 0; k < 4; k++) await frame();
     if (now.includes(1) && !leaves.blowing) leaves.rest();
     unready();
+  }
+  // WebView2 compiles the field's refracted glass and the sidebar blur the
+  // first time it paints them. Draw them behind the opaque landscape during
+  // the poem, with the same zoom and backdrop as the first blank tab.
+  let preview;
+  function prepareTab() {
+    preview = el('<div class="pane empty" inert aria-hidden="true"></div>');
+    preview.append(startPage(state.active));
+    panes.before(preview);
+    document.body.classList.add("preparing-tab");
+    sky.prepare();
+    preview.querySelector("form").animate(
+      [{ transform: "scale(.4,.05)" }, { transform: "none" }],
+      { duration: 820, easing: floeCurve.CSS },
+    ).onfinish = clearPreview;
+  }
+  function clearPreview() {
+    if (!preview) return;
+    sky.show(false);
+    preview.remove();
+    preview = null;
+    document.body.classList.remove("preparing-tab");
   }
   function unready() {
     for (const n of node?.querySelectorAll(".ready") || []) n.classList.remove("ready");
@@ -271,6 +294,7 @@ const letterUI = (() => {
     if (!shown || going || to < 0 || to > PAGES.length || to === at) return;
     land();
     clearTimeout(timer);
+    clearPreview();
     unready();
     const from = at,
       away = to < from,
@@ -357,6 +381,7 @@ const letterUI = (() => {
     land();
     let sent = false;
     const a = pages[at],
+      footer = foot,
       stay = at === PAGES.length && !input.value.trim() && !reduced() && a.querySelector(".blank");
     // With nowhere to go yet, the line stays and becomes the new tab's.
     if (!stay) a.style.maskImage = "linear-gradient(90deg,transparent 46%,#000 54%)";
@@ -364,7 +389,7 @@ const letterUI = (() => {
     leaves
       .blow((front, v) => {
         a.style.maskPosition = `${((100 * (1.5 - front)) / 2).toFixed(2)}% 0`;
-        foot.style.opacity = 1 - v;
+        footer.style.opacity = 1 - v;
         // Halfway, behind the thickest part of the wind.
         if (v >= 0.4 && !sent) {
           sent = true;
@@ -383,6 +408,7 @@ const letterUI = (() => {
   let skyFor;
   function lookOut() {
     if (skyFor === isNight()) return;
+    root.style.removeProperty("--sky");
     send({ sky: (skyFor = isNight()) });
   }
 
@@ -417,11 +443,20 @@ const letterUI = (() => {
     if (!shown || !node) return;
     shown = false;
     clearTimeout(timer);
+    clearPreview();
     node.inert = true;
     if (node.contains(document.activeElement)) document.activeElement.blur();
     const old = node;
     // It is built again for a replay. Nothing of it stays in memory.
-    node = null;
+    node = sheet = foot = back = next = label = step = lines = begin = skip = input = size = hint = null;
+    pages = [];
+    unseen = [];
+    // Reuse the decoded thumbnail source for the full-size evening.
+    const image = root.style.getPropertyValue("--sky");
+    if (image && skyFor === isNight() && active().url === "about:blank") {
+      $("scenery").style.backgroundImage = image;
+      skyTone = skyFor;
+    }
     root.style.removeProperty("--sky");
     if (handoff) {
       // The new tab puts its own words in the same place in this very frame.

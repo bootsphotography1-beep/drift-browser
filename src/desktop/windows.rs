@@ -249,6 +249,18 @@ impl Frame {
 
     pub fn show(&self, view: &WebView, visible: bool) -> Result<()> {
         view.set_visible(visible)?;
+        // Let WebView2 trim a background tab without suspending audio,
+        // form state or script execution. Older runtimes lack this hint.
+        if let Ok(core) = view.webview().cast::<ICoreWebView2_19>() {
+            let target = if visible {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            };
+            unsafe {
+                let _ = core.SetMemoryUsageTargetLevel(target);
+            }
+        }
         Ok(())
     }
 

@@ -167,16 +167,23 @@ impl Icons {
         self.find(id, url).map(key)
     }
 
-    /// Script that hands the chrome every picture it has not seen yet.
+    /// Keep both sides of the bridge bounded by the current tab lists.
+    /// A revisited container can request a previously discarded icon again.
     pub fn deliver<'a>(&self, tabs: impl Iterator<Item = (TabId, &'a str)>) -> String {
         let mut sent = self.sent.borrow_mut();
+        let mut live = HashSet::new();
         let mut script = String::new();
         for data in tabs.filter_map(|(id, url)| self.find(id, url)) {
             let key = key(data);
-            if sent.insert(key.clone()) {
+            if !sent.contains(&key) && !live.contains(&key) {
                 script += &format!("window.siteIcon('{key}',{});", serde_json::json!(data));
             }
+            live.insert(key);
         }
+        for key in sent.difference(&live) {
+            script += &format!("window.siteIcon('{key}',null);");
+        }
+        *sent = live;
         script
     }
 }
@@ -248,5 +255,11 @@ mod tests {
         let tabs = || [(1, "https://a.test/"), (2, "https://a.test/b")].into_iter();
         assert_eq!(icons.deliver(tabs()).matches("siteIcon").count(), 1);
         assert_eq!(icons.deliver(tabs()), "");
+        let key = icons.key(1, "https://a.test/").unwrap();
+        assert_eq!(
+            icons.deliver(std::iter::empty()),
+            format!("window.siteIcon('{key}',null);")
+        );
+        assert_eq!(icons.deliver(tabs()).matches("siteIcon").count(), 1);
     }
 }

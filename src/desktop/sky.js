@@ -111,6 +111,13 @@ const sky = (() => {
     lean[1].to((e.clientY / innerHeight) * 2 - 1, "shift");
   });
   return {
+    // Paint the first frame without advancing the wind or starting a clock.
+    prepare() {
+      if (!petals) scatter();
+      measure();
+      press();
+      draw(0);
+    },
     show(yes) {
       on = yes;
       if (!yes) {

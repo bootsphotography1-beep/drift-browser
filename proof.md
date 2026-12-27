@@ -435,3 +435,25 @@ Setup's page turns are slower than the parent's, about 49 frames per second agai
 `--craft` timed out once at the ink wipe in Settings while five suites ran at the same time. It passed on every run after that, and the parent passed too. The cause is not known.
 
 Not checked: anything on a Mac, including SF Pro, a real trackpad, screen readers, screens above 100% scaling, and the long memory soak.
+
+
+## Step 2 performance pass, 26 December 2026
+
+Branch `feat/floe-b-plus-a-onboarding-2026-12-26` started at `616aa0e74d531a22e4a0448d32d5f8c159554b0a`. The setup content gets a compositor layer under its moving mask. WebView2 draws a first field behind the landscape while the poem rests. The final frame reuses the evening image. Rust requests reduced memory for hidden WebView2 pages, releases the palette after 30 seconds hidden, and drops favicon data from the chrome when the last listed reference leaves. The first palette request pays for creating its native view.
+
+Windows GNU release, fresh WebView2 profiles, 1220 by 800, loopback fixture. Times are requestAnimationFrame callback intervals in milliseconds. The blank handoff covers 2.1 seconds from the last button press. The table uses the first complete frame samples on each binary. Each sidebar run includes 15 hides. Concurrent desktop rendering increased during the final measurements, so this comparison includes machine load.
+
+| Metric | 616aa0e | Step 2 |
+| --- | ---: | ---: |
+| Release EXE bytes | 2,400,256 | 2,379,776 |
+| Five setup turns, median / p95 / max | 22.15 / 32.8 / 122.1 | 11.25 / 28.8 / 482.7 |
+| First blank handoff, median / p95 / max | 7.0 / 17.5 / 475.8 | 7.0 / 10.0 / 186.7 |
+| Hide, median / p95 / max | 6.9 / 7.7 / 15.5 | 6.9 / 7.2 / 14.0 |
+| Hover, median / p95 / max | 6.9 / 7.6 / 69.6 | 6.9 / 9.0 / 72.5 |
+| Idle host RSS / private MiB | 25.95 / 4.97 | 23.93 / 4.48 |
+| Idle tree summed RSS / private MiB | 512.25 / 315.34 | 433.16 / 259.01 |
+| Post-motion tree summed RSS / private MiB | 627.30 / 418.88 | 554.11 / 376.20 |
+
+Summed RSS double-counts shared pages. A second run recorded setup 12.55 / 39.4 / 342.2 and a 125.3 ms handoff maximum. Large spikes remain. An earlier candidate measured setup 7.0 / 8.4 / 31.2. The baseline completed ten stress rounds with peak sampled host / tree RSS 26.27 / 880.58 MiB. The final build closed 96 blank and 18 native tabs through round six, with host / tree RSS 25.06 / 596.11 MiB at that checkpoint. The seventh round timed out waiting for a local page. No long-soak or leak-free claim.
+
+Formatting, Clippy with warnings denied, 74 library and 9 binary tests, and Ruff passed. Five concurrent suites passed together before the last setup refinements. The final release passed standalone setup and handoff. Parallel reruns under heavy load had startup, navigation, film and swipe failures. The ink check passed in both parallel reruns. It now waits for expansion and verifies the exact Bengara hit target and persisted choice. Further Windows testing stopped at Fin's request. Mac installation evidence is recorded separately.
