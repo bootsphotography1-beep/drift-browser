@@ -1,6 +1,6 @@
 //! Per-user saved preferences for floe v2.
 //!
-//! Stores ten settings as JSON in a per-user directory:
+//! Stores settings as JSON in a per-user directory:
 //! `%LOCALAPPDATA%/floe` on Windows and
 //! `~/Library/Application Support/floe` on macOS. Both `load_current` and
 //! `save` take an explicit path so tests and callers never have to touch
@@ -138,6 +138,13 @@ fn deserialize_clarity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::
     i64::deserialize(d).map(clarity)
 }
 
+/// Thousandths of the available travel in a pane. An absent widget is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Widgets {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<[u16; 2]>,
+}
+
 /// Saved preferences, format version 1.
 ///
 /// Every field has its own default so a single missing or invalid value
@@ -160,6 +167,8 @@ pub struct Preferences {
     pub font: Font,
     #[serde(default)]
     pub search: Search,
+    #[serde(default)]
+    pub widgets: Widgets,
 }
 
 impl Default for Preferences {
@@ -176,6 +185,7 @@ impl Default for Preferences {
             sidebar_mode: SidebarMode::Push,
             font: Font::Plain,
             search: Search::Google,
+            widgets: Widgets::default(),
         }
     }
 }
@@ -205,6 +215,7 @@ fn preferences_from_value(value: &serde_json::Value) -> Preferences {
         sidebar_mode: field(value, "sidebar_mode", defaults.sidebar_mode),
         font: field(value, "font", defaults.font),
         search: field(value, "search", defaults.search),
+        widgets: field(value, "widgets", defaults.widgets),
     }
 }
 
@@ -372,9 +383,41 @@ mod tests {
             sidebar_mode: SidebarMode::Push,
             font: Font::Pencil,
             search: Search::Duckduckgo,
+            widgets: Widgets::default(),
         };
         save(&file, prefs).unwrap();
         assert_eq!(load_current(&file), prefs);
+    }
+
+    #[test]
+    fn widget_layout_starts_empty_and_survives_moves_and_removal() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        let mut prefs = load_current(&file);
+        assert_eq!(prefs.widgets.canvas, None);
+        for position in [Some([0, 0]), Some([913, 720]), None] {
+            prefs.widgets.canvas = position;
+            save(&file, prefs).unwrap();
+            assert_eq!(load_current(&file).widgets.canvas, position);
+        }
+    }
+
+    #[test]
+    fn each_ink_has_its_own_onboarding_kanji() {
+        use Theme::*;
+        let inks: serde_json::Value =
+            serde_json::from_str(include_str!("desktop/tokens.json")).unwrap();
+        for (theme, name) in [
+            (Gunjo, "群青"),
+            (Asagi, "浅葱"),
+            (Rokusho, "緑青"),
+            (Bengara, "弁柄"),
+            (Shikon, "紫根"),
+            (Sumi, "墨"),
+        ] {
+            let key = serde_json::to_value(theme).unwrap();
+            assert_eq!(inks[key.as_str().unwrap()]["kanji"], name);
+        }
     }
 
     #[test]

@@ -9,6 +9,7 @@ mod windows;
 #[cfg(windows)]
 use windows as platform;
 
+mod canvas;
 mod icons;
 #[cfg_attr(windows, path = "windows_gust.rs")]
 #[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
@@ -171,6 +172,7 @@ fn window_bounds(window: &Window) -> Rect {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    Canvas(canvas::Request),
     Init,
     DarkMode(bool),
     ShowPalette,
@@ -256,6 +258,7 @@ enum Observation {
 
 #[derive(Debug)]
 enum Event {
+    Canvas(canvas::Reply),
     #[cfg(target_os = "macos")]
     Swipe(f64, f64, i8),
     /// The pointer reached the left edge, or left the sidebar behind.
@@ -375,6 +378,7 @@ struct Palette {
 }
 
 struct Shell {
+    canvas: Option<std::sync::mpsc::Sender<canvas::Request>>,
     // Dropped first: these windows are attached to the main one.
     popups: Rc<popup::Popups>,
     transition: Option<Transition>,
@@ -993,6 +997,24 @@ impl Shell {
             self.hide_palette()?;
         }
         match command {
+            Command::Canvas(request) => {
+                // Serialize connects, refreshes and disconnects off the UI thread.
+                let worker = self.canvas.get_or_insert_with(|| {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let sender = self.proxy.sender.clone();
+                    let id = self.window.id();
+                    std::thread::spawn(move || {
+                        for request in rx {
+                            let reply = canvas::respond(request);
+                            if sender.send_event((id, Event::Canvas(reply))).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    tx
+                });
+                worker.send(request).map_err(|_| "Canvas unavailable")?;
+            }
             Command::Layout(next) => {
                 let result = self.layout(next);
                 self.chrome.evaluate_script("window.placed()")?;
@@ -1343,6 +1365,12 @@ impl Shell {
 
     fn handle(&mut self, event: Event) -> Result<()> {
         let id = match event {
+            Event::Canvas(reply) => {
+                let data = serde_json::to_string(&reply)?;
+                return Ok(self
+                    .chrome
+                    .evaluate_script(&format!("window.receiveCanvas({data})"))?);
+            }
             Event::Command(action) => return self.command(action),
             #[cfg(target_os = "macos")]
             Event::Swipe(x, y, step) => return self.swipe(x, y, step),
@@ -1599,6 +1627,7 @@ fn new_shell(
         .collect();
     let material = platform::Material::new(&window, &chrome);
     Ok(Shell {
+        canvas: None,
         popups: Rc::default(),
         transition: None,
         peek: 0,

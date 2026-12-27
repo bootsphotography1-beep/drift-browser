@@ -95,6 +95,7 @@ function reword(node, value) {
   for (const a of ["id", "role", "data-w"]) old.removeAttribute(a);
   old.setAttribute("aria-hidden", "true");
   old.classList.add("ghosted");
+  for (const a of node.getAnimations()) if (a.id === "reword") a.cancel();
   node.textContent = value;
   Object.assign(old.style, { left: 0, top: 0, width: Math.ceil(from.width) + "px" });
   node.parentNode.append(old);
@@ -106,7 +107,7 @@ function reword(node, value) {
   const time = { duration: SWAP.in, easing: floeCurve.CSS };
   old.animate({ opacity: [now, 0] }, { ...time, duration: SWAP.out, fill: "forwards" })
     .finished.catch(() => {}).then(() => old.remove());
-  if (value) node.animate({ opacity: [0, 1] }, { ...time, delay: SWAP.lag, fill: "backwards" });
+  if (value) node.animate({ opacity: [0, 1] }, { ...time, id: "reword", delay: SWAP.lag, fill: "backwards" });
   if (!tail) return;
   for (const a of tail.getAnimations()) a.cancel();
   const home = tail.getBoundingClientRect();

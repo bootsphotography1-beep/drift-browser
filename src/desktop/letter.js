@@ -26,7 +26,9 @@ function typefaces() {
 const letterUI = (() => {
   /* ---------- the words that follow the choices ---------- */
   const words = {
-    theme: () => THEMES[prefs.theme].kanji,
+    // Read the card just marked by updateChoices, including local clicks that
+    // the host hasn't acknowledged yet. Keep a single live sentence.
+    theme: () => node.querySelector('.inks [aria-checked="true"] .k').textContent,
     tabs: () => (TOP() ? "along the top" : "at the side"),
   };
 
@@ -78,7 +80,7 @@ const letterUI = (() => {
       ${PAGES.slice(0, -1)
         .map(
           (p) => `<section class="pg" data-page="${p.id}" role="group" aria-labelledby="say-${p.id}"><div class="in">
-        <h1 id="say-${p.id}">${p.say}</h1><div class="pick">${p.pick()}</div></div></section>`,
+        <h1 id="say-${p.id}" aria-live="polite" aria-atomic="true">${p.say}</h1><div class="pick">${p.pick()}</div></div></section>`,
         )
         .join("")}
       <section class="pg go" data-page="go"><form><input type="text" aria-label="Search or enter address" aria-describedby="go-hint" placeholder="${ENGINES[prefs.search]} or address" autocomplete="off" spellcheck="false" autocapitalize="off" enterkeyhint="go"></form><p id="go-hint" role="status"></p></section>

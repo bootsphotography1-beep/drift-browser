@@ -124,6 +124,7 @@
 }
 /* The words that can change are set in italics. A full stop stays with its word. */
 #letter .phrase {
+  position: relative;
   white-space: nowrap;
 }
 #letter :is(.w, .tail) {

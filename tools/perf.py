@@ -592,12 +592,21 @@ def setup(exe, url):
             assert j(
                 "document.querySelectorAll('#letter .inks .opt').length===6 && " + named
             )
-            click(app, "#letter [data-k=theme][data-v=asagi]")
-            app.check("prefs.theme==='asagi' && !wiping")
-            time.sleep(0.6)
-            for ink in ("gunjo", "asagi"):
-                was = j("THEMES[prefs.theme].kanji")
-                swap(app, "ink", f"choose('theme','{ink}')", [was, j(f"THEMES.{ink}.kanji")])
+            for ink, kanji in zip(
+                ("asagi", "rokusho", "bengara", "shikon", "sumi", "gunjo"),
+                ("浅葱", "緑青", "弁柄", "紫根", "墨", "群青"),
+            ):
+                was = j("document.querySelector('#say-ink .w').textContent")
+                j("document.querySelector('#letter .inks').addEventListener('click',"
+                  f"()=>window.inkFrames={SWAPPED}('ink'),{{once:true,capture:true}});0")
+                click(app, f"#letter [data-k=theme][data-v={ink}]")
+                app.check(f"state.prefs.theme==='{ink}' && !wiping")
+                seen = j("inkFrames")
+                assert seen["up"] == 0 and seen["dim"] < 0.4, seen
+                assert seen["copies"] == 1 and seen["left"] == 0, seen
+                assert seen["words"] == [was, kanji], seen
+                assert j("document.querySelector('#say-ink').textContent") == f"I write in {kanji}."
+                print("PASS", ink, kanji, "vertical displacement", seen["up"], "px")
             j("choose('theme','asagi')")
             app.check("state.prefs.theme==='asagi'")
             time.sleep(0.6)
@@ -1844,7 +1853,9 @@ def arrange(exe, url):
             at = lift(four, 0, -76)
             app.check(f"String({rows})===String([{one},{four},{two},{three}])")
             app.check("floeCurve.resting")
-            path = j("window.enough=true,path")
+            # The sampler may run just before the curve's final tick. Include
+            # the next painted frame so we measure the full 38 px of travel.
+            path = j("new Promise(done=>requestAnimationFrame(()=>{window.enough=true;done(path)}))")
             between = {round(y) for y in path if min(path) + 2 < y < max(path) - 2}
             assert max(path) - min(path) == 38 and len(between) > 3, (min(path), max(path), between)
             assert j("state.tabs.map(t=>t.id)") == [one, two, three, four], "moved before it was let go"
@@ -2120,6 +2131,66 @@ def scenery(exe, url):
             app.cleanup()
 
 
+def widgets(exe, url):
+    """Exercise real chrome IPC and pointer capture without a school account."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        root = Path(folder)
+        app = App(exe, root, None)
+        j = app.js
+        try:
+            app.attach()
+            app.check("scenic && floeCurve.resting && !!document.querySelector('.customize')")
+            assert j("document.querySelector('.start form input').placeholder") == "Google or address"
+            assert not j("document.querySelector('.home-widget') || /take me to/i.test(document.querySelector('.start').outerHTML)")
+            click(app, ".customize")
+            app.check("!!document.querySelector('.widget-picker.expanded')")
+            assert j("document.querySelectorAll('.widget-picker .canvas-row').length") == 2
+            click(app, ".widget-option button")
+            app.check("!!document.querySelector('.canvas-form')")
+            j("""document.querySelector('.canvas-form input').value='http://example.invalid';
+                 document.querySelector('.canvas-form input[type=password]').value='example-only';0""")
+            click(app, ".canvas-connect")
+            app.check("document.querySelector('.canvas-message').innerText.includes('HTTPS')")
+            assert not j("document.querySelector('.canvas-form input[type=password]').value")
+            assert not (root / "floe/canvas.json").exists()
+            assert "example-only" not in str(app.lines) + (root / "floe/preferences.json").read_text()
+            print("PASS clean New Tab, picker, setup, HTTPS and token isolation")
+            clear = """(()=>{const r=document.querySelector('.home-widget').getBoundingClientRect(),
+                f=document.querySelector('.start form').getBoundingClientRect();
+                return r.bottom<=f.top||r.top>=f.bottom||r.right<=f.left||r.left>=f.right})()"""
+            assert j(clear)
+            before = j("state.prefs.widgets.canvas")
+            x, y = j("(()=>{const r=document.querySelector('.widget-grip').getBoundingClientRect();return [r.x+32,r.y+15]})()")
+            for kind, dx, dy in [("mousePressed", 0, 0), ("mouseMoved", 170, 200),
+                                 ("mouseMoved", 220, 440), ("mouseReleased", 220, 440)]:
+                app.rpc("Input.dispatchMouseEvent", type=kind, x=x+dx, y=y+dy,
+                        button="left", buttons=int(kind != "mouseReleased"), clickCount=1)
+                assert j(clear)
+            app.check(f"!holding && String(state.prefs.widgets.canvas)!==String({before})")
+            assert not j("String(getSelection())")
+            saved = json.loads((root / "floe/preferences.json").read_text())
+            assert saved["widgets"]["canvas"] == j("state.prefs.widgets.canvas")
+            print("PASS drag, search exclusion, no text selection, saved layout", saved["widgets"])
+            j("receiveCanvas({connected:true,items:[]})")
+            assert "caught up" in j("document.querySelector('.widget-body').innerText")
+            click(app, ".home-widget [title='Refresh Canvas']")
+            app.check("!!document.querySelector('.canvas-form')")
+            j("receiveCanvas({connected:true,items:[{title:'<b>Lab</b>',course:'Chemistry',points:10,due:Date.now()+3600000,url:" + json.dumps(url) + "}]})")
+            assert j("document.querySelector('.widget-body .canvas-row b').textContent") == "<b>Lab</b>"
+            click(app, ".widget-body .canvas-row")
+            app.check("active().title==='Local fixture'")
+            j("send('new')")
+            app.check("!!document.querySelector('.home-widget') && floeCurve.resting")
+            assert j(clear)
+            click(app, ".customize")
+            click(app, ".widget-option button")
+            app.check("!state.prefs.widgets.canvas && !document.querySelector('.home-widget')")
+            assert not app.errors, app.errors[:1]
+            print("PASS empty, refresh, sample item navigation, reopen and remove")
+        finally:
+            app.cleanup()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", default="target/release/floe.exe")
@@ -2141,6 +2212,7 @@ def main():
     parser.add_argument("--arrange", action="store_true")
     parser.add_argument("--scenery", action="store_true")
     parser.add_argument("--popups", action="store_true")
+    parser.add_argument("--widgets", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
@@ -2149,7 +2221,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets)
         if getattr(args, f.__name__)
     ]
     if chosen:

@@ -112,6 +112,7 @@ function updateChoices() {
     }
   }
   letterUI.sync();
+  widgets.sync();
   showValues(selected);
 }
 function change(key, value) {
@@ -202,6 +203,7 @@ function startPage(id) {
     e.preventDefault();
     if (input.value.trim()) send({go:input.value});
   };
+  if (!state.setup) widgets.mount(page, form);
   return page;
 }
 /* A new tab brings in its slab. After the setup the slab is already there, and
