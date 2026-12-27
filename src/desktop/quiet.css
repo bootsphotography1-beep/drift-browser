@@ -6,7 +6,7 @@ body { --s: cubic-bezier(.65,0,.35,1); font-variant-numeric: tabular-nums }
 .setting-up #bar, .setting-up aside, .setting-up .mat { display:none }
 #controls { z-index:72 }
 #scenery, #samples { position:absolute; inset:0; pointer-events:none; overflow:hidden }
-#scenery { opacity:0; transition:opacity 480ms var(--s); background:center 60%/cover }
+#scenery { opacity:0; background:center 60%/cover }
 #scenery.on { opacity:1 }
 #samples { z-index:1 }
 #samples canvas { position:absolute }
@@ -17,15 +17,22 @@ body { --s: cubic-bezier(.65,0,.35,1); font-variant-numeric: tabular-nums }
    outline the whole window while the search has the keyboard. */
 .pane:is(.empty,.remote) { background:transparent; border:0 }
 .pane .start, .pane .start .col { position:absolute; inset:0; padding:0; margin:0; width:100%; max-width:none; display:grid; place-items:center; overflow:visible }
+/* One sentence, and a slab of ice to finish it on. */
+.pane .start { container-type:size }
+.pane .start .col { align-content:center; row-gap:clamp(16px,4cqh,30px); padding-bottom:7cqh }
+.start h2 { margin:0; font-size:clamp(26px,min(6.4cqw,9cqh),60px); line-height:1.16; color:var(--ink); white-space:nowrap }
+@container (max-height:230px) { .start h2 { display:none } }
 .start form {
-  display:flex; align-items:center; gap:12px; width:min(620px,90%); height:56px; padding:0 18px;
-  border:1px solid var(--glass-edge); border-radius:14px; background:var(--raised);
-  box-shadow:0 10px 28px var(--shadow); font:500 17px/24px var(--fu),sans-serif
+  position:relative; isolation:isolate; display:flex; align-items:center; gap:14px; width:min(620px,90cqw); height:62px; padding:0 22px;
+  border-radius:20px; font:500 17px/24px var(--fu),sans-serif; color:var(--ink)
 }
-.glass .start form { background:color-mix(in srgb,var(--canvas) 74%,transparent); backdrop-filter:blur(26px) saturate(1.45) }
-.start form input { flex:1; outline:0; user-select:text; height:100% }
-.start form input::placeholder { color:var(--glass-muted) }
-.start form:focus-within { border-color:var(--raised) }
+.start form>.ice { --tint:light-dark(color-mix(in srgb,var(--canvas) 50%,transparent),color-mix(in srgb,var(--canvas) 30%,transparent)); --fog:9px }
+.start form>.ice .frost { inset:3px; --edge:22px }
+.start form>.ice .rim { transition:box-shadow .28s var(--s) }
+.start form:focus-within>.ice { --tint:light-dark(color-mix(in srgb,var(--canvas) 62%,transparent),color-mix(in srgb,var(--canvas) 40%,transparent)) }
+.start form input { flex:1; min-width:0; text-overflow:ellipsis; outline:0; user-select:text; height:100% }
+.start form input::placeholder { color:var(--glass-muted); opacity:1 }
+@container (max-width:380px) { .start form { gap:10px; padding:0 16px; font-size:15px } }
 .start form svg, svg[data-i] { width:16px; height:16px; stroke:currentColor; stroke-width:2; fill:none; stroke-linecap:round; stroke-linejoin:round }
 button svg[data-i], #field>svg[data-i] { stroke-width:2 }
 #edge { position:absolute; left:0; top:0; bottom:0; width:8px; z-index:3 }
@@ -33,10 +40,16 @@ button svg[data-i], #field>svg[data-i] { stroke-width:2 }
 #mat-side, body:not(.top,.palette) aside { will-change:transform; contain:layout style }
 #mat-side i, #foot { display:none }
 .glass #mat-side {
-  background:linear-gradient(140deg,light-dark(#ffffff70,#ffffff0d),transparent 40%),var(--glass-tint);
-  backdrop-filter:blur(38px) saturate(1.65);
-  box-shadow:inset 0 1px var(--glass-edge),inset -1px 0 var(--glass-seam)
+  background:linear-gradient(150deg,light-dark(#ffffff66,#ffffff12),transparent 46%),color-mix(in srgb,var(--sidebar) 56%,transparent);
+  backdrop-filter:blur(26px) saturate(1.7);
+  box-shadow:inset 0 1px var(--glass-edge),inset -1px 0 var(--lift-low),6px 0 26px -12px var(--fall)
 }
+/* The container in use lights the foot of the rail in its own color. */
+#mat-side::after {
+  content:""; position:absolute; inset:auto -30% -14% -30%; height:46%; pointer-events:none;
+  background:radial-gradient(50% 58% at 42% 100%,color-mix(in srgb,var(--container) 27%,transparent),transparent);
+}
+body:has(.remote) #mat-side { background:linear-gradient(150deg,light-dark(#ffffff66,#ffffff0f),transparent 46%),var(--glass-tint) }
 .peek #mat-side { border-radius:0 14px 14px 0; box-shadow:inset 0 0 0 1px var(--glass-edge), 4px 6px 26px var(--shadow) }
 .glass.peek #mat-side { background:var(--glass-tint-overlay); backdrop-filter:blur(38px) saturate(1.65) }
 .glass.peek #samples { will-change:transform; contain:strict }
@@ -69,7 +82,7 @@ aside #foot #split { width:32px; height:32px; display:grid; place-items:center; 
 
 .mac aside #bar { padding-top:24px }
 .mac aside #bar #drag-area { order:0; margin:0 }
-aside #bar #field { order:4; flex:0 0 100%; margin:0; height:40px; border-radius:8px; gap:6px; padding:0 6px; background:color-mix(in srgb,var(--raised) 72%,transparent); border:1px solid var(--line) }
+aside #bar #field { order:4; flex:0 0 100%; margin:0; height:40px; border-radius:8px; gap:6px; padding:0 6px; background:color-mix(in srgb,var(--raised) 52%,transparent); box-shadow:inset 0 1px 2px light-dark(#2a1c3a1f,#00000052),inset 0 0 0 .75px var(--line),0 1px var(--lift-low) }
 aside #field #find { order:-1; width:22px; height:32px }
 aside #field #address { font-size:14px; text-overflow:ellipsis }
 body:not(.top) #tabs :is(#space,#new) { position:absolute; top:0; left:0; width:100%; border-radius:8px; padding:0 10px; line-height:20px }
@@ -95,9 +108,11 @@ body:not(.top) #foot { display:grid; align-items:center; grid-template-columns:3
 .mark:is(.dim,.pale) img { position:relative }
 body:not(.top) .pinned .tab { height:44px }
 .pinned .tab:not(.active,:hover) { background:none }
-/* The tab in use: a soft wash and one thin mark in its container's color. */
-.lit { border-radius:8px; background:var(--hover); box-shadow:none }
-.lit::before { content:""; position:absolute; left:0; top:50%; width:2px; height:16px; margin-top:-8px; border-radius:1px; background:var(--container) }
+/* The tab in use lies on a small slab that slides and stretches between rows. */
+.lit, #dock .slide {
+  border-radius:8px; background:linear-gradient(light-dark(#ffffffd9,#ffffff2b),light-dark(#ffffff94,#ffffff17));
+  box-shadow:inset 0 1px var(--lift),inset 0 0 0 .75px light-dark(#ffffff8c,#ffffff1a),0 1px 1.5px light-dark(#1e2a4426,#0006),0 6px 12px -6px light-dark(#1e2a4433,#0008)
+}
 .tab:not(.active) .label { color:var(--secondary) }
 .tab.active { font-weight:600 }
 .tab.active .mark { color:var(--ink) }
@@ -111,6 +126,26 @@ body:not(.top) .pinned .tab { height:44px }
 @media (prefers-reduced-motion:reduce) {
   #scenery,#marks button:after { transition:none }
 }
+/* ---------- sheets ---------- */
+/* A page floats on the glass around it, Settings are a slab of it. */
+.pane.remote { box-shadow:0 0 0 .75px var(--line),0 2px 8px var(--shadow) }
+.glass .pane.sheet {
+  background:linear-gradient(168deg,light-dark(#ffffff73,#ffffff0f),transparent 38%),color-mix(in srgb,var(--raised) 68%,transparent); border:0;
+  box-shadow:inset 0 1px var(--lift),inset 0 0 0 .75px var(--lift-low),0 12px 30px -14px var(--fall)
+}
+/* The bar and the strip on top are one piece of glass. */
+#mat-top { height:94px }
+/* Nothing sits before the tabs or after the address, so both rows use the full width. */
+body.top:not(.mac) { --inset:12px }
+.top #bar { padding-inline:12px }
+.glass.top #bar { background:none }
+.glass #mat-top {
+  background:linear-gradient(light-dark(#ffffff59,#ffffff12),transparent),color-mix(in srgb,var(--sidebar) 58%,transparent);
+  backdrop-filter:blur(26px) saturate(1.7); box-shadow:inset 0 1px var(--glass-edge),inset 0 -1px var(--lift-low),0 10px 26px -14px var(--fall)
+}
+body.glass:has(.remote) #mat-top { background:linear-gradient(light-dark(#ffffff59,#ffffff0f),transparent),var(--glass-tint) }
+.top #bar #field { background:color-mix(in srgb,var(--raised) 50%,transparent); box-shadow:inset 0 1px 2px light-dark(#2a1c3a1f,#00000052),inset 0 0 0 .75px var(--line),0 1px var(--lift-low) }
+:is(aside,.top) #bar #field:focus-within { box-shadow:0 0 0 2px var(--focus) }
 /* ---------- typefaces ---------- */
 /* Literata and Klee One come from the host the first time they are needed. */
 [data-font=book], [data-face=book] { --fu:"Literata" }

@@ -158,6 +158,8 @@ function materialAt(peeking,side) {
 }
 let sceneryTimer, scenic = false, skyTone;
 window.receiveSky = (dark,data) => {
+  // The small windows in the setup look out on the same evening.
+  if (state.setup && dark === isNight()) root.style.setProperty("--sky", "url(data:image/webp;base64,"+data+")");
   if (scenic && dark === isNight()) $("scenery").style.backgroundImage = "url(data:image/webp;base64,"+data+")";
 };
 function showScenery(on) {
@@ -167,12 +169,14 @@ function showScenery(on) {
   }
   if (on === scenic) return;
   scenic = on;
-  const sky = $("scenery");
+  const scenery = $("scenery");
   clearTimeout(sceneryTimer);
 
-  sky.classList.toggle("on",on);
+  scenery.classList.toggle("on",on);
+  sky.show(on);
+  scenery.classList.remove("steady");
   if (!on) sceneryTimer = setTimeout(()=>{
-    sky.style.backgroundImage = "";
+    scenery.style.backgroundImage = "";
     skyTone = undefined;
   },reduced()?0:490);
 }
@@ -217,6 +221,7 @@ function fillView(v, quietly) {
   v.kind = kind;
   v.n.classList.toggle("empty",kind === "start");
   v.n.classList.toggle("remote",kind === "web");
+  v.n.classList.toggle("sheet",kind === "settings");
   if (kind !== "web") dropSkeleton(v);
   v.page = null;
   if (old) {
@@ -233,7 +238,8 @@ function fillView(v, quietly) {
   v.n.append(v.page);
   // Coming back starts at the top again, without a scroll event.
   if (kind === "settings") follow();
-  if (!quietly) enter(v.page.querySelector("form,.in"), 8, "pane");
+  if (kind === "start") arrive(v.page, quietly);
+  else if (!quietly) enter(v.page.querySelector(".in"), 8, "pane");
 }
 /* A page that has never been shown yet. Its skeleton lies where the page will
    be, and the page comes into focus over it. */
@@ -464,9 +470,14 @@ function drawNow() {
   document.body.classList.toggle("peek",!!peeking);
   materialAt(peeking,side);
   put(sideMat, { width: wide+"px", top:"0px", transform:shift, visibility: up || (!p && !drawer.target) ? "hidden":"visible" });
-  put(topMat, { transform: at2(0, -STRIP * (1 - t)), visibility: t ? "visible" : "hidden" });
+  put(topMat, { transform: at2(0, -(HEAD + STRIP) * (1 - t)), visibility: t ? "visible" : "hidden" });
   put(topBar,{transform:up?at2(0,STRIP*t):""});
-  showScenery(!state.setup && state.panes.some(id=>state.tabs.find(tab=>tab.id===id)?.url==="about:blank"));
+  // A new tab looks out on the evening. Settings stand in front of it, and it goes out of focus.
+  const shows = state.setup ? [] : state.panes.map(id=>state.tabs.find(tab=>tab.id===id)?.url),
+    blank = shows.includes("about:blank");
+  if (blank || !shows.includes("floe:settings")) sky.calm = false;
+  else sky.calm = true;
+  showScenery(blank || (glass && shows.includes("floe:settings")));
   drawPages(side, wide);
 }
 const gripping = () => panes.classList.contains("resizing");

@@ -27,6 +27,7 @@ fn main() {
         include_str!("src/desktop/screens.css"),
         include_str!("src/desktop/chrome.css"),
         include_str!("src/desktop/quiet.css"),
+        include_str!("src/desktop/glass.css"),
         include_str!("src/desktop/settings.css"),
         include_str!("src/desktop/containers.css"),
         include_str!("src/desktop/letter.css")
@@ -48,6 +49,10 @@ fn main() {
         include_str!("src/desktop/icons.js"),
         "\n",
         include_str!("src/desktop/screens.js"),
+        "\n",
+        include_str!("src/desktop/glass.js"),
+        "\n",
+        include_str!("src/desktop/sky.js"),
         "\n",
         include_str!("src/desktop/intro.js"),
         "\n",

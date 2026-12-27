@@ -1,7 +1,13 @@
 /* The container menu is cut out of the label it grows from. */
-.hl { position: absolute; left: 6px; right: 6px; top: 0; height: 36px; border-radius: 8px; background: var(--selected) }
-.drop { position: absolute; z-index: 21; visibility: hidden; filter: drop-shadow(0 1px 1px var(--shadow)) drop-shadow(0 10px 18px var(--shadow)) }
-.panel { position: relative; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); overflow: hidden }
+.hl { position: absolute; left: 6px; right: 6px; top: 0; height: 36px; border-radius: 8px; background: linear-gradient(light-dark(#ffffffe0, #ffffff2b), light-dark(#ffffff99, #ffffff17)); box-shadow: inset 0 1px var(--lift), 0 1px 1.5px light-dark(#1e2a4426, #0006), 0 6px 12px -6px light-dark(#1e2a4433, #0008) }
+.drop { position: absolute; z-index: 21; visibility: hidden }
+/* The slab has the size that can be seen. The words above it are only cut. */
+.slab { position: absolute; left: 0; top: 0; isolation: isolate }
+.slab .ice { --tint: color-mix(in srgb, var(--raised) 66%, transparent); --fog: 18px }
+.slab .frost { --edge: 0px; mask: none }
+.slab .lens { display: none }
+.palette .slab .ice { --tint: var(--raised) }
+.panel { position: relative; border: 1px solid transparent; border-radius: 14px; overflow: hidden }
 .ls, .fm { position: absolute; inset: 0 0 auto; margin: 6px 0; font: 500 14px/20px var(--fu), sans-serif }
 .ls { padding: 0 6px; overflow: hidden auto; scrollbar-width: none }
 .o, .cap { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border-radius: 8px; text-align: left }
@@ -15,8 +21,7 @@
 .cap { font: 600 14px/20px var(--fu), sans-serif; color: var(--ink) }
 .cap:active { transform: none }
 .rest { padding: 6px 10px 0 }
-.seed { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 10px; padding: 0 10px; pointer-events: none; font: 500 14px/20px var(--fu), sans-serif; white-space: nowrap; overflow: hidden }
-body:not(.palette) .seed { font: 500 12px/16px var(--fu), sans-serif; color: var(--secondary) }
+.seed { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; pointer-events: none; font: 600 14px/20px var(--fu), sans-serif; white-space: nowrap; transform-origin: 18px 50% }
 
 /* The top bar: drops of color, one name, one highlight. */
 #space, #new { outline-offset: -2px }
@@ -30,7 +35,7 @@ body:not(.palette) .seed { font: 500 12px/16px var(--fu), sans-serif; color: var
 #new:active { transform: none }
 #dock .dab { transition: transform .2s var(--s) }
 #dock span { flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left }
-#dock .slide { position: absolute; left: 0; top: 0; height: 36px; border-radius: 8px; background: var(--hover) }
+#dock .slide { position: absolute; left: 0; top: 0; height: 36px }
 body:not(.palette) aside > #space { display: none }
 .top #lane { position: relative; display: flex; flex: 1; align-items: center; gap: 2px; min-width: 0; height: 100%; overflow: clip }
 .top #lane.swiping { mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 24px), transparent) }
@@ -40,16 +45,21 @@ body:not(.palette) aside > #space { display: none }
 .top aside { gap: 10px }
 .popup #space { position: absolute; top: 4px; height: 36px; opacity: 0; pointer-events: none }
 
-/* What is still on its way. */
-.sk { display: block; border-radius: 5px; background: color-mix(in srgb, var(--ink) 11%, transparent); animation: sk-in .24s var(--s) calc(120ms + var(--n, 0) * 55ms) both, sk 1.5s var(--s) calc(360ms + var(--n, 0) * 55ms) infinite alternate }
-@keyframes sk-in { from { opacity: 0 } }
-@keyframes sk { to { opacity: .42 } }
+/* What is still on its way. Each part comes into focus after the one above it,
+   and one slow light travels down through all of them. */
+.sk {
+  display: block; border-radius: 5px;
+  background: linear-gradient(100deg, transparent 34%, light-dark(#fffc, #ffffff2e) 50%, transparent 66%) 130% 0/260% 100% no-repeat, color-mix(in srgb, var(--ink) 10%, transparent);
+  animation: sk-in .5s var(--s) calc(100ms + var(--n, 0) * 60ms) both, sk 2.1s var(--s) calc(420ms + var(--n, 0) * 90ms) infinite;
+}
+@keyframes sk-in { from { opacity: 0; filter: blur(10px); transform: translateY(6px) } }
+@keyframes sk { 78%, to { background-position: -60% 0, 0 0 } }
 .mark .sk { grid-area: 1/1; width: 16px; height: 16px }
 .sk.line { height: 8px; border-radius: 4px }
 .select .sk.line { display: none; position: absolute; left: 36px; top: 14px; --n: 1.6 }
 .naming .select .sk.line { display: block }
 .naming .label { visibility: hidden }
-.skel { position: absolute; inset: 0; background: var(--raised); overflow: hidden }
+.skel { position: absolute; inset: 0; border-radius: inherit; background: radial-gradient(90% 70% at 50% 0%, color-mix(in srgb, var(--container) 9%, transparent), transparent), var(--raised); overflow: hidden }
 .skel .sheet { width: min(640px, calc(100% - 64px)); margin: clamp(40px, 12vh, 104px) auto 0; transition: opacity .3s var(--s) }
 .skel .dim { opacity: .4 }
 .skel .sk { height: 12px; margin-bottom: 14px; border-radius: 6px }

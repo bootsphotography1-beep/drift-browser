@@ -400,11 +400,12 @@ def stress(app, url, rounds, soak):
     print("PASS stress")
 
 
-def reach_setup(app):
-    """Skip the film and wait for the opening poem."""
+def reach_setup(app, watch="0"):
+    """Skip the film and wait for the opening poem. `watch` runs before its first line."""
     app.attach()
     app.check("film.playing || !!letterUI.node")
     app.check("film.on")
+    app.js(watch)
     app.js("film.cut()")
     app.check("!!letterUI.node && !letterUI.node.inert")
     app.check('!!document.querySelector("#film .land:not(.draft)")')
@@ -468,24 +469,24 @@ def setup(exe, url):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app = App(exe, Path(folder), None, setup=True)
         try:
-            reach_setup(app)
+            # The country can take longer to paint than the first line rests, so
+            # the page itself notes every line from the start.
+            reach_setup(
+                app,
+                "window.poem={seen:[],most:0,read:0};new MutationObserver(()=>{"
+                "const all=[...document.querySelectorAll('#letter .lines p')],"
+                "now=all.filter(p=>!p.hasAttribute('aria-hidden'));"
+                "poem.most=Math.max(poem.most,all.length);poem.read=Math.max(poem.read,now.length);"
+                "for(const p of now)if(poem.seen.at(-1)!==p.textContent)poem.seen.push(p.textContent)"
+                "}).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-hidden']});0",
+            )
             j = app.js
-            shown = "[...document.querySelectorAll('#letter .lines p:not([aria-hidden])')].map(p=>p.textContent)"
-            seen = [j(shown)]
-            most = 1
-            for _ in range(3):
-                before = seen[-1][0]
-                app.check(f"{shown}[0]!=={json.dumps(before)}")
-                most = max(
-                    most, j("document.querySelectorAll('#letter .lines p').length")
-                )
-                seen.append(j(shown))
-            assert all(len(x) == 1 for x in seen) and len({x[0] for x in seen}) == 4
+            app.check("poem.seen.length===4")
+            seen, most, read = j("[poem.seen,poem.most,poem.read]")
+            assert len(set(seen)) == 4 and read == 1, (seen, read)
             assert most == 2, most
             assert j("!document.querySelector('#letter .begin').inert")
-            print(
-                "PASS poem, one line at a time with a cross-fade:", [x[0] for x in seen]
-            )
+            print("PASS poem, one line at a time with a cross-fade:", seen)
 
             turn(app, lambda: click(app, "#letter .begin .btn"), 1)
             named = (

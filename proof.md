@@ -373,3 +373,32 @@ PASS the menu in the top bar makes a container too
 The real page was also drawn by WebKit on a Mac at 1220 × 800 and 700 × 520, with side tabs, a hidden sidebar and top tabs: no script errors, the whole "Settings" title visible in each, a row that opens, and support for view transitions. That view had no window, so nothing moved.
 
 Not checked: motion, the swipe on a real trackpad and the ink wipe on a Mac, a real Mac window, pages that fail to load on a Mac (their skeletons stop after 12 seconds), screen readers and screens above 100% scaling.
+
+## Visual direction B: liquid glass and motion
+
+26 December 2026 · local branch `feat/floe-a1gallery-opus-b-2026-12-26` · parent `07c1fa6`
+
+Looks came first in this pass, and an optimization pass follows if it is chosen. Setup's sheet, the search field, the container menu, Settings and the top bar are slabs of glass. The first two bend what lies behind their rim. The landscape behind a new tab moves. Setup's last line becomes the first new tab's headline and field. The container name travels between its label and its row. A new ink runs out from its drop with an uneven edge.
+
+Same PC, release builds, one run each, 1220 × 800 at 144 Hz.
+
+| Measurement | 07c1fa6 | This build |
+| --- | ---: | ---: |
+| Release executable, bytes | 2,434,560 | 2,462,208 |
+| Median native ready, ms (2 starts) | 843.63 | 827.56 |
+| Initial host RSS / private, MiB | 24.37 / 4.34 | 25.14 / 5.06 |
+| Initial tree private, MiB | 314.80 | 330.40 |
+| Tree private after motion, MiB | 357.17 | 381.18 |
+| Hide p95 / max, ms | 8.9 / 14.2 | 8.6 / 10.2 |
+| Glass hover p95 / max, ms | 8.1 / 22.6 | 7.3 / 62.8 |
+| Setup page turn median / p95 / max, ms | 8.2 / 29.2 / 72.8 | 14.95 / 26.7 / 119.4 |
+
+- Every resting screen measured holds a 7 ms frame: setup's pages, a new tab and Settings. The first version of the lens took 49 ms a frame, because the browser decodes the displacement map three times per frame. A map of about 28,000 pixels, stretched, looks the same and brought it back to 7 ms.
+- Setup's page turns run at about 65 frames per second, half the rate of the parent.
+- On a new profile the graphics driver compiles each effect the first time it is drawn. The change from setup to the first new tab then has one pause of about 350 ms (208 ms in the parent, 70 ms the second time).
+
+`cargo fmt --check`, clippy with `-D warnings`, 74 + 9 tests, `ruff check` and `ruff format --check` pass. `--setup`, `--craft`, `--icons`, `--ui` and `--lifecycle` pass on the release build. The poem check in `tools/perf.py` now records lines from inside the page, because the landscape can take longer to paint than the first line rests.
+
+With reduced motion on, setup, the container form, Settings and a new tab were checked in pictures: nothing runs once each has settled, and the petals stand still.
+
+Not checked: anything on a Mac, where the lens falls back to a plain blur, screen readers, screens above 100% scaling and a real trackpad.

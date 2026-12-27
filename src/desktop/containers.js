@@ -84,9 +84,9 @@ const containers = (() => {
   const PAD = 6,
     ROW = 36,
     n = el(
-      `<div class="drop"><div class="panel"><div class="ls" role="listbox" id="boxes" aria-label="Containers"><i class="hl" aria-hidden="true"></i></div><div class="fm" inert><button type="button" class="cap"></button><div class="rest"></div></div><div class="seed" aria-hidden="true"></div></div></div>`,
+      `<div class="drop"><div class="slab"></div><div class="panel"><div class="ls" role="listbox" id="boxes" aria-label="Containers"><i class="hl" aria-hidden="true"></i></div><div class="fm" inert><button type="button" class="cap"></button><div class="rest"></div></div><div class="seed" aria-hidden="true"></div></div></div>`,
     ),
-    panel = n.firstChild,
+    [slab, panel] = n.children,
     [ls, fm, seed] = panel.children,
     [cap, rest] = fm.children,
     hl = S(0, (y) => put(ls.firstChild, { transform: `translateY(${y.toFixed(2)}px)` }));
@@ -95,6 +95,8 @@ const containers = (() => {
     act = 0,
     from = { x: 0, y: 0, w: 100, h: ROW },
     size = { w: 232, list: 0, form: 0 },
+    seat = { x: 0, y: 0 }, // the row that holds the name from the label
+    spot,
     capAt = 0,
     writing = false,
     typed = "",
@@ -106,28 +108,49 @@ const containers = (() => {
       tall = mix(size.list, size.form, f),
       full = Math.max(size.list, size.form);
     put(n, { visibility: v > 0.004 ? "visible" : "hidden" });
-    if (v <= 0.004) return;
+    if (v <= 0.004) {
+      if (!floating) put($("scroll"), { filter: "", opacity: 1 });
+      return;
+    }
     const cut = [
       mix(from.y, 0, t),
       mix(size.w - from.x - from.w, 0, t),
       full - mix(from.y + from.h, tall, t),
       mix(from.x, 0, t),
     ];
+    // What lies under the slab goes a little out of focus and away.
+    if (!floating) put($("scroll"), { filter: t ? `blur(${(2.4 * t).toFixed(2)}px)` : "", opacity: 1 - 0.5 * t });
+    put(slab, {
+      transform: at2(cut[3], cut[0]),
+      width: Math.max(0, size.w - cut[1] - cut[3]) + "px",
+      height: Math.max(0, full - cut[0] - cut[2]) + "px",
+      borderRadius: mix(8, 14, t).toFixed(1) + "px",
+    });
+    slab.style.setProperty("--on", reduced() ? t : clamp(t * 6).toFixed(3));
     put(panel, {
       height: full + "px",
       clipPath: `inset(${cut.map((c) => Math.max(0, c).toFixed(2) + "px").join(" ")} round ${mix(8, 14, t).toFixed(1)}px)`,
       opacity: reduced() ? t : clamp(t * 6),
     });
-    // The label it grew from hands over to the rows.
-    put(seed, { opacity: clamp(1 - t * 2.6) });
-    rows.forEach((r, i) => {
-      const o = clamp(t * 2.2 - 0.55 - Math.min(i, 8) * 0.07);
-      put(r, { opacity: o * clamp(1 - f * 2.4), transform: o < 1 ? `translateY(${((o - 1) * 6).toFixed(2)}px)` : "" });
+    // The name travels between the label and its row. It is never there twice.
+    const home = floating ? { x: from.x - 3, y: from.y } : { x: from.x, y: from.y + 6 };
+    put(seed, {
+      transform: `${at2(mix(home.x, seat.x, t), mix(home.y, seat.y, t))} scale(${(floating ? 1 : mix(0.86, 1, t)).toFixed(4)})`,
+      visibility: t < 1 ? "" : "hidden",
     });
+    rows.forEach((r, i) => {
+      const o = i === seat.i ? (t < 1 ? 0 : 1) : clamp(t * 2.2 - 0.7 - Math.min(Math.abs(i - seat.i), 8) * 0.09);
+      put(r, {
+        opacity: o * clamp(1 - f * 2.4),
+        filter: o > 0 && o < 1 ? `blur(${((1 - o) * 6).toFixed(1)}px)` : "",
+        transform: o < 1 ? `translateY(${((o - 1) * 8).toFixed(2)}px)` : "",
+      });
+    });
+    put(ls.firstChild, { opacity: clamp(t * 2 - 0.8) });
     put(ls, { filter: f && f < 1 ? `blur(${(f * 5).toFixed(1)}px)` : "", visibility: f > 0.6 ? "hidden" : "" });
     put(fm, { visibility: writing || f > 0.004 ? "" : "hidden" });
     put(cap, { transform: at2(0, mix(capAt, 0, f)) });
-    put(rest, { opacity: clamp(f * 2 - 1) * t, transform: at2(0, mix(-10, 0, f)) });
+    put(rest, { opacity: clamp(f * 2 - 1) * t, transform: at2(0, mix(capAt, 0, f)) }); // it hangs from its heading
     const turn = cap.firstChild;
     if (turn?.dataset.i === "plus") put(turn, { transform: `rotate(${(45 * f).toFixed(1)}deg)` });
   });
@@ -135,18 +158,21 @@ const containers = (() => {
     morph = floeCurve.make(0, draw);
 
   function measure() {
+    // Placed first: before that the panel is only as wide as its words.
+    if (floating) put(n, { left: "6px", right: "6px" });
+    else put(n, { left: "12px", right: "12px" });
     size = { w: panel.offsetWidth, list: ls.offsetHeight + PAD * 2 + 2, form: writing ? fm.offsetHeight + PAD * 2 + 2 : size.form };
     const bottom = innerHeight - 10;
     if (floating) {
       from = { x: state.menu.x - 6, y: 2, w: state.menu.width, h: ROW };
-      put(n, { left: "6px", right: "6px", top: "2px", bottom: "auto" });
+      put(n, { top: "2px" });
     } else {
       const side = sidebar.getBoundingClientRect(),
-        r = space.getBoundingClientRect(),
+        r = (spot ||= space.getBoundingClientRect()),
         y = r.y - side.y,
         top = clamp(y, 8, Math.max(8, bottom - Math.max(size.list, size.form)));
       from = { x: 0, y: y - top, w: r.width, h: r.height };
-      put(n, { left: "12px", right: "12px", top: top + "px", bottom: "auto" });
+      put(n, { top: top + "px" });
     }
     ls.style.maxHeight = Math.max(80, innerHeight - 40) + "px";
   }
@@ -182,8 +208,9 @@ const containers = (() => {
       fm.inert = true;
       ls.inert = false;
       morph.set(0);
+      spot = null;
       measure();
-      put(seed, { transform: at2(from.x, from.y), width: from.w + "px", height: from.h + "px" });
+      sit(items.findIndex((x) => x.v === state.current));
       space.setAttribute("aria-expanded", true);
       d.move(Math.max(0, items.findIndex((x) => x.v === state.current)), true);
       if (write && state.containers) d.write();
@@ -239,9 +266,16 @@ const containers = (() => {
       const { v } = items[act];
       if (v === "new") return d.write();
       for (const r of rows) r.setAttribute("aria-selected", r === rows[act]);
+      // The row that was picked goes back to be the label.
+      seed.innerHTML = boxName(items[act].item);
+      sit(act);
       finishMenu(v === state.current ? null : { workspace: v });
     },
   };
+  function sit(i) {
+    const r = rows[Math.max(0, i)];
+    seat = { i: Math.max(0, i), x: 7, y: 7 + r.offsetTop - ls.scrollTop };
+  }
   function finishMenu(action) {
     if (floating) {
       d.close();
@@ -303,6 +337,7 @@ const containers = (() => {
   document.addEventListener("pointerdown", (e) => {
     if (d.on && !n.contains(e.target) && !space.contains(e.target)) d.close();
   });
+  ice(slab, { lens: false, touch: false });
   p.set(0);
   return d;
 })();

@@ -38,7 +38,9 @@ const film = (() => {
     cover = ratio(0), // the paper itself
     veil = ratio(0), // mist behind the setup's words
     fresh = ratio(1), // a newly painted landscape
-    wind = ratio(0); // petals
+    wind = ratio(0), // petals
+    lookX = ratio(0), // where the camera leans once it has arrived, in window widths
+    lookY = ratio(0);
   haze.style.opacity = 0;
   let land = null,
     old = null,
@@ -205,6 +207,14 @@ const film = (() => {
       q.x += dt * (0.085 * air + 0.03 * Math.sin(q.b * 0.8));
       q.y += dt * (q.fall + 0.03 * Math.cos(q.b));
       q.z -= dt * (0.02 + speed);
+      if (q.px || q.py) {
+        q.x += dt * q.px;
+        q.y += dt * q.py;
+        q.a += dt * (q.px + q.py) * 4;
+        const calm = Math.exp(-dt * 2.2);
+        q.px *= calm;
+        q.py *= calm;
+      }
       q.age = Math.min(1, q.age + dt * 1.4);
       const [W, H] = size,
         wide = (0.5 * q.z * W) / H + 0.5;
@@ -223,8 +233,8 @@ const film = (() => {
     const [W, H, dpr] = size;
     for (const q of petals) {
       if (q.z < near || q.z >= far) continue;
-      const x = vx + (q.x * H) / q.z,
-        y = vy + (q.y * H) / q.z,
+      const x = vx + (q.x * H + lookX.value * W * 0.5) / q.z,
+        y = vy + (q.y * H + lookY.value * H * 0.5) / q.z,
         r = clamp((0.021 * H) / q.z, 3, 90);
       if (x < -r || x > W + r || y < -r || y > H + r) continue;
       const flip = Math.cos(q.b);
@@ -383,7 +393,7 @@ const film = (() => {
           ox = l.pivot[0] * W,
           oy = l.pivot[1] * H;
         put(l.n, {
-          transform: `${at2(px + s * (ox - sx) - ox, py + s * (oy - sy) - oy)} scale(${s.toFixed(5)})`,
+          transform: `${at2(px + s * (ox - sx) - ox + (lookX.value * W) / l.depth, py + s * (oy - sy) - oy + (lookY.value * H) / l.depth)} scale(${s.toFixed(5)})`,
         });
       }
     }
@@ -534,6 +544,7 @@ const film = (() => {
     }
   }
   function open() {
+    fading?.cancel();
     if (n.hidden) {
       n.hidden = false;
       measure();
@@ -661,7 +672,38 @@ const film = (() => {
     breathe();
     done();
   }
+  // Petals near a point are blown away from it, as a new ink spreads from there.
+  function puff(x, y) {
+    if (n.hidden || !petals || reduced()) return;
+    const [W, H] = size;
+    for (const q of petals) {
+      const dx = (scene.SUN.x * W + (q.x * H) / q.z - x) / H,
+        dy = (scene.SUN.y * H + (q.y * H) / q.z - y) / H,
+        far = Math.hypot(dx, dy) || 1,
+        push = (1.5 * q.z) / (0.35 + far * 2.2);
+      q.px = (dx / far) * push;
+      q.py = (dy / far) * push;
+    }
+  }
+  function look(x, y) {
+    if (n.hidden || reduced()) return;
+    lookX.to(x, "write");
+    lookY.to(y, "write");
+  }
+  // The setup is over. The painted evening gives way to the one behind the new tab.
+  let fading;
+  function fade() {
+    if (n.hidden) return;
+    const mine = ++take;
+    playing = false;
+    document.body.classList.remove("filming");
+    fading = n.animate({ opacity: [1, 0] }, { duration: reduced() ? 160 : 760, easing: floeCurve.CSS, fill: "forwards" });
+    fading.onfinish = () => mine === take && close();
+  }
   function close() {
+    fading?.cancel();
+    lookX.set(0);
+    lookY.set(0);
     take++;
     painting++;
     clearTimeout(resized);
@@ -692,6 +734,9 @@ const film = (() => {
     still,
     cut,
     close,
+    fade,
+    look,
+    puff,
     tint,
     breathe,
     get playing() {

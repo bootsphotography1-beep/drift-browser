@@ -274,6 +274,7 @@ function renderTabs() {
   listKey = key;
   tabDirty = true;
   const first = listSpace === undefined,
+    before = listSpace,
     order = state.spaces.map((s) => s[0]),
     // In the top bar the whole strip moves, so its tabs just change places.
     swap = !first && listSpace !== state.current && across(),
@@ -284,6 +285,7 @@ function renderTabs() {
           ? 1
           : -1;
   listSpace = state.current;
+  if (way || swap) sky.gust(-(way || Math.sign(order.indexOf(state.current) - order.indexOf(before))));
   // 1. where everything is now
   const was = new Map();
   if (geometry) for (const [id, c] of cells) if (geometry.has(id)) was.set(id, drawn(c, geometry.get(id)));
@@ -405,6 +407,7 @@ function drawTabs(p, wide, side) {
       transform: at2(r.x, r.y),
       width: base + "px",
       opacity: c.o.value,
+      filter: c.o.value < 1 && !drag ? `blur(${((1 - c.o.value) * 5).toFixed(2)}px)` : "",
       clipPath: cut > 0.3 ? `inset(0 ${cut.toFixed(2)}px 0 0 round 8px)` : "",
     });
     put(c.mark, {

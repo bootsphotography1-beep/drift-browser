@@ -31,8 +31,10 @@ const letterUI = (() => {
 
   /* ---------- the pages ---------- */
   const w = (k) => `<span class="w" data-w="${k}"></span>`;
+  // The window in small: three sites and a page, on the same evening.
+  const site = (c) => `<b><em style="background:var(--box-${c})"></em><s></s></b>`;
   const shot = (cls) =>
-    `<span class="shot ${cls}" aria-hidden="true"><i class="web"><b></b><b></b><b></b><b></b></i><i class="rail"><b></b><b></b><b></b></i></span>`;
+    `<span class="shot ${cls}" aria-hidden="true"><i class="web"><b></b><b></b><b></b><b></b></i><i class="rail"><u></u>${["rose", "indigo", "moss"].map(site).join("")}</i></span>`;
   const tile = (k, v, art, name) => radio(k, v, `${art}<span class="name">${name}${I.check}</span>`, "opt", name);
   const PAGES = [
     {
@@ -102,6 +104,13 @@ const letterUI = (() => {
     ].map(one);
     label = next.firstChild;
     pages = [...node.querySelectorAll(".pg")];
+    ice(sheet, { band: 30, bend: 54, soft: 1 });
+    // The sheet lies under the pages, so the light on it is moved from here.
+    node.addEventListener("pointermove", (e) => {
+      sheet.dispatchEvent(new PointerEvent("pointermove", { clientX: e.clientX, clientY: e.clientY }));
+      lean = [(e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1];
+      gaze();
+    });
     wireChoices(node);
     back.onclick = () => turn(at - 1);
     next.onclick = forward;
@@ -144,8 +153,16 @@ const letterUI = (() => {
     });
   }
 
+  /* ---------- the camera ---------- */
+  // The words stand still. The country behind them slides by a little with every
+  // line and every page, and leans with the pointer.
+  let lean = [0, 0];
+  function gaze() {
+    const step = at ? verse.length - 1 + at * 1.6 : line;
+    film.look(0.1 - 0.042 * step - 0.012 * lean[0], (at ? 0.02 : 0) - 0.01 * lean[1]);
+  }
   /* ---------- the poem ---------- */
-  // Each line fades out underneath the one that takes its place.
+  // Each line goes out of focus underneath the one that takes its place.
   function recite(i) {
     clearTimeout(timer);
     const last = i === verse.length - 1,
@@ -156,10 +173,10 @@ const letterUI = (() => {
       const now = getComputedStyle(old);
       old.gone = old.animate(
         [
-          { opacity: now.opacity, transform: now.transform },
-          { opacity: 0, transform: calm ? "none" : "translateY(-14px)" },
+          { opacity: now.opacity, filter: calm ? "none" : "blur(0)" },
+          { opacity: 0, filter: calm ? "none" : "blur(14px)" },
         ],
-        time,
+        { ...time, duration: calm ? 160 : 700 },
       );
       old.setAttribute("aria-hidden", "true");
       old.gone.onfinish = () => old.remove();
@@ -167,13 +184,19 @@ const letterUI = (() => {
     line = i;
     const n = el(`<p>${verse[i]}</p>`);
     lines.append(n);
-    n.animate(
-      [
-        { opacity: 0, transform: calm ? "none" : "translateY(14px)" },
-        { opacity: 1, transform: "none" },
-      ],
-      time,
-    );
+    if (calm) n.animate({ opacity: [0, 1] }, time);
+    else {
+      // Word by word, as wet ink settles into paper.
+      const parts = [...n.childNodes].flatMap((c) =>
+        c.nodeType === 3 ? c.data.split(/(?<= )/).map((t) => Object.assign(document.createElement("span"), { textContent: t })) : [c],
+      );
+      n.replaceChildren(...parts);
+      parts.forEach((p, k) => {
+        p.className = "ink";
+        p.animate([{ opacity: 0, filter: "blur(16px)" }, { opacity: 1, filter: "blur(0)" }], { ...time, duration: 820, delay: 120 + k * 75 });
+      });
+    }
+    gaze();
     if (skip.inert !== last) {
       skip.inert = last;
       skip.animate({ opacity: [last ? 1 : 0, last ? 0 : 1] }, { duration: 300, fill: "forwards" });
@@ -183,19 +206,26 @@ const letterUI = (() => {
       const wait = last && !calm ? 500 : 0;
       begin.animate({ opacity: [last ? 0 : 1, last ? 1 : 0] }, { ...time, duration: 500, delay: wait });
     }
-    if (last) begin.firstChild.focus({ preventScroll: true });
-    else
+    if (last) {
+      begin.firstChild.focus({ preventScroll: true });
+      // Whoever skipped the poem gets the rest prepared while they read this line.
+      timer = setTimeout(async () => {
+        while (unseen.length && !at) await prepare();
+      }, 1000);
+    } else
       timer = setTimeout(() => {
         prepare();
         timer = setTimeout(() => recite(i + 1), 1150);
-      }, 1050);
+      }, 1350);
   }
   /* A new computer compiles its first glass, masks and shadows for up to a
      quarter of a second. That happens here, while a line of the poem rests,
      on pages too faint to see, and not halfway through a turn. */
   async function prepare() {
-    const now = unseen.shift() || [],
-      frame = () => new Promise(requestAnimationFrame);
+    const frame = () => new Promise(requestAnimationFrame);
+    // The country itself comes first, for whoever skipped the film.
+    if (document.querySelector("#film .land.draft")) return frame();
+    const now = unseen.shift() || [];
     for (const i of now) pages[i].classList.add("ready");
     if (now.includes(1)) {
       sheet.classList.add("ready");
@@ -222,7 +252,8 @@ const letterUI = (() => {
       p.style.maskImage = p.style.transform = "";
       p.inert = k !== i;
     });
-    sheet.style.opacity = paper(i);
+    sheet.style.setProperty("--on", paper(i));
+    sheet.style.visibility = paper(i) ? "" : "hidden"; // glass costs the same when it is clear
     foot.style.opacity = i ? 1 : 0;
   }
   // Turning again before the wind has settled starts from a finished page.
@@ -241,11 +272,13 @@ const letterUI = (() => {
       a = pages[from],
       b = pages[to];
     at = to;
+    gaze();
     say();
     sync();
     a.inert = true;
     b.inert = false;
     b.style.visibility = "visible";
+    if (paper(from) || paper(to)) sheet.style.visibility = "";
     foot.inert = !to;
     film.veil.to(paper(to) ? 0 : 1, "brush");
     if (to === 0) recite(verse.length - 1);
@@ -264,7 +297,8 @@ const letterUI = (() => {
       a.style.maskPosition = b.style.maskPosition = x;
       a.style.transform = `translateX(${(26 * v * sign).toFixed(2)}px)`;
       b.style.transform = `translateX(${(-26 * (1 - v) * sign).toFixed(2)}px)`;
-      sheet.style.opacity = mix(paper(from), paper(to), v);
+      sheet.style.setProperty("--on", mix(paper(from), paper(to), v).toFixed(4));
+      if (paper(from) !== paper(to)) sheet.style.transform = `translateY(${((1 - mix(paper(from), paper(to), v)) * 22).toFixed(2)}px)`; // a scale would grind the lens again for every frame
       foot.style.opacity = mix(from ? 1 : 0, to ? 1 : 0, v);
     }, away);
     if (reduced()) b.animate({ opacity: [0, 1] }, FADE);
@@ -317,8 +351,11 @@ const letterUI = (() => {
     going = "away";
     land();
     let sent = false;
-    const a = pages[at];
-    a.style.maskImage = "linear-gradient(90deg,transparent 46%,#000 54%)";
+    const a = pages[at],
+      stay = at === PAGES.length && !input.value.trim() && !reduced() && a.querySelector(".blank");
+    // With nowhere to go yet, the line stays and becomes the new tab's.
+    if (!stay) a.style.maskImage = "linear-gradient(90deg,transparent 46%,#000 54%)";
+    else hint.animate({ opacity: [1, 0] }, { duration: 300, easing: floeCurve.CSS, fill: "forwards" });
     leaves
       .blow((front, v) => {
         a.style.maskPosition = `${((100 * (1.5 - front)) / 2).toFixed(2)}% 0`;
@@ -326,10 +363,22 @@ const letterUI = (() => {
         // Halfway, behind the thickest part of the wind.
         if (v >= 0.4 && !sent) {
           sent = true;
+          if (stay) handoff = { words: a.querySelector("label span").getBoundingClientRect(), line: lineOfBlank(stay) };
           send({ preferences: { ...prefs, appearance: prefs.appearance || "system", onboarded: true } });
         }
       })
       .then(() => shown || leaves.clear());
+  }
+
+  function lineOfBlank(n) {
+    const r = n.getBoundingClientRect();
+    return new DOMRect(r.x, r.bottom - 8, r.width, 4);
+  }
+  // The picture for the two small windows.
+  let skyFor;
+  function lookOut() {
+    if (skyFor === isNight()) return;
+    send({ sky: (skyFor = isNight()) });
   }
 
   function show() {
@@ -343,6 +392,8 @@ const letterUI = (() => {
     lines.replaceChildren();
     begin.inert = true;
     skip.inert = false;
+    skyFor = undefined;
+    lookOut();
     for (const n of [begin, skip]) for (const a of n.getAnimations()) a.cancel();
     if (!node.isConnected) document.body.append(node);
     node.style.opacity = "";
@@ -366,6 +417,11 @@ const letterUI = (() => {
     const old = node;
     // It is built again for a replay. Nothing of it stays in memory.
     node = null;
+    root.style.removeProperty("--sky");
+    if (handoff) {
+      // The new tab puts its own words in the same place in this very frame.
+      old.querySelector(".go").remove();
+    }
     old.animate({ opacity: [1, 0] }, reduced() ? FADE : { duration: 240, easing: floeCurve.CSS, fill: "forwards" }).onfinish =
       () => old.remove();
     if (!leaves.blowing) leaves.clear();
@@ -376,6 +432,7 @@ const letterUI = (() => {
     hide,
     sync,
     turn,
+    sky: () => shown && lookOut(),
     arrived,
     refuse,
     get node() {

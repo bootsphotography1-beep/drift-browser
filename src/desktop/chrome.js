@@ -20,6 +20,8 @@ function appearance() {
   root.toggleAttribute("data-night",isNight());
   film.tint();
   if (floating) return;
+  sky.tint();
+  if (state?.setup) letterUI.sky();
   const paper = THEMES[prefs.theme][isNight() ? "dark" : "light"].canvas;
   if (paper !== edge) send({ edge: parseInt((edge = paper).slice(1), 16) });
   if (state && !floating && started) drawLater();

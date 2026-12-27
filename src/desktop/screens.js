@@ -19,7 +19,7 @@ const group = (cls, label, ...r) =>
   `<div class="${cls}" role="radiogroup" aria-label="${label}" style="--n:${r.length}">${r.join("")}</div>`;
 // A drop of ink and its name in kanji. Screen readers get the reading and the color.
 const swatch = (t, inside = "") =>
-  `<i class="sw" style="background:light-dark(${t.light.mark},${t.dark.mark})">${inside}</i>`;
+  `<i class="sw" style="--c:light-dark(${t.light.mark},${t.dark.mark})">${inside}</i>`;
 const inkTiles = () =>
   Object.entries(THEMES).map(([k, t]) =>
     radio(
@@ -39,7 +39,7 @@ async function setup(on) {
   $("bar").inert = sidebar.inert = on;
   if (!on) {
     hideLetter();
-    if (film.on) film.close();
+    film.fade();
     return;
   }
   clearViews();
@@ -95,6 +95,7 @@ function choose(k, v, from) {
     far = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)) + 60;
   for (const [name, value] of [["--wx", x], ["--wy", y], ["--wr", far]]) root.style.setProperty(name, value.toFixed(1) + "px");
   wiping++;
+  film.puff(x, y);
   document.startViewTransition(act).finished.finally(() => wiping--);
 }
 function wireChoices(view) {
@@ -116,16 +117,44 @@ function wireChoices(view) {
   });
 }
 function startPage(id) {
-  const page = el(`<div class="start"><div class="col"><form><input aria-label="Search or enter address" placeholder="Search ${ENGINES[prefs.search]} or enter address" autocomplete="off" spellcheck="false"></form></div></div>`);
+  const page = el(`<div class="start"><div class="col"><h2 class="disp">take me to</h2><form><input aria-label="Search or enter address" placeholder="Search ${ENGINES[prefs.search]} or enter address" autocomplete="off" spellcheck="false"></form></div></div>`);
   const input = page.querySelector("input");
   const form = page.querySelector("form");
   form.prepend(glyph("search"));
+  ice(form, { band: 17, bend: 30 });
   input.onfocus = () => { if (state.active !== id) send({select:id}); };
   form.onsubmit = e => {
     e.preventDefault();
     if (input.value.trim()) send({go:input.value});
   };
   return page;
+}
+/* A new tab comes into focus: the words first, then the slab under them. After
+   the setup both are already there. Its last line stays where it is, and the
+   blank thickens into the field. */
+let handoff = null;
+function arrive(page, quietly) {
+  const words = page.querySelector("h2"),
+    form = page.querySelector("form"),
+    inside = [...form.children].slice(1),
+    from = handoff,
+    easing = floeCurve.CSS;
+  handoff = null;
+  if (reduced()) return page.animate({ opacity: [0, 1] }, FADE);
+  if (from) return queueMicrotask(() => { // the pane gets its place later in this turn
+    const a = words.getBoundingClientRect(),
+      b = form.getBoundingClientRect(),
+      time = { duration: 820, easing, fill: "backwards" },
+      mid = (r) => [r.x + r.width / 2, r.y + r.height / 2],
+      [ax, ay] = mid(a), [bx, by] = mid(b), [fx, fy] = mid(from.words), [lx, ly] = mid(from.line);
+    words.animate([{ transform: `translate(${fx - ax}px,${fy - ay}px) scale(${from.words.width / a.width})` }, { transform: "none" }], time);
+    form.animate([{ transform: `translate(${lx - bx}px,${ly - by}px) scale(${from.line.width / b.width},.05)` }, { transform: "none" }], time);
+    for (const n of inside) n.animate({ opacity: [0, 0, 1] }, time);
+  });
+  const time = { duration: quietly ? 760 : 420, easing, fill: "backwards" };
+  words.animate([{ opacity: 0, filter: "blur(12px)", transform: "translateY(8px)" }, { opacity: 1, filter: "blur(0)", transform: "none" }], time);
+  form.animate([{ "--on": 0, transform: "translateY(10px) scale(.955,.9)" }, { "--on": 1, transform: "none" }], { ...time, delay: quietly ? 120 : 50 });
+  for (const n of inside) n.animate({ opacity: [0, 0, 1] }, { ...time, delay: quietly ? 120 : 50 });
 }
 function syncMotion() { film.breathe(); }
 document.addEventListener("visibilitychange", syncMotion);

@@ -1,0 +1,57 @@
+/* ---------- ice ---------- */
+/* See glass.js. --on brings a slab in, --tint is the paper in it, --fog how much
+   its middle frosts. */
+@property --on { syntax: "<number>"; inherits: true; initial-value: 1 }
+@property --container { syntax: "<color>"; inherits: true; initial-value: transparent }
+:root {
+  --lift: light-dark(#ffffffd9, #ffffff4d); /* light caught by an edge */
+  --lift-low: light-dark(#ffffff8c, #ffffff1f);
+  --fall: light-dark(#2a1c3a3d, #00000080); /* the shade a slab throws on the evening */
+}
+.ice, .ice > i { position: absolute; inset: 0; border-radius: inherit; pointer-events: none }
+.ice { z-index: -1; --tint: color-mix(in srgb, var(--canvas) 46%, transparent); --fog: 14px }
+.ice > i { opacity: var(--on) }
+.ice .fall { box-shadow: 0 1px 2px var(--shadow), 0 24px 48px -20px var(--fall), 0 8px 18px -10px var(--fall) }
+.ice .lens { backdrop-filter: var(--lens, blur(10px)) saturate(1.3); background: light-dark(#ffffff1f, color-mix(in srgb, var(--canvas) var(--clear, 30%), transparent)) }
+.ice .frost {
+  backdrop-filter: blur(var(--fog)) saturate(1.45);
+  background: var(--tint);
+  --edge: 12px;
+  mask: linear-gradient(90deg, transparent, #000 var(--edge), #000 calc(100% - var(--edge)), transparent), linear-gradient(transparent, #000 var(--edge), #000 calc(100% - var(--edge)), transparent);
+  mask-composite: intersect;
+}
+/* One light, from above and to the left, and its answer in the opposite corner. */
+.ice .rim { box-shadow: inset 0 0 22px -8px var(--lift-low), inset 0 1.5px 1px -1px var(--lift) }
+.ice .rim::before, .ice .rim::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.25px;
+  background: linear-gradient(142deg, var(--lift), var(--lift-low) 22%, light-dark(#ffffff33, #ffffff12) 48%, var(--lift-low) 78%, var(--lift));
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.ice .rim::after {
+  padding: 1.75px; opacity: var(--lit, 0);
+  background: radial-gradient(140px circle at var(--mx, 24%) var(--my, 0%), light-dark(#fff, #ffffffd9), transparent);
+}
+body:not(.glass) .ice .lens { display: none }
+body:not(.glass) .ice .frost { backdrop-filter: none; background: var(--raised); mask: none }
+
+/* ---------- drops of ink ---------- */
+/* Wet, round, and lit by the same sun as the glass. */
+.sw { background: var(--c); --glint: light-dark(#ffffffd9, #ffffffe6) }
+.sw::before, .sw::after { content: ""; position: absolute; border-radius: inherit; pointer-events: none }
+.sw::before { inset: 0; background: radial-gradient(80% 62% at 50% 108%, color-mix(in srgb, var(--c), #fff 62%), transparent 70%), radial-gradient(90% 90% at 36% 24%, color-mix(in srgb, var(--c), #fff 26%), transparent 62%) }
+.sw::after { inset: 0; box-shadow: inset 0 0 0 .75px color-mix(in srgb, var(--c), light-dark(#000, #fff) 22%), inset 0 -.1em .3em color-mix(in srgb, var(--c), #fff 40%); background: radial-gradient(27% 15% at 36% 17%, var(--glint), transparent) }
+.sw .ck { position: relative; z-index: 1 }
+
+/* ---------- the evening behind a new tab ---------- */
+#scenery {
+  inset: -28px; transform: translate3d(var(--px, 0), var(--py, 0), 0) scale(1.05); filter: blur(26px) saturate(1.2);
+  transition: opacity 480ms var(--s), filter 1100ms var(--s), transform 1300ms var(--s);
+}
+#scenery.on { transform: translate3d(var(--px, 0), var(--py, 0), 0) scale(1); filter: blur(0) saturate(1) }
+#scenery.steady { transition: opacity 480ms var(--s), filter 1100ms var(--s) }
+/* Settings stand in front of the same evening, out of focus. */
+#scenery.on.calm { filter: blur(46px) saturate(1.35); transform: scale(1.14) }
+#air { position: absolute; inset: 0; width: 100%; height: 100% }
+@media (prefers-reduced-motion: reduce) {
+  #scenery { transition: opacity 160ms; transform: none !important }
+}
