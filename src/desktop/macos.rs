@@ -26,6 +26,28 @@ pub fn appearance(_: &tao::window::Window, dark: bool) {
     }
 }
 
+/// Pictures in pages are only pictures: no Live Text over a thumbnail.
+///
+/// WebKit has no setting for this. VisionKit, which reads the pictures for it
+/// in this process, follows the system's Live Text setting. The argument domain
+/// comes before every other one and is never saved, so neither that setting nor
+/// other apps change. Call it before the first web view.
+pub fn plain_pictures() {
+    use objc2_foundation::{NSArgumentDomain, NSMutableDictionary, NSNumber, NSUserDefaults};
+    let defaults = NSUserDefaults::standardUserDefaults();
+    // SAFETY: a constant of Foundation, and a number is a property list.
+    unsafe {
+        let arguments = NSMutableDictionary::dictionaryWithDictionary(
+            &defaults.volatileDomainForName(NSArgumentDomain),
+        );
+        arguments.insert(
+            &*NSString::from_str("AppleLiveTextEnabled"),
+            &NSNumber::new_bool(false),
+        );
+        defaults.setVolatileDomain_forName(&arguments, NSArgumentDomain);
+    }
+}
+
 /// WebKit namespaces its default store by bundle ID (by executable name
 /// for cargo run). Keep those profiles separate and never merge two stores.
 pub fn migrate_webkit() -> std::io::Result<()> {

@@ -536,3 +536,24 @@ Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `30e2e61`
 `cargo fmt --check`, clippy with `-D warnings` and tests pass (79 + 15 on Windows, 79 + 20 on macOS 27). All 13 UI suites pass on the Windows release build, `--arrange` being new. `--setup` failed now and then under load until choices were numbered, and then passed three times. `tools/macos-popups.sh` passes, also with `live`.
 
 Not checked: a real Google account with 2-Step Verification, the dark bar on the screen where it was seen, the keys in an active window with a physical keyboard, a physical trackpad and VoiceOver.
+
+## No Live Text over pictures on the Mac, 27 December 2026
+
+Branch `feat/floe-thumbnail-livetext-2026-12-27` · parent `9d0546f`
+
+Clicking a YouTube thumbnail marked the words inside the picture. WebKit has VisionKit read the picture under the pointer and lays text over it. None of WebKit's preferences, public or private, turns that off for pictures, so floe turns off the system's Live Text setting inside its own process. See `docs/architecture.md`.
+
+| macOS 27, double click after hovering | Before | After |
+| --- | --- | --- |
+| Picture in floe | "WATERFALL" | nothing |
+| Picture in a link in floe | "MOUNTAIN" | nothing |
+| Paragraph in floe | "Paragraph" | "Paragraph" |
+| Live YouTube thumbnail in a plain web view: text returned to WebKit | 1 of 1 | 0 of 1 |
+
+The YouTube row hides the video preview that otherwise covers a hovered thumbnail. `tools/macos-popups.sh pictures` repeats the first three.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (81 + 19 on Windows, 81 + 24 on macOS 27). All 14 UI suites pass on the Windows release build. Seven of them failed at first, four at a time while other builds ran (six on timing or focus, `--setup` on printing 流氷 without `PYTHONUTF8=1`), and passed two at a time.
+
+`tools/macos-popups.sh` without an argument stops early on this Mac, at the parent revision as well: the popup comes out a pixel or more off its size (501 × 600 for 500 × 600, once 723 × 391). With that one comparison left out in a temporary copy, every part passes.
+
+Not checked: a thumbnail on YouTube inside floe with a real pointer, text in paused videos, macOS before 27, and a Mac whose Live Text setting was changed by hand.

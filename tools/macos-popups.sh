@@ -1,6 +1,6 @@
 #!/bin/sh
-# Drive the sign-in popups and edit keys of a debug build on macOS 14+, with its
-# own profile and clipboard.
+# Drive the sign-in popups, edit keys and pictures of a debug build on macOS 14+,
+# with its own profile and clipboard. "pictures" runs only that part.
 # "live" also asks Google and Apple whether they accept the browser. It signs
 # in nowhere.
 set -eu

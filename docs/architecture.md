@@ -85,6 +85,10 @@ WebKit offers passkeys to every page, but a browser may only use them with the e
 
 `tools/macos-popups.sh` checks both with real key events, in a page, a password field, a popup and the search field of floe. It uses a pasteboard of its own.
 
+### Pictures on macOS
+
+WebKit has VisionKit read every picture under the pointer and lays invisible text over it (Live Text), so a click or a drag on a thumbnail marked the words in it. WebKit offers no setting for this, public or private. `plain_pictures` in `macos.rs` turns off the system's Live Text setting inside floe's process, before the first web view, without saving anything. Text of the page is marked as before. Show Text and Copy Text for pictures go with it. The name of that setting is not documented: if a later macOS ignores it, Live Text comes back and nothing else breaks. `tools/macos-popups.sh pictures` would fail then.
+
 ## Motion
 
 `src/desktop/floe-motion.js` and `motion.css` provide the shared spring tokens. `curve.js` drives the drawer, the page offset, the tiles and the dividers with an interruptible cubic-bezier(.65, 0, .35, 1). A tile takes 300 ms. A change of mind therefore continues from the current place and speed.
