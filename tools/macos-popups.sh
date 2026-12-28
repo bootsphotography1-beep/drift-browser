@@ -3,6 +3,7 @@
 # with its own profile and clipboard. "pictures" runs only that part.
 # "live" also asks Google and Apple whether they accept the browser. It signs
 # in nowhere. "audio" closes tabs that play a tone and looks for what is left.
+# "passkeys" checks the public OpenAI login origin and help sheet in an ad hoc build.
 set -eu
 cd "$(dirname "$0")/.."
 [ -n "${FLOE_EXE:-}" ] || cargo build --locked

@@ -218,6 +218,8 @@ fn window_bounds(window: &Window) -> Rect {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    #[cfg(target_os = "macos")]
+    Passkeys,
     Password(passwords::Action),
     DetectBrowsers,
     Import(u64, import::Source),
@@ -774,8 +776,7 @@ impl Shell {
             let builder = WebViewBuilder::new()
                 .with_user_agent(platform::DESKTOP)
                 // Only then does wry turn a response into a download. Desk decides.
-                .with_download_started_handler(|_, _| false)
-                .with_initialization_script_for_main_only(platform::passkeys(), false);
+                .with_download_started_handler(|_, _| false);
             platform::ask_for_passkeys();
             match profile {
                 Some(key) => builder.with_data_store_identifier(key),
@@ -1628,6 +1629,8 @@ impl Shell {
             self.hide_palette()?;
         }
         match command {
+            #[cfg(target_os = "macos")]
+            Command::Passkeys => platform::passkey_help(&self.chrome)?,
             Command::Password(action) => return self.password_action(action),
             Command::Import(id, import::Source::Passwords) => return self.verify_import(id),
             Command::DetectBrowsers => self.detect_browsers()?,
@@ -2952,6 +2955,20 @@ mod tests {
             assert!(serde_json::from_str::<Observation>(input).is_err());
             assert!(serde_json::from_str::<Command>(input).is_ok());
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn passkey_help_is_chrome_only_and_accepts_no_destination() {
+        let body = r#"channel:"passkeys""#;
+        assert!(matches!(
+            chrome_command(BLANK, body, "channel"),
+            Some(Command::Passkeys)
+        ));
+        assert!(chrome_command("https://auth.openai.com/", body, "channel").is_none());
+        assert!(chrome_command(BLANK, body, "other").is_none());
+        assert!(serde_json::from_str::<Observation>(r#""passkeys""#).is_err());
+        assert!(serde_json::from_str::<Command>(r#"{"passkeys":"https://example.org/"}"#).is_err());
     }
 
     #[test]

@@ -204,6 +204,7 @@ function commandRows(query) {
     ["Pin Folder", { addFolder: [true, null] }],
     ["Downloads", "downloads", primary + "J"],
     ["Settings", "settings", primary + ","],
+    ...(state.mac ? [["Passkey help", "passkeys"]] : []),
     ["Replay setup", "replay"],
     ...(state.containers ? [["New container", "createContainer"]] : []),
     [
@@ -357,7 +358,7 @@ function renderSuggestions(request, hits, selected) {
       b.setAttribute("role", "option");
       const icon =
         typeof action === "string"
-          ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings", downloads: "download", restore:"undo-2" }[action]
+          ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings", passkeys: "key-round", downloads: "download", restore:"undo-2" }[action]
           : action.dropTab || action.unsplit || action.tile ? "split" : action.addFolder ? "folder-plus" : action.go ? "external-link" : action.select ? "history" : action.workspace
             ? "layers"
             : action.pin
@@ -494,6 +495,7 @@ for (const key of [
   "new",
   "split",
   "settings",
+  "passkeys",
   "minimize",
   "maximize",
   "closeWindow",
@@ -591,6 +593,14 @@ function dawn() {
   });
   setTimeout(rise, 1500); // a hidden window has no frames
 }
+// A discovery hint only. The command is also available on every Mac tab.
+// No page script watches or wraps navigator.credentials.
+function showPasskeyHelp(address) {
+  if (!address.startsWith("https://")) return false;
+  const { hostname, pathname } = new URL(address);
+  return /^(auth|accounts|login|signin)\./i.test(hostname) ||
+    /\/(login|sign-in|signin|passkeys?|webauthn)(\/|$)/i.test(pathname);
+}
 window.render = (next) => {
   const prev = state;
   if (!prev && !floating && !next.setup) dawn();
@@ -645,6 +655,7 @@ window.render = (next) => {
     }
     return;
   }
+  $("passkeys").hidden = !state.mac || state.setup || !showPasskeyHelp(active().url);
   security.update(state.shield);
   state.slots = placesIn(state.shape, state.panes.length);
   maximized(state.maximized);

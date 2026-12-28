@@ -82,4 +82,7 @@ else
     codesign --force --sign - "$app"
 fi
 codesign --verify --strict "$app"
+if [ -z "${FLOE_PROFILE:-}" ]; then
+    echo "Passkeys: this build lacks Apple's browser entitlement ($passkeys). See docs/architecture.md." >&2
+fi
 echo "$app"

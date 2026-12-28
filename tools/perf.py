@@ -3180,26 +3180,29 @@ def arrival(exe, url):
             app.cleanup()
 
 
-def passkeys(exe, url):
+def passkeys_virtual(exe, url):
+    """Repeatable WebView2 checks without opening Windows Security."""
+    passkeys(exe, url, virtual_only=True)
+
+
+def passkeys(exe, url, virtual_only=False):
     """WebAuthn in a page of floe: the engine's own, up to the Windows dialog."""
     import ctypes
     from ctypes import wintypes
 
-    from PIL import ImageGrab
-
     user = ctypes.windll.user32
 
     def windows():
-        """Class and title of every window that is open now."""
-        found = {}
+        """Visible credential dialog handles. Never capture their contents."""
+        found = set()
 
         @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         def visitor(hwnd, _):
             if user.IsWindowVisible(wintypes.HWND(hwnd)):
-                name, kind = ctypes.create_unicode_buffer(80), ctypes.create_unicode_buffer(80)
-                user.GetWindowTextW(wintypes.HWND(hwnd), name, 80)
+                kind = ctypes.create_unicode_buffer(80)
                 user.GetClassNameW(wintypes.HWND(hwnd), kind, 80)
-                found[hwnd] = (kind.value, name.value)
+                if "Credential" in kind.value:
+                    found.add(hwnd)
             return True
 
         user.EnumWindows(visitor, 0)
@@ -3231,31 +3234,39 @@ def passkeys(exe, url):
                 app.rpc("WebAuthn.addVirtualAuthenticator", options={
                     "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
                     "isUserVerified": True, "automaticPresenceSimulation": True})
+                # Exercise the engine's RP checks before and after registration.
+                # Only booleans and exception names leave the page.
+                bad = make.replace("id:'localhost'", "id:'unrelated.invalid'")
+                assert app.js(bad + ".then(()=>false,e=>e.name)") == "SecurityError"
                 done = app.js("""(async()=>{const a=await %s;
                   const b=await navigator.credentials.get({publicKey:{challenge:new Uint8Array(32).fill(3),rpId:'localhost',userVerification:'required'}});
-                  return [a.type,a.authenticatorAttachment,a.id===b.id,b.response.signature.byteLength>60,new Uint8Array(b.response.userHandle)[0]]})()""" % make)
-                assert done == ["public-key", "platform", True, True, 7], done
+                  const origin=c=>JSON.parse(new TextDecoder().decode(c.response.clientDataJSON)).origin===location.origin;
+                  return a.type==='public-key' && a.authenticatorAttachment==='platform' && a.id===b.id &&
+                    b.response.signature.byteLength>60 && new Uint8Array(b.response.userHandle)[0]===7 &&
+                    origin(a) && origin(b)})()""" % make)
+                assert done is True
+                assert app.js("""navigator.credentials.get({publicKey:{challenge:new Uint8Array(32),rpId:'unrelated.invalid'}})
+                  .then(()=>false,e=>e.name)""") == "SecurityError"
                 app.rpc("WebAuthn.disable")
-                print("PASS a passkey is made and signs in, with a virtual authenticator")
-
-                # Without it the request goes to Windows. It is always called back, or
-                # its dialog would stay on the screen without floe.
+                print("PASS virtual registration and sign-in, both origins match, unrelated RP IDs rejected")
+            if virtual_only:
+                page.close()
+                return
+            with page:
+                # Only abort this request. Never interact with another app's prompt.
                 before = windows()
-                assert not any("Credential" in w[0] for w in before.values()), "close the Windows Security window that is already open, Windows shows one at a time"
+                assert not before, "Windows Security is already open"
                 app.rpc("Runtime.evaluate", userGesture=True, expression="window.stop=new AbortController();window.end=null;%s.then(()=>end='made',e=>end=e.name);0" % make)
                 try:
-                    fresh = wait_for(lambda: {h: w for h, w in windows().items() if h not in before and "Cred" in w[0]}, 12)
-                    assert app.js("end") is None, app.js("end")
+                    fresh = wait_for(windows, 12)
                     time.sleep(0.8)
-                    box = wintypes.RECT()
-                    user.GetWindowRect(wintypes.HWND(next(iter(fresh))), ctypes.byref(box))
-                    ImageGrab.grab((box.left, box.top, box.right, box.bottom), all_screens=True).save("target/passkey-dialog.png")
+                    assert app.js("end") is None, app.js("end")
                 finally:
                     app.js("stop.abort()")
                     app.check("end!==null")
                 assert app.js("end") == "AbortError", app.js("end")
-                wait_for(lambda: not (windows().keys() & fresh.keys()))
-                print("PASS the request reaches Windows and can be called back:", sorted(fresh.values()))
+                wait_for(lambda: not (windows() & fresh))
+                print("PASS the request reaches Windows and can be called back")
             page.close()
         finally:
             app.cleanup()
@@ -4520,6 +4531,7 @@ def main():
     parser.add_argument("--folders", action="store_true")
     parser.add_argument("--arrival", action="store_true")
     parser.add_argument("--passkeys", action="store_true")
+    parser.add_argument("--passkeys-virtual", action="store_true")
     parser.add_argument("--swipe", action="store_true")
     parser.add_argument("--pins", action="store_true")
     parser.add_argument("--sound", action="store_true")
@@ -4534,7 +4546,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (autocomplete, ui, migration, address, lifecycle, setup, calm, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, swipe, pins, sound, downloads, shield, security)
+        for f in (autocomplete, ui, migration, address, lifecycle, setup, calm, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, passkeys_virtual, swipe, pins, sound, downloads, shield, security)
         if getattr(args, f.__name__)
     ]
     if chosen:
