@@ -267,13 +267,25 @@ pub fn shortcuts(view: &WebView, proxy: Proxy) -> Result<()> {
                 if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                     && GetKeyState(VK_CONTROL.0.into()) < 0
                     && GetKeyState(VK_MENU.0.into()) >= 0
-                    && GetKeyState(VK_SHIFT.0.into()) >= 0
                 {
                     let mut code = 0;
                     args.VirtualKey(&mut code)?;
-                    if let Some(key) = char::from_u32(if code == 0xbc { 44 } else { code })
-                        .and_then(super::shortcut)
-                    {
+                    // Translate OEM and keypad virtual keys explicitly. Other
+                    // virtual keys (including function keys) are not ASCII.
+                    if GetKeyState(VK_SHIFT.0.into()) < 0 && code != 0xbb {
+                        return Ok(());
+                    }
+                    let key = match code {
+                        0xbc => ',',
+                        0xbb | 0x6b => '+',
+                        0xbd | 0x6d => '-',
+                        0xdb => '[',
+                        0xdd => ']',
+                        0x60 => '0',
+                        0x30..=0x5a => code as u8 as char,
+                        _ => return Ok(()),
+                    };
+                    if let Some(key) = super::shortcut(key) {
                         args.SetHandled(true)?;
                         let _ = proxy.send_event(Event::Command(key));
                     }

@@ -202,7 +202,7 @@ function commandRows(query) {
     ...(state.tabs.some((t) => !t.pinned) ? [["Close all unpinned tabs", "closeAll"]] : []),
     ["Create Folder", { addFolder: [false, null] }],
     ["Pin Folder", { addFolder: [true, null] }],
-    ["Downloads", "downloads"],
+    ["Downloads", "downloads", primary + "J"],
     ["Settings", "settings", primary + ","],
     ["Replay setup", "replay"],
     ...(state.containers ? [["New container", "createContainer"]] : []),
@@ -248,8 +248,11 @@ function commandRows(query) {
 const suggestionMenu = $("menu");
 if (!floating) ice(suggestionMenu, { lens: false, touch: false });
 suggestionMenu.onmousedown = e => e.preventDefault();
-let editor = null, revision = 0;
+let editor = null, revision = 0, historyTimer, importedHistory = null, lastHits = [];
 function closeSuggestions() {
+  clearTimeout(historyTimer);
+  importedHistory = null;
+  lastHits = [];
   revision++;
   editor?.setAttribute("aria-expanded", "false");
   editor?.removeAttribute("aria-activedescendant");
@@ -270,18 +273,45 @@ function positionSuggestions() {
 }
 function suggest(input) {
   const query = input.value.trim();
+  clearTimeout(historyTimer);
   if (!query && !floating) return closeSuggestions();
   if (editor !== input) closeSuggestions();
   editor = input;
   const request = ++revision;
   index = -1;
   rows = [];
+  importedHistory = null;
+  lastHits = [];
   if (!query) return receiveSuggestions(request, []);
   send({ suggest: [request, state.current, state.active, floating, query] });
+  if (floating) {
+    historyTimer = setTimeout(() => {
+      if (request === revision && editor === input && mode === "commands")
+        send({ searchHistory: query });
+    }, 100);
+  }
 }
+window.historyMatches = (id, query, matches) => {
+  if (
+    floating &&
+    state.current === id &&
+    mode === "commands" &&
+    editor === address &&
+    editor.value.trim() === query &&
+    matches.length
+  ) {
+    importedHistory = { id, query, matches };
+    renderSuggestions(revision, lastHits, index >= 0 ? index : 0);
+  }
+};
 window.receiveSuggestions = (request, hits) => {
   if (request !== revision || !editor || editor !== document.activeElement) return;
+  lastHits = hits;
+  renderSuggestions(request, hits, floating ? 0 : null);
+};
+function renderSuggestions(request, hits, selected) {
   const query = editor.value.trim();
+  const seen = new Set(hits.filter(h => !h.tab && !h.search).map(h => h.value));
   rows = hits.map(({title, value, search, tab}) => [
     title, tab ? {select:tab} : {go:value},
     tab ? "Switch to tab" : search ? "Search" : value.replace(/^https?:\/\//, ""),
@@ -289,6 +319,19 @@ window.receiveSuggestions = (request, hits) => {
   ]);
   if (floating) rows.push(...commandRows(query));
   if (query) rows.push([query, {go:query}, "Go or search", null, "external-link"]);
+  if (
+    floating &&
+    importedHistory &&
+    importedHistory.id === state.current &&
+    importedHistory.query === query
+  ) {
+    for (const { title, url } of importedHistory.matches) {
+      if (!seen.has(url)) {
+        seen.add(url);
+        rows.push([title ? title + " · " + url : url, { go: url }, "History"]);
+      }
+    }
+  }
   positionSuggestions();
   expand(suggestionMenu, true);
   editor.setAttribute("aria-expanded", "true");
@@ -331,8 +374,8 @@ window.receiveSuggestions = (request, hits) => {
       return b;
     }),
   );
-  highlight(floating ? 0 : null, true);
-};
+  highlight(selected, true);
+}
 window.openBar = (kind) => {
   if (!floating && !TOP() && railMode !== "wide") {
     hovering = true;

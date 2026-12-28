@@ -32,16 +32,31 @@ Use ⌘ on macOS or Ctrl on Windows.
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘/Ctrl + K | Search commands and tabs in the centered palette |
+| ⌘/Ctrl + K | Search commands, tabs and imported history in the centered palette |
 | ⌘/Ctrl + L | Edit the address or search. Google is the default |
 | ⌘/Ctrl + T / W | Open / close a tab |
 | ⌘/Ctrl + R | Reload |
+| ⌘/Ctrl + [ or ] | Go back or forward |
+| ⌘/Ctrl + plus, minus or 0 | Zoom in, zoom out or reset the current page |
+| ⌘/Ctrl + J | Open Downloads |
 | ⌘/Ctrl + D | Open or exit Split View |
 | ⌘/Ctrl + S | Hide or dock the sidebar. Point at the left edge to float it over the page |
 | ⌘/Ctrl + , | Open Settings |
 | ↑ / ↓, Enter, Esc | Select, run or dismiss a command |
 
 Start typing in the sidebar, New Tab or the command palette to find visited pages, previous searches and open tabs in this container. Use ↑ and ↓ to select, Tab to fill the field, Enter to open and Esc to dismiss. You can also click a result. Searches and visited addresses are saved locally, and autocomplete works offline.
+
+**Settings → Commands** lists keyboard shortcuts and where to find actions that use a menu. Search by name, key combination or function.
+
+### Bring data into a container
+
+Switch to the destination container and open **Settings → Import**. Pick a local Chrome, Safari, Arc, Brave, Edge or Firefox profile, select bookmarks or history, then choose **Import selected**. Arc’s saved sidebar appears separately when available. floe reads SQLite data from temporary copies. If the source keeps changing or denies access, close it and scan again. For Safari on macOS, allow floe under **System Settings → Privacy & Security → Full Disk Access** and reopen floe, or choose an exported bookmarks HTML file.
+
+Bookmarks become sleeping tabs in a collapsed **Imported bookmarks** folder. The command palette searches imported titles and URLs in the current container. Counts reflect new, distinct web addresses. Local files, scripts and URLs containing credentials are skipped.
+
+**Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and keeps the site and username index with the container’s imported history. It skips accounts already imported for that site. Autofill is unavailable. Delete the unencrypted export after importing.
+
+### Setup and browsing
 
 Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a short film leads into setup. In the film, a gust of cherry blossom turns floe into 流氷 and the camera flies through it to a landscape that follows the time of day. Skip it at any time, or watch it again from **Replay setup** in Settings.
 

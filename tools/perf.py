@@ -9,6 +9,7 @@ import itertools
 import json
 import os
 import socket
+import sqlite3
 import statistics
 import subprocess
 import tempfile
@@ -124,6 +125,7 @@ class App:
         env = dict(
             os.environ,
             LOCALAPPDATA=str(root),
+            APPDATA=str(root / "Roaming"),
             WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={self.port}",
             FLOE_DIAGNOSTICS="1",
             # Never the real folder.
@@ -3925,6 +3927,113 @@ def downloads(exe, url):
             app.cleanup()
 
 
+def migration(exe, _url):
+    """Use a live browser fixture. Never read a real profile or credential."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        root = Path(folder)
+        app = App(exe, root, None)
+        j = app.js
+        try:
+            app.attach()
+            j("send('settings')")
+            settings_ready(app)
+            click(app, ".set [data-to=commands]")
+            app.check("document.activeElement.matches('.command-search input')")
+            app.check("!settings.querySelector('.toc i').getAnimations().length")
+            app.snap("target/commands")
+            for query, label in [
+                ("Ctrl+K", "Search commands, tabs and history"),
+                ("command palette", "Search commands, tabs and history"),
+                ("commands", "Search commands, tabs and history"),
+                ("pinned tabs", "Pin or unpin tab"),
+                ("omnibox", "Edit address or search"),
+                ("split screen", "Open or exit Split View"),
+                ("zoom", "Zoom in"),
+                ("downloads", "Open downloads"),
+                ("nothing-here", ""),
+            ]:
+                app.rpc("Input.insertText", text=query)
+                names = j("""[...document.querySelectorAll('.command-group .reference')]
+                  .filter(n=>n.offsetHeight).map(n=>n.children[1].textContent)""")
+                if label:
+                    assert label in names, (query, names)
+                else:
+                    assert not names
+                if query == "Ctrl+K":
+                    assert names == [label]
+                    assert j("""[...document.querySelectorAll('.command-group kbd')]
+                        .filter(k=>k.offsetWidth).map(k=>k.textContent)""") == ["Ctrl", "K"]
+                key(app, "Escape", 27)
+            print("PASS command names, aliases, platform keycaps, empty results and Escape")
+            click(app, ".set [data-to=import]")
+            app.check("document.querySelector('.migration select').disabled")
+            assert j("document.querySelectorAll('.migration [data-file]:enabled').length") == 2
+            profile = root / "Google/Chrome/User Data/Default"
+            profile.mkdir(parents=True)
+            edge = root / "Microsoft/Edge/User Data/Profile 2"
+            edge.mkdir(parents=True)
+            (edge / "Bookmarks").write_text('{"roots": {}}')
+            (profile / "Bookmarks").write_text(json.dumps({"roots": {"other": {
+                "children": [{"name": "Example", "url": "https://example.org"},
+                             {"url": "https://example.org/"}, {"url": "file:///local"}]
+            }}}))
+            with contextlib.closing(sqlite3.connect(profile / "History")) as db:
+                db.executescript("""
+                    PRAGMA journal_mode=WAL;
+                    CREATE TABLE urls(url, title, last_visit_time);
+                    INSERT INTO urls VALUES ('https://history.test/', 'Snowfall', 1);
+                """)
+                click(app, ".migration .scan")
+                app.check("document.querySelector('.migration select').value==='Chrome · Default'")
+                j("""{const s=document.querySelector('.migration select');
+                      s.selectedIndex=1; s.dispatchEvent(new Event('change'))}""")
+                assert j("document.querySelector('.migration select').value") == "Edge · Profile 2"
+                assert j("document.querySelector('.migration [name=history]').disabled")
+                click(app, ".migration [name=bookmarks]")
+                assert j("document.querySelector('.migration .commit').disabled")
+                j("""{const s=document.querySelector('.migration select');
+                      s.selectedIndex=0; s.dispatchEvent(new Event('change'))}""")
+                app.check("!settings.getAnimations({subtree:true}).some(a=>a.playState==='running' && a.effect.getTiming().iterations!==Infinity)")
+                app.snap("target/browser-import")
+                click(app, ".migration [name=history]")
+                click(app, ".migration .commit")
+                app.check("document.querySelector('.migration .notice').textContent==='Imported 1 bookmark, 0 history entries.'")
+                app.check("state.folders.some(f=>f.pinned && !f.open && f.name==='Imported bookmarks')")
+                assert j("state.tabs.filter(t=>t.pinned && t.asleep && t.url==='https://example.org/').length") == 1
+                click(app, ".migration [name=history]")
+                click(app, ".migration .commit")
+                app.check("document.querySelector('.migration .notice').textContent==='Imported 0 bookmarks, 1 history entry.'")
+                click(app, ".migration .commit")
+                app.check("document.querySelector('.migration .notice').textContent==='Imported 0 bookmarks, 0 history entries.'")
+                assert db.execute("SELECT count(*) FROM urls").fetchone() == (1,)
+            print("PASS profile discovery, live WAL, data selection, sleeping pins and repeat counts")
+            click(app, ".set [data-to=look]")
+            settings_ready(app)
+            over = floating(app)
+            j("send('palette')")
+            with over:
+                app.check("mode==='commands'")
+                app.rpc("Input.insertText", text="snowfall")
+                app.check("rows.some(r=>r[2]==='History' && r[1].go==='https://history.test/')")
+                assert j("rows[index][1].go==='snowfall'")
+                j("finish()")
+            time.sleep(0.4)
+            j("send({addWorkspace:['Work',null]})")
+            app.check("state.spaces.find(s=>s[0]===state.current)[1]==='Work'")
+            assert not j("state.tabs.some(t=>t.pinned)")
+            j("send('palette')")
+            with over:
+                app.check("mode==='commands' && state.spaces.length===2")
+                app.rpc("Input.insertText", text="snowfall")
+                time.sleep(0.4)
+                assert not j("rows.some(r=>r[2]==='History')")
+            over.close()
+            assert not app.errors, app.errors
+            print("PASS history appears in the original container only and keeps the selected action")
+        finally:
+            app.cleanup()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", default="target/release/floe.exe")
@@ -3935,6 +4044,7 @@ def main():
     parser.add_argument("--soak", type=int, default=130)
     parser.add_argument("--autocomplete", action="store_true")
     parser.add_argument("--ui", action="store_true")
+    parser.add_argument("--migration", action="store_true")
     parser.add_argument("--lifecycle", action="store_true")
     parser.add_argument("--setup", action="store_true")
     parser.add_argument("--handoff", action="store_true")
@@ -3965,7 +4075,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (autocomplete, ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, swipe, pins, sound, downloads)
+        for f in (autocomplete, ui, migration, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, swipe, pins, sound, downloads)
         if getattr(args, f.__name__)
     ]
     if chosen:

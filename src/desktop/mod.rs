@@ -13,6 +13,7 @@ mod canvas;
 mod downloads;
 mod history;
 mod icons;
+mod import;
 #[cfg_attr(windows, path = "windows_gust.rs")]
 #[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
 mod petals;
@@ -210,6 +211,10 @@ fn window_bounds(window: &Window) -> Rect {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    DetectBrowsers,
+    Import(u64, import::Source),
+    SearchHistory(String),
+    Zoom(i8),
     Canvas(canvas::Request),
     /// Open the list of downloads, wherever the tabs are.
     Downloads,
@@ -334,6 +339,12 @@ fn shortcut(c: char) -> Option<Command> {
     Some(match c.to_ascii_uppercase() {
         ',' => Command::Settings,
         'K' => Command::Palette,
+        'J' => Command::Downloads,
+        '=' | '+' => Command::Zoom(1),
+        '-' => Command::Zoom(-1),
+        '0' => Command::Zoom(0),
+        '[' => Command::Back,
+        ']' => Command::Forward,
         'L' => Command::Address,
         'T' => Command::New,
         'W' => Command::CloseActive,
@@ -362,6 +373,8 @@ enum Observation {
 
 #[derive(Debug)]
 enum Event {
+    Imported(u64, import::Report),
+    History(serde_json::Value),
     Canvas(canvas::Reply),
     /// A download began, or it ended.
     Download(downloads::Origin, bool),
@@ -471,6 +484,7 @@ struct Snapshot {
 }
 
 struct Page {
+    zoom: i8,
     /// Empty where the engine cannot say what is heard.
     ears: Option<platform::Ears>,
     /// When its tab was closed.
@@ -511,6 +525,7 @@ impl Page {
         #[cfg(target_os = "macos")] host: objc2::rc::Retained<popup::Host>,
     ) -> Result<Self> {
         Ok(Self {
+            zoom: 10,
             ears,
             closed: None,
             frame: platform::Frame::new(&view)?,
@@ -625,6 +640,7 @@ struct Palette {
 }
 
 struct Shell {
+    importer: import::Importer,
     canvas: Option<std::sync::mpsc::Sender<canvas::Request>>,
     // Dropped first: these windows are attached to the main one.
     popups: Rc<popup::Popups>,
@@ -1450,12 +1466,27 @@ impl Shell {
                 | Command::Hold(_)
                 | Command::Warm
                 | Command::DownloadList
+                | Command::SearchHistory(_)
                 | Command::Download(..)
                 | Command::ClearDownloads
         ) {
             self.hide_palette()?;
         }
         match command {
+            Command::DetectBrowsers => self.detect_browsers()?,
+            Command::Import(id, source) => self.start_import(id, source)?,
+            Command::SearchHistory(query) => self.search_history(query)?,
+            Command::Zoom(step) => {
+                if let Some(page) = self.pages.get_mut(&active) {
+                    let zoom = if step == 0 {
+                        10
+                    } else {
+                        (page.zoom + step.signum()).clamp(3, 30)
+                    };
+                    page.view.zoom(f64::from(zoom) / 10.0)?;
+                    page.zoom = zoom;
+                }
+            }
             Command::Canvas(request) => {
                 // Serialize connects, refreshes and disconnects off the UI thread.
                 let worker = self.canvas.get_or_insert_with(|| {
@@ -1651,6 +1682,7 @@ impl Shell {
                         .find(|w| w.id == id && w.profile.is_some())
                     {
                         let profile = ws.profile.unwrap();
+                        self.remove_imports(id, profile)?;
                         // Nothing may hold the profile while it is erased.
                         (self.popups).retain(|id| ws.tabs.iter().all(|t| t.id != id));
                         for tab in &ws.tabs {
@@ -1950,6 +1982,15 @@ impl Shell {
 
     fn handle(&mut self, event: Event) -> Result<()> {
         let id = match event {
+            Event::Imported(id, report) => return self.finish_import(id, report),
+            Event::History(data) => {
+                if let Some(palette) = self.palette.as_ref().filter(|p| p.shown) {
+                    palette
+                        .view
+                        .evaluate_script(&format!("window.historyMatches(...{data})"))?;
+                }
+                return Ok(());
+            }
             Event::Canvas(reply) => {
                 let data = serde_json::to_string(&reply)?;
                 return Ok(self
@@ -2284,6 +2325,7 @@ fn new_shell(
     #[cfg(target_os = "macos")]
     popups.reserve(|| model.fresh_tab_id());
     Ok(Shell {
+        importer: import::Importer::default(),
         canvas: None,
         popups,
         desk,
@@ -2541,6 +2583,10 @@ mod tests {
     #[test]
     fn only_the_chrome_can_touch_files() {
         for input in [
+            r#""detectBrowsers""#,
+            r#"{"import":[1,{"browser":{"index":0,"bookmarks":true,"history":false}}]}"#,
+            r#"{"import":[1,"passwords"]}"#,
+            r#"{"searchHistory":"example"}"#,
             r#"{"download":["open",3]}"#,
             r#"{"download":["show",3]}"#,
             r#"{"download":["cancel",3]}"#,
@@ -2633,6 +2679,13 @@ mod tests {
         assert!(matches!(shortcut('L'), Some(Command::Address)));
         assert!(matches!(shortcut('q'), Some(Command::Quit)));
         assert!(matches!(shortcut('d'), Some(Command::Split)));
+        assert!(matches!(shortcut('j'), Some(Command::Downloads)));
+        assert!(matches!(shortcut('['), Some(Command::Back)));
+        assert!(matches!(shortcut(']'), Some(Command::Forward)));
+        assert!(matches!(shortcut('+'), Some(Command::Zoom(1))));
+        assert!(matches!(shortcut('='), Some(Command::Zoom(1))));
+        assert!(matches!(shortcut('-'), Some(Command::Zoom(-1))));
+        assert!(matches!(shortcut('0'), Some(Command::Zoom(0))));
         assert!(shortcut('V').is_none());
     }
 }

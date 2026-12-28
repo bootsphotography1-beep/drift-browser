@@ -661,3 +661,16 @@ Branch `feat/floe-realistic-themes-icons-widgets-2026-12-27` · parent `5b71901`
 - `--passkeys` cannot start while a Windows Security window of an earlier run is open.
 
 Not checked: anything on a Mac, which means WebKit's drawing of the places, the blur behind Settings and the Mac's file picker, and macOS tests. Also not checked: a release build, memory and battery over a long time, HEIC photos, photos with a rotation from a phone, screens above 2560 pixels, and VoiceOver and Narrator on the new pickers.
+
+## Settings commands and browser import, 27 December 2026
+
+Branch `feat/floe-settings-commands-import-2026-12-27` · parent `origin/staging` at `5b71901`
+
+Windows GNU debug build, WebView2. `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --locked` (102 library and 38 desktop tests), `cargo build --locked` and `git diff --cached --check` passed. The app and tests also passed `cargo check --locked --tests --target aarch64-apple-darwin` from Windows using Zig for Objective-C.
+
+- The 11 import tests cover the six browsers with temporary profiles, including a binary Safari plist, Firefox Places, Arc's saved sidebar and a live SQLite writer. The reader saw committed WAL data only. The database and WAL bytes were unchanged and the temporary snapshot was removed. Unreadable history still allowed valid bookmarks through.
+- `tools/perf.py --exe target/debug/floe.exe --migration` searched by command, key and alias, checked the two Ctrl+K keycaps and cleared an empty result with Escape. It exercised empty detection, the HTML and CSV choices, switching Chrome and Edge profiles, and a disabled history checkbox for a bookmarks-only profile.
+- With Chrome's fixture database open, the first import produced one sleeping pin and zero history entries. Selecting both types added zero pins and one history entry. Repeating added zero of each. Searching the palette returned the history entry in Personal and no match in Work.
+- 19 of 22 Windows UI suites passed, including `--arrange` and `--arrival` on rerun. `--tiles` failed the same pane veil assertion on this branch and a fresh build of `5b71901`. `--passkeys` passed the virtual authenticator steps but found an existing Windows Security dialog. `--google` reached Google's verification page.
+
+Not checked: native macOS execution, Full Disk Access prompts, real browser profiles, native file selection and credential-store writes. The CSV test used a mock writer and verified that the password stayed out of the local database. Password autofill is outside this import flow.
