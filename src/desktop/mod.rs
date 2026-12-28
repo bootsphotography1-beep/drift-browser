@@ -439,8 +439,6 @@ struct Page {
     /// Another page opened this one without an address, to write into it or to
     /// send it somewhere later. What was written cannot be loaded again.
     blank: bool,
-    /// A document has taken the place of the empty one the view began with.
-    committed: bool,
     loading: bool,
     dirty: bool,
     playing: bool,
