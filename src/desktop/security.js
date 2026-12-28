@@ -30,9 +30,9 @@ const security = (() => {
     ["Stored", 10000, "What stays is on your device",
       "The page opens, and floe keeps what it needs to bring you back.",
       [
-        ["key-round", `In ${VAULT}`, "Your Canvas address and token, and passwords you import."],
+        ["key-round", `In ${VAULT}`, "Your Canvas address and token, and passwords you save or import. floe asks your device to verify you before saving, filling, showing or copying passwords."],
         ["globe", "Sign-ins stay in their container", "Tabs share cookies and site data within a container. Sites decide how long sign-ins last. Temporary sign-ins can end when a tab unloads or floe quits."],
-        ["hard-drive", "In files on your disk", "History, open tabs and the list of downloads. They stay on this device, and floe does not encrypt them."],
+        ["hard-drive", "In files on your disk", "History, open tabs, downloads, and the sites and usernames of saved logins. They stay on this device, and floe does not encrypt them."],
       ]],
   ];
   const LIMITS = [

@@ -58,7 +58,7 @@ floe checks Chrome (including Beta and Canary), Chromium, Safari, Arc, Brave, Ed
 
 Bookmarks become sleeping tabs in a collapsed **Imported bookmarks** folder. The command palette searches imported titles and URLs in the current container. Before import, counts show readable entries. After import, counts reflect new, distinct web addresses. Local files, scripts and URLs containing credentials are skipped.
 
-**Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and keeps the site and username index with the container’s imported history. It skips accounts already imported for that site. Autofill is unavailable. Delete the unencrypted export after importing.
+**Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and keeps the site and username index with the container’s imported history. It skips accounts already imported for that site. After device verification, use **Settings → Passwords** to search, reveal, copy or delete saved logins. Select an account in the prompt on a matching login page to fill it. Delete the unencrypted export after importing.
 
 ### Setup and browsing
 

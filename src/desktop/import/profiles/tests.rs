@@ -30,6 +30,7 @@ fn unreadable_history_does_not_discard_bookmarks_or_change_the_source() {
         p,
         None,
         &store,
+        None,
     );
     assert_eq!(report.pins.len(), 1);
     assert_eq!(report.history, 0);

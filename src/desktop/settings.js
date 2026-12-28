@@ -29,12 +29,13 @@ const SECTIONS = [
   ["browsing", "Browsing", ["tabs", "side", "search"]],
   ["boxes", "Containers", []],
   ["setup", "Setup", ["heard"]],
+  ["passwords", "Passwords", []],
   ["security", "Security", []],
   ["commands", "Commands", []],
   ["import", "Import", []],
 ];
 // These open on their own instead of as a part of the long page.
-const PAGES = ["security", "commands", "import"];
+const PAGES = ["passwords", "security", "commands", "import"];
 const lineOf = (icon, name, value = "", opens = true) =>
   `<button type="button" class="line"${opens ? ' aria-expanded="false"' : ""}><span class="ic">${icon}</span><span class="name">${name}</span><span class="value">${value}</span></button>`;
 const rowOf = (key, line, more) =>
@@ -199,6 +200,7 @@ function openRow(row, open = !row.classList.contains("open")) {
 }
 let openPage = "";
 function settingsPart(id) {
+  if (openPage === "passwords" && id !== openPage) window.lockPasswords(true);
   const separate = PAGES.includes(id);
   for (const section of settings.querySelectorAll("section")) {
     const key = section.dataset.section;
