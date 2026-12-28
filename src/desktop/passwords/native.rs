@@ -1,6 +1,9 @@
 use super::super::{Result, Window};
 
 #[cfg(windows)]
+mod account;
+
+#[cfg(windows)]
 pub type Prompt = windows_future::IAsyncOperation<
     windows::Security::Credentials::UI::UserConsentVerificationResult,
 >;
@@ -24,11 +27,15 @@ pub fn verify(
         verifier
             .RequestVerificationForWindowAsync(HWND(window.hwnd() as _), &HSTRING::from(reason))?
     };
+    let parent = window.hwnd() as usize;
+    let message = HSTRING::from(reason);
     prompt.when(move |result| {
-        done(matches!(
-            result,
-            Ok(UserConsentVerificationResult::Verified)
-        ))
+        let verified = match result {
+            Ok(UserConsentVerificationResult::Verified) => true,
+            Ok(status) if account::needs_password(status) => account::verify(parent, &message),
+            _ => false,
+        };
+        done(verified)
     })?;
     Ok(prompt)
 }

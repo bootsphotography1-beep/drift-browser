@@ -20,7 +20,9 @@ function showLoginOffer({ site, user, users, save, token }) {
   box.append(header, address);
   const pick = action => finish({ password: action });
   if (save) {
-    const field = el('<input aria-label="Username" placeholder="Username" autocomplete="off" spellcheck="false">');
+    // A constant mask keeps both the secret and its length out of chrome.
+    const fields = el('<div class="login-fields"><label>Username<input placeholder="Email or username" autocomplete="off" spellcheck="false"></label><div>Password<span aria-label="Masked password" role="img">&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;</span></div></div>');
+    const field = fields.querySelector("input");
     field.value = user;
     field.readOnly = !!user;
     const actions = el('<footer></footer>');
@@ -29,12 +31,12 @@ function showLoginOffer({ site, user, users, save, token }) {
     field.oninput = () => {
       const update = users.includes(field.value.trim());
       title.textContent = update ? "Update password?" : "Save password?";
-      commit.textContent = (update ? "Update with " : "Save with ") + verifierName;
+      commit.textContent = update ? "Update password" : "Save password";
       commit.disabled = !field.value.trim();
     };
     field.oninput();
     actions.append(loginButton("Never for this site", () => pick({ never: token })), commit);
-    box.append(field, actions);
+    box.append(fields, actions);
   } else {
     title.textContent = "Fill with " + verifierName;
     const choices = el('<div class="login-choices"></div>');

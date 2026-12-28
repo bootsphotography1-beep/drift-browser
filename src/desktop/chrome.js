@@ -457,7 +457,8 @@ document.addEventListener("pointerdown", (e) => {
   if (mode && !e.target.closest("#field,#menu")) finish();
 });
 window.addEventListener("blur", () => {
-  if (state && (mode || floating)) finish();
+  // Sign-in redirects can move focus back to the page.
+  if (state && !state.login?.save && (mode || floating)) finish();
 });
 
 // The native title area and the navigation controls share a single row.

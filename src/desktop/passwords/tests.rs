@@ -71,9 +71,8 @@ fn no_action_survives_denial_stale_confirmation_or_wrong_context() {
         Operation::Delete,
         Operation::Reveal("list".into(), 0),
         Operation::Fill("field".into()),
-        Operation::Save(Secret::new("fake".into())),
     ] {
-        let page = matches!(op, Operation::Fill(_) | Operation::Save(_));
+        let page = matches!(op, Operation::Fill(_));
         let url = if page { SITE } else { SETTINGS };
         let mut r = request(op);
         assert!(r.authorize(r.id, true, 3, 4, url).is_some());
@@ -106,4 +105,35 @@ fn fill_rechecks_exact_scheme_host_and_port_after_verification() {
     assert!(r
         .authorize(r.id, true, 3, 4, "https://example.org:443/path")
         .is_some());
+}
+
+#[test]
+fn save_offer_has_a_bounded_review_window_and_no_secret_in_chrome() {
+    let mut vault = Vault {
+        offer: Some(Offer {
+            tab: 3,
+            space: 4,
+            token: Uuid::new_v4().to_string(),
+            since: Instant::now() - LIFETIME,
+            form: Form {
+                site: SITE.into(),
+                key: String::new(),
+                kind: Kind::Save,
+                user: "alice".into(),
+                secret: Secret::new("synthetic-password".into()),
+            },
+            users: vec![],
+        }),
+        ..Vault::default()
+    };
+    let prompt = vault.prompt().unwrap();
+    assert_eq!(prompt["user"], "alice");
+    assert!(!prompt.to_string().contains("synthetic-password"));
+    let offer = vault.offer.as_mut().unwrap();
+    assert!(!offer.expired());
+    offer.form.kind = Kind::Focus;
+    assert!(offer.expired());
+    offer.form.kind = Kind::Save;
+    offer.since = Instant::now() - SAVE_LIFETIME;
+    assert!(offer.expired());
 }

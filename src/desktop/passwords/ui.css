@@ -16,10 +16,18 @@
   font: 500 13px/18px var(--fu); transition: background-color .18s var(--s);
 }
 .login-offer > bdi { display: block; margin: 2px 0 12px; color: var(--muted); overflow-wrap: anywhere; direction: ltr }
-.login-offer input {
-  width: 100%; height: 36px; border-radius: 10px; padding: 0 10px; color: var(--ink);
-  background: var(--hover); user-select: text; -webkit-user-select: text;
+.login-fields { background: var(--hover); border-radius: 12px; padding: 0 12px }
+.login-fields > * {
+  display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center;
+  height: 38px; color: var(--muted); font-size: 13px;
 }
+.login-fields > div { border-top: var(--hair) solid var(--stroke-slab) }
+.login-fields span { color: var(--ink); letter-spacing: 2px }
+.login-fields input {
+  min-width: 0; height: 26px; border-radius: 6px; padding: 0; background: transparent; color: var(--ink); font: inherit;
+  user-select: text; -webkit-user-select: text; text-overflow: ellipsis;
+}
+.login-fields input:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px }
 .login-offer footer { justify-content: space-between; margin-top: 12px; gap: 2px }
 .login-offer .verify { color: var(--accent); background: var(--hover) }
 .login-offer .verify:disabled { opacity: .45 }
