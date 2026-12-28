@@ -1,4 +1,5 @@
 pub mod address;
+pub mod backdrop;
 pub mod daylight;
 pub mod downloads;
 pub mod filter;

@@ -14,6 +14,8 @@ const SYSTEM = navigator.platform.includes("Mac") ? "SF Pro" : "Segoe UI";
 const PICKS = {
   appearance: ["sun-moon", "Appearance", [["system", "System"], ["light", "Light"], ["dark", "Dark"]]],
   theme: ["droplet", "Ink", null],
+  scene: ["image", "Background", null],
+  icon: ["flower", "New tab icon", null],
   font: ["type", "Font", [["plain", SYSTEM], ["work", "Work Sans"], ["book", "Literata"], ["pencil", "Klee One"]]],
   clarity: ["blend", "Glass clarity", null],
   glass: ["blend", "Material", [["1", "Glass"], ["0", "Solid"]]],
@@ -23,7 +25,7 @@ const PICKS = {
   heard: ["message-circle", "Heard from", HEARD],
 };
 const SECTIONS = [
-  ["look", "Look", ["appearance", "theme", "font", "glass", "clarity"]],
+  ["look", "Look", ["appearance", "theme", "scene", "icon", "font", "glass", "clarity"]],
   ["browsing", "Browsing", ["tabs", "side", "search"]],
   ["boxes", "Containers", []],
   ["setup", "Setup", ["heard"]],
@@ -41,6 +43,29 @@ const choicesOf = (k, label, list) =>
     ),
   );
 
+// The places side by side, and one's own picture below them. The choice of it is
+// only there once there is a picture (showOwn).
+const placeTile = (k) =>
+  radio("scene", k, `<span class="view"><canvas></canvas>${I.check}</span><span>${PLACES[k].name}</span>`, "tile", PLACES[k].name);
+const placeTiles = () =>
+  `<div class="places">${group("scenes", "Background", ...Object.keys(PLACES).filter((k) => k !== "custom").map(placeTile))}
+    <button type="button" class="add">${I.plus}<span>Add a picture</span></button>
+    <input type="file" accept="image/*" hidden tabindex="-1" aria-label="Choose a picture">
+    <div class="acts"><button type="button" class="other">Choose another picture</button><button type="button" class="erase">Remove picture</button></div></div>`;
+const iconTiles = () =>
+  group(
+    "glyphs",
+    "New tab icon",
+    radio("icon", "auto", `<span class="mark">${glyph("image").outerHTML}</span><span>Match</span>`, "tile", "Match the background"),
+    ...Object.entries(TAB_ICONS).map(([k, [name, svg]]) => radio("icon", k, `<span class="mark">${svg}</span><span>${name}</span>`, "tile", name)),
+  );
+const MORE = {
+  clarity: () => claritySlider(),
+  scene: placeTiles,
+  icon: iconTiles,
+  theme: () => group("inks", PICKS.theme[1], ...inkTiles()),
+};
+
 const settings = el(`<div class="set"><div class="in">
 <nav aria-label="Settings"><h1>Settings</h1><div class="toc"><i aria-hidden="true"></i>${SECTIONS.map(
   ([id, name]) => `<button type="button" data-to="${id}">${name}</button>`,
@@ -52,7 +77,7 @@ const settings = el(`<div class="set"><div class="in">
       return rowOf(
         k,
         lineOf(glyph(icon).outerHTML, label),
-        k === "clarity" ? claritySlider() : list ? choicesOf(k, label, list) : group("inks", label, ...inkTiles()),
+        list ? choicesOf(k, label, list) : MORE[k](),
       );
     })
     .join("")}</section>`,
@@ -69,6 +94,58 @@ const replayBtn = settings.querySelector("#replay button");
 replayBtn.setAttribute("aria-label", "Replay setup, keeps your choices");
 replayBtn.onclick = () => send("replay");
 
+/* ---------- the background ---------- */
+const backdrops = settings.querySelector(".places"),
+  pickFile = backdrops.querySelector("input");
+backdrops.addEventListener("click", (e) => {
+  if (e.target.closest(".add, .other")) pickFile.click();
+  if (e.target.closest(".erase")) {
+    own.remove();
+    backdrops.querySelector("[aria-checked=true], .tile").focus();
+  }
+});
+pickFile.onchange = () => {
+  const [file] = pickFile.files;
+  if (file) own.save(file);
+  pickFile.value = ""; // the same file can be chosen again
+};
+// Small views are asked for when the row opens for the first time.
+function showPlaces() {
+  for (const tile of backdrops.querySelectorAll("[data-k=scene]")) {
+    const n = tile.querySelector("canvas"),
+      k = tile.dataset.v,
+      want = k === "custom" ? String(state.backdrop) : k;
+    if (n.dataset.has === want) continue;
+    n.dataset.has = want;
+    if (k !== "custom") send({ sky: k + "/small" });
+    else own.get().then((found) => found?.img && frame(k, found.img));
+  }
+}
+function frame(k, img) {
+  const n = backdrops.querySelector(`[data-v=${k}] canvas`);
+  if (!n) return;
+  n.width = 320;
+  n.height = 200;
+  own.cover(n.getContext("2d"), img, 0, 0, 320, 200);
+  n.classList.add("there");
+}
+async function receiveSmall(name, data) {
+  const img = new Image();
+  img.src = "data:image/webp;base64," + data;
+  await img.decode();
+  frame(name.split("/")[0], img);
+}
+// One's own picture is a choice like the others as long as it exists.
+function showOwn() {
+  const list = backdrops.querySelector(".scenes"),
+    tile = list.querySelector("[data-v=custom]"),
+    there = !!state.backdrop;
+  if (there && !tile) list.append(el(placeTile("custom")));
+  if (!there && tile) tile.remove();
+  backdrops.classList.toggle("own", there);
+  if (settings.querySelector("[data-row=scene]").classList.contains("open")) showPlaces();
+}
+
 /* ---------- rows that open in place ---------- */
 function openRow(row, open = !row.classList.contains("open")) {
   for (const other of settings.querySelectorAll(".row.open")) if (other !== row && open) openRow(other, false);
@@ -82,6 +159,7 @@ function openRow(row, open = !row.classList.contains("open")) {
         row.querySelector(".line").focus();
       }),
     );
+  if (row.dataset.row === "scene" && open) showPlaces();
   row.classList.toggle("open", open);
   row.querySelector(".line").setAttribute("aria-expanded", open);
   more.inert = !open;
@@ -155,16 +233,23 @@ function sharpen(node, from = 0.96) {
 function showValues(selected) {
   for (const [k, [, , list]] of Object.entries(PICKS)) {
     const value = settings.querySelector(`[data-row=${k}] .value`),
-      now = String(selected[k] ?? "");
-    if (value.dataset.now === now) continue;
+      now = String(selected[k] ?? ""),
+      // The mark that a new tab has now, also when it follows the background.
+      mark = k === "icon" ? (now === "auto" ? PLACES[placeNow()].icon : now) : "",
+      shown = now + mark;
+    if (value.dataset.now === shown) continue;
     const first = value.dataset.now === undefined;
-    value.dataset.now = now;
+    value.dataset.now = shown;
     if (k === "clarity") {
       value.textContent = clarityLabel(+now);
     } else if (k === "theme") {
       const t = THEMES[now];
       value.innerHTML = `${swatch(t)}<span class="k" lang="ja">${t.kanji}</span>`;
       value.setAttribute("aria-label", `${t.name}, ${t.gloss}`);
+    } else if (k === "scene") {
+      value.textContent = PLACES[now].name;
+    } else if (k === "icon") {
+      value.innerHTML = `<span class="mark">${TAB_ICONS[mark][1]}</span>${now === "auto" ? "Matches background" : TAB_ICONS[now][0]}`;
     } else {
       const found = list.find(([v]) => v === now)?.[1];
       value.textContent = found || "—";

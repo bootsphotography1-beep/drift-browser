@@ -66,6 +66,40 @@ pub enum Theme {
     Sumi,
 }
 
+/// The place behind a new tab. Each one follows the local time of day, except
+/// for a picture of one's own (`src/backdrop.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scene {
+    /// Mount Fuji, a lake and cherry blossom.
+    #[default]
+    Sakura,
+    /// A bamboo grove in the mist.
+    Bamboo,
+    /// Peaks, a lake and falling snow.
+    Alpine,
+    /// A harbor with lanterns.
+    Coast,
+    /// The picture that was uploaded last.
+    Custom,
+}
+
+/// The small mark in front of "New tab".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabIcon {
+    /// The one that belongs to the background. A picture of one's own has none.
+    #[default]
+    Auto,
+    Blossom,
+    Leaf,
+    Snow,
+    Wave,
+    /// A plain dot.
+    Dot,
+    None,
+}
+
 /// How the user heard about floe. Stored locally, never sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -156,6 +190,10 @@ pub struct Preferences {
     pub heard_from: Option<HeardFrom>,
     pub theme: Theme,
     #[serde(default)]
+    pub scene: Scene,
+    #[serde(default)]
+    pub tab_icon: TabIcon,
+    #[serde(default)]
     pub appearance: Appearance,
     pub tab_position: TabPosition,
     pub glass: bool,
@@ -178,6 +216,8 @@ impl Default for Preferences {
             onboarded: false,
             heard_from: None,
             theme: Theme::Gunjo,
+            scene: Scene::Sakura,
+            tab_icon: TabIcon::Auto,
             appearance: Appearance::System,
             tab_position: TabPosition::Side,
             glass: true,
@@ -208,6 +248,8 @@ fn preferences_from_value(value: &serde_json::Value) -> Preferences {
         onboarded: field(value, "onboarded", defaults.onboarded),
         heard_from: field(value, "heard_from", defaults.heard_from),
         theme: field(value, "theme", defaults.theme),
+        scene: field(value, "scene", defaults.scene),
+        tab_icon: field(value, "tab_icon", defaults.tab_icon),
         appearance: field(value, "appearance", defaults.appearance),
         tab_position: field(value, "tab_position", defaults.tab_position),
         glass: field(value, "glass", defaults.glass),
@@ -376,6 +418,8 @@ mod tests {
             onboarded: true,
             heard_from: Some(HeardFrom::Reddit),
             theme: Theme::Asagi,
+            scene: Scene::Alpine,
+            tab_icon: TabIcon::None,
             appearance: Appearance::Dark,
             tab_position: TabPosition::Top,
             glass: false,
@@ -463,6 +507,8 @@ mod tests {
         // Written before these two choices existed.
         assert_eq!(prefs.search, Search::Google);
         assert_eq!(prefs.font, Font::Plain);
+        assert_eq!(prefs.scene, Scene::Sakura);
+        assert_eq!(prefs.tab_icon, TabIcon::Auto);
         assert_eq!(
             prefs.sidebar_mode,
             SidebarMode::Push,

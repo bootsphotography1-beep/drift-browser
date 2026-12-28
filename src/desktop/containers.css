@@ -137,5 +137,3 @@ body.mac.flush #mat-side { border: 0; border-radius: 0 }
 body.mac.glass.palette :is(#bar, #menu) { background: var(--cover); -webkit-backdrop-filter: none; backdrop-filter: none }
 body.mac.glass.palette .slab .ice { --tint: var(--cover) }
 body.mac.glass.palette .slab .frost { -webkit-backdrop-filter: none; backdrop-filter: none }
-/* The evening comes and goes without a blur here. Only Settings put it out of focus. */
-.mac #scenery:not(.calm) { filter: none }

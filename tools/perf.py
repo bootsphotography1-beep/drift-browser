@@ -108,13 +108,14 @@ def wait_for(fn, timeout=10):
 
 
 class App:
-    def __init__(self, exe, root, url, setup=False, port=None):
+    def __init__(self, exe, root, url, setup=False, port=None, keep=False):
         self.root = root
         settings = root / "floe"
         settings.mkdir(exist_ok=True)
-        (settings / "preferences.json").write_text(
-            json.dumps({"onboarded": not setup, "sidebar_mode": "push", "glass": True})
-        )
+        if not keep:
+            (settings / "preferences.json").write_text(
+                json.dumps({"onboarded": not setup, "sidebar_mode": "push", "glass": True})
+            )
         self.port = port
         if port is None:
             with socket.socket() as s:
@@ -374,9 +375,9 @@ def verify(app):
     ]
     assert all(abs(a - b) <= 0.1 for a, b in zip(actual, expected)), (actual, expected)
     assert app.js(
-        "Object.keys(LUCIDE).length===37 && !$('scenery').dataset.phase"
+        "Object.keys(LUCIDE).length===39 && !$('scenery').dataset.phase"
     )
-    print("PASS sidebar 24 dimensions, 37 icons and scenery cleared", actual)
+    print("PASS sidebar 24 dimensions, 39 icons and scenery cleared", actual)
 
 
 def stress(app, url, rounds, soak):
@@ -1006,7 +1007,7 @@ def craft(exe, url):
               return [l.length,x(n=>n.children[0].getBoundingClientRect().x),x(n=>n.children[1].getBoundingClientRect().x),
                 x(n=>n.children[2].getBoundingClientRect().right),x(n=>n.offsetHeight)]})()"""
             rows = j(columns)
-            assert rows[0] == 12 and all(len(v) == 1 for v in rows[1:]), rows
+            assert rows[0] == 14 and all(len(v) == 1 for v in rows[1:]), rows
             title = """(()=>{const h=settings.querySelector('h1').getBoundingClientRect(),p=settings.getBoundingClientRect();
               return h.top-p.top>=20 && document.elementFromPoint(h.x+20,h.y+h.height/2)===settings.querySelector('h1')})()"""
             assert j(title)
@@ -3031,6 +3032,199 @@ def scenery(exe, url):
             app.cleanup()
 
 
+# The size of the picture on every frame while something opens a new tab.
+STEADY = """(async(act,moves)=>{
+  const view=document.querySelector('.sky-view'),out=[],t0=performance.now();let k=0;act();
+  await new Promise(done=>(function frame(){
+    const t=performance.now()-t0;
+    if(moves&&t>40&&t<900&&k++%3===0)dispatchEvent(new PointerEvent('pointermove',{clientX:200+t,clientY:150+t/3}));
+    const r=view.getBoundingClientRect(),w=view.offsetWidth,s=getComputedStyle($('scenery'));
+    if(scenic&&w)out.push([+(r.width/w).toFixed(3),+(r.height/view.offsetHeight).toFixed(3),w,view.offsetHeight,
+      $('air').width,s.filter,s.scale,s.transitionProperty].join());
+    t<1900?requestAnimationFrame(frame):done()})());
+  return {frames:out.length,sizes:[...new Set(out)]}})"""
+
+
+def places(exe, url):
+    """One steady picture, four places, a picture of one's own, and the mark of a new tab."""
+    from PIL import Image, ImageChops, ImageStat
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        root = Path(folder)
+        app = App(exe, root, url)
+        j = app.js
+        kept = root / "floe/background.image"
+        saved = lambda: json.loads((root / "floe/preferences.json").read_text())
+        mark = "document.querySelector('.tab.active .mark')"
+        try:
+            app.attach()
+            app.check("active().title==='Local fixture' && !scenic")
+            time.sleep(0.6)
+            for label, before, moves in (
+                ("from a page", "", 0),
+                ("with the pointer moving", "", 1),
+                ("from Settings", "send('settings')", 0),
+                ("from Settings, pointer moving", "send('settings')", 1),
+            ):
+                if before:
+                    j(before)
+                    settings_ready(app)
+                    time.sleep(0.6)
+                seen = j(STEADY + f"(()=>send('new'),{moves})")
+                assert seen["frames"] > 5 and len(seen["sizes"]) == 1, (label, seen)
+                assert seen["sizes"][0].startswith("1,1,"), (label, seen)
+                j("send('closeActive')")
+                app.check("active().url!=='about:blank'")
+                time.sleep(0.6)
+                if before:
+                    j("send('closeActive')")
+                    app.check("!scenic")
+                    time.sleep(0.6)
+            # A window that changes its size only ever changes it once.
+            j("send('new')")
+            app.check("scenic && !!$('scenery').dataset.phase")
+            assert len(j(STEADY + "(()=>dispatchEvent(new Event('resize')),0)")["sizes"]) == 1
+            print("PASS a new tab keeps one scale on every frame:", seen["frames"], "frames,", seen["sizes"])
+
+            # Chosen by hand, in Settings.
+            assert j(mark + ".dataset.icon") == "blank blossom"
+            j("daylight.preview(840);choose('appearance','light');0")
+            faces_ = {}
+            for place, icon in (("bamboo", "leaf"), ("alpine", "snow"), ("coast", "wave"), ("sakura", "blossom")):
+                j("send('settings')")
+                settings_ready(app)
+                j("openRow(settings.querySelector('[data-row=scene]'),true)")
+                app.check("[...document.querySelectorAll('.scenes canvas')].every(c=>c.classList.contains('there'))")
+                click(app, f".scenes [data-v={place}]")
+                app.check(f"state.prefs.scene==='{place}' && $('scenery').dataset.place==='{place}'")
+                assert saved()["scene"] == place
+                j("send('closeActive')")
+                app.check("active().url==='about:blank' && floeCurve.resting")
+                app.check(f"{mark}.dataset.icon==='blank {icon}' && !!{mark}.querySelector('svg.{icon}')")
+                for hour, phase in ((6, "dawn"), (14, "afternoon"), (19.5, "dusk"), (23, "night")):
+                    j(f"daylight.preview({hour * 60});sky.clock=14;0")
+                    app.check(f"$('scenery').dataset.phase==='{phase}' && daylight.now.scene==='{place}'")
+                    time.sleep(0.45)
+                    faces_[place, phase] = shot(app)
+                    faces_[place, phase].save(f"target/place-{place}-{phase}.png")
+            names = list(faces_)
+            apart = min(
+                sum(ImageStat.Stat(ImageChops.difference(faces_[a], faces_[b])).mean)
+                for i, a in enumerate(names)
+                for b in names[:i]
+                if a[0] == b[0] or a[1] == b[1]
+            )
+            assert apart > 12, apart
+            print("PASS 4 places x 4 hours, none like another:", round(apart), "at least, and the mark follows")
+
+            # What falls and what drifts goes on by itself.
+            for place in ("sakura", "bamboo", "alpine", "coast"):
+                j(f"choose('scene','{place}');daylight.preview(840);0")
+                app.check(f"$('scenery').dataset.place==='{place}' && $('scenery').classList.contains('living')")
+                time.sleep(1)
+                a = shot(app)
+                time.sleep(1.2)
+                share = ImageStat.Stat(
+                    ImageChops.difference(a, shot(app)).convert("L").point(lambda v: 255 * (v > 3))
+                ).mean[0] / 255
+                assert share > 0.004, (place, share)
+            print("PASS every place moves")
+
+            # The mark is a choice of its own.
+            j("choose('scene','coast');0")
+            for icon in ("leaf", "dot", "none", "auto"):
+                j("send('settings')")
+                settings_ready(app)
+                j("openRow(settings.querySelector('[data-row=icon]'),true)")
+                click(app, f".glyphs [data-v={icon}]")
+                app.check(f"state.prefs.tab_icon==='{icon}'")
+                assert saved()["tab_icon"] == icon
+                # The slab rests under the choice, and no two choices look alike.
+                app.check(f"""(()=>{{const g=document.querySelector('.glyphs'),b=getComputedStyle(g,'::before'),
+                    m=new DOMMatrix(b.transform),t=g.querySelector('[data-v={icon}]');
+                    return Math.abs(m.e-t.offsetLeft)<1&&Math.abs(m.f-t.offsetTop)<1&&Math.abs(parseFloat(b.width)-t.offsetWidth)<1}})()""")
+                assert j("new Set([...document.querySelectorAll('.glyphs .mark')].map(m=>m.innerHTML)).size") == 7
+                assert j("document.querySelector('[data-row=icon] .value svg')?.classList.contains('wave')??false") == (icon == "auto")
+                j("send('closeActive')")
+                want = "wave" if icon == "auto" else icon
+                app.check(f"active().url==='about:blank' && {mark}.dataset.icon==='blank {want}'")
+                if icon == "none":
+                    app.check("floeCurve.resting")
+                    x = j("[document.querySelector('.tab.active .label'),document.querySelector('.tab.active')].map(n=>n.getBoundingClientRect().x)")
+                    assert j(f"getComputedStyle({mark}).display") == "none" and x[0] - x[1] < 14, x
+                elif icon != "auto":
+                    j("choose('scene','alpine');0")
+                    app.check(f"$('scenery').dataset.place==='alpine' && {mark}.dataset.icon==='blank {icon}'")
+                    j("choose('scene','coast');0")
+                    app.check("$('scenery').dataset.place==='coast'")
+            print("PASS leaf, dot, none and back to the place's own mark, through a change of place")
+
+            # A picture of one's own, larger than any window and with a clear part.
+            photo = root / "photo.png"
+            big = Image.new("RGBA", (4000, 2500), (24, 120, 90, 255))
+            big.paste((230, 90, 40, 255), (0, 0, 2000, 2500))
+            big.save(photo)
+            (root / "notes.png").write_bytes(b"not a picture at all")
+            j("send('settings')")
+            settings_ready(app)
+            j("openRow(settings.querySelector('[data-row=scene]'),true)")
+            app.check("!!document.querySelector('.places .add').offsetHeight && !document.querySelector('.scenes [data-v=custom]')")
+
+            def upload(path):
+                app.rpc("DOM.enable")
+                node = app.rpc("Runtime.evaluate", expression="document.querySelector('.places input')")["result"]["objectId"]
+                app.rpc("DOM.setFileInputFiles", files=[str(path)], objectId=node)
+
+            upload(root / "notes.png")
+            app.check("/can’t be opened/.test($('message').textContent)")
+            assert not kept.exists() and saved()["scene"] == "coast"
+            upload(photo)
+            app.check("state.prefs.scene==='custom' && !!state.backdrop && $('scenery').dataset.place==='custom'")
+            assert max(Image.open(kept).size) == 2560 and saved()["scene"] == "custom"
+            wait_for(lambda: j("!$('message').textContent"), 1.5)  # what went wrong before is over
+            app.check("document.querySelector('.scenes [data-v=custom] canvas')?.classList.contains('there')")
+            time.sleep(0.5)
+            shot(app).save("target/place-settings.png")
+            j("send('closeActive')")
+            app.check("active().url==='about:blank' && floeCurve.resting")
+            assert j(mark + ".dataset.icon") == "blank none" and j(f"getComputedStyle({mark}).display") == "none"
+            time.sleep(1)
+            image = shot(app).convert("RGB")
+            image.save("target/place-custom.png")
+            assert abs(image.getpixel((500, 100))[0] - 230) < 6 and abs(image.getpixel((1000, 100))[1] - 120) < 6
+            assert not j("$('scenery').classList.contains('living')")
+            time.sleep(0.8)
+            again = ImageChops.difference(image, shot(app).convert("RGB")).crop((300, 0, 1200, 300)).getbbox()
+            assert not again, again
+            j("choose('icon','snow');0")
+            app.check(f"{mark}.dataset.icon==='blank snow'")
+            print("PASS own picture: made smaller, saved, shown whole and still, no mark until one is chosen")
+
+            app.close()
+            app = App(exe, root, None, keep=True)
+            j = app.js
+            app.attach()
+            app.check("scenic && $('scenery').dataset.place==='custom' && !!$('scenery').dataset.phase")
+            app.check(f"{mark}.dataset.icon==='blank snow'")
+            time.sleep(0.8)
+            assert abs(shot(app).convert("RGB").getpixel((500, 100))[0] - 230) < 6
+            j("choose('icon','auto');send('settings')")
+            settings_ready(app)
+            j("openRow(settings.querySelector('[data-row=scene]'),true)")
+            click(app, ".places .erase")
+            app.check("state.prefs.scene==='sakura' && !state.backdrop && $('scenery').dataset.place==='sakura'")
+            assert not kept.exists()
+            app.check("!document.querySelector('.scenes [data-v=custom]') && !!document.querySelector('.places .add').offsetHeight")
+            j("send('closeActive')")
+            app.check(f"{mark}.dataset.icon==='blank blossom'")
+            print("PASS own picture survives a restart, and removing it brings back the first place")
+            assert not app.errors, app.errors[:1]
+        finally:
+            if app.errors:
+                print(str(app.errors)[:900])
+            app.cleanup()
+
+
 def widgets(exe, url):
     """Exercise real chrome IPC and pointer capture without a school account."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -3044,7 +3238,18 @@ def widgets(exe, url):
             assert not j("document.querySelector('.home-widget') || /take me to/i.test(document.querySelector('.start').outerHTML)")
             click(app, ".customize")
             app.check("!!document.querySelector('.widget-picker.expanded')")
-            assert j("document.querySelectorAll('.widget-picker .canvas-row').length") == 2
+            # The card says what it does and shows nobody's coursework.
+            card = j("document.querySelector('.widget-option').innerText")
+            assert "Connect your school" in card, card
+            for made_up in ("Field notes", "Composition", "Biology", "Studio Art", "pts", "In 3 hr"):
+                assert made_up not in card, card
+            assert j("document.querySelectorAll('.widget-picker :is(.canvas-row,time)').length") == 0
+            # One solid thing to do, and a sign that can be told from the paper.
+            paint = j("""(()=>{const s=q=>getComputedStyle(document.querySelector('.widget-option '+q));
+                return [s('.widget-action').backgroundColor,s('.widget-sign').backgroundColor,s('.widget-sign').width,s('.widget-sign').height]})()""")
+            assert not any("rgba" in p or p == "transparent" for p in paint[:2]) and paint[2:] == ["32px", "32px"], paint
+            time.sleep(0.5)
+            app.snap("target/widgets-picker")
             click(app, ".widget-option button")
             app.check("!!document.querySelector('.canvas-form')")
             j("""document.querySelector('.canvas-form input').value='http://example.invalid';
@@ -3511,6 +3716,7 @@ def main():
     parser.add_argument("--tiling", action="store_true")
     parser.add_argument("--arrange", action="store_true")
     parser.add_argument("--scenery", action="store_true")
+    parser.add_argument("--places", action="store_true")
     parser.add_argument("--popups", action="store_true")
     parser.add_argument("--widgets", action="store_true")
     parser.add_argument("--tiles", action="store_true")
@@ -3528,7 +3734,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, tiles, folders, arrival, passkeys, swipe, sound, downloads)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, swipe, sound, downloads)
         if getattr(args, f.__name__)
     ]
     if chosen:

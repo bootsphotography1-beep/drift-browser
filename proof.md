@@ -641,3 +641,23 @@ On macOS every `window.open()` without a size became a bare window, YouTube Stud
 `cargo fmt --check`, clippy with `-D warnings` and tests pass (90 + 25 on Windows, 90 + 30 on macOS 27). `tools/macos-popups.sh live` passes: Google's sign-in opened as a window without asking for a size and showed its form. 17 of the 18 UI suites pass on a Windows debug build.
 
 Not checked: YouTube Studio itself and a real account, the popup on the Mac's real screen, `--passkeys` (a Windows Security dialog of an earlier run was open, and Windows shows one at a time), and a release build.
+
+## Four places, own pictures and a steady background, 27 December 2026
+
+Branch `feat/floe-realistic-themes-icons-widgets-2026-12-27` · parent `5b71901`
+
+- **The background zoomed out.** It shrank from 105% with a transition, and the pointer's lean set the same property, so moving the pointer held the zoom up and let it go later. From Settings it shrank from 114%. Measured on every frame of a debug build, still pointer, moving pointer and from Settings: 7, 142 and 163 different sizes before, one size now. Only the opacity has a transition.
+- **Four places**, each with its own light at dawn, day, dusk and night: Sakura, Bamboo Mist, Alpine Snow and Coastal Tide. The pictures are path traced (`tools/skies`, 2.2 MB in all, 0.5 MB before). The sky, clouds, mist, water light, petals, leaves, snow, fireflies and lanterns are drawn live.
+- **A picture of one's own** is made smaller, kept beside the preferences, survives a restart and can be removed. A file that is no picture is refused.
+- **The mark in front of "New tab"** follows the place, is hidden over one's own picture, and can be chosen by itself.
+- **The Canvas To-Do card** says what it does. The made-up assignments are gone.
+- **After the UI and motion references of 27 December:** larger views in one flat grid with one's own picture in a row below, one slab that glides between the marks, no mark shown twice, the current mark on the closed row, gaps on a 4 px rhythm, and a widget card with a soft shadow for its gray line, a sign in its own color and one solid button.
+- **Mistakes of this branch that the suites found, now fixed:** the opening film stopped with an error once the camera had arrived, and "That picture can't be opened" stayed up after the next picture had worked.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (105 + 27 on Windows). 19 of the 22 UI suites pass on a Windows debug build, `--places` being new. The new zoom check fails on `5b71901`. `--arrange` and `--downloads` failed once with others running beside them and pass alone. The other three do the same on `5b71901`, run on the same evening:
+
+- `--tiles` stops at the veil of a pane that is being dragged, every time.
+- `--arrival` finds a new tab 5 to 6 of 255 steps lighter for a moment before a dark page, in the light look. It passed 1 of 4 times here, where one of the failures was a step of 1.5 on a fast page, and 0 of 2 times there.
+- `--passkeys` cannot start while a Windows Security window of an earlier run is open.
+
+Not checked: anything on a Mac, which means WebKit's drawing of the places, the blur behind Settings and the Mac's file picker, and macOS tests. Also not checked: a release build, memory and battery over a long time, HEIC photos, photos with a rotation from a phone, screens above 2560 pixels, and VoiceOver and Narrator on the new pickers.

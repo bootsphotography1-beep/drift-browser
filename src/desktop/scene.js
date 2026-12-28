@@ -244,18 +244,52 @@ const scene = (() => {
     }
     c.restore();
   }
+  // On a rendered lake the light only needs a glow. Its sparkle moves (ambient).
+  function sheen(c, { W, H, p }, water) {
+    const top = LAND * H,
+      { x, y, moon } = p.orb,
+      up = clamp((0.8 - y) / 0.08);
+    if (!up) return;
+    c.save();
+    c.beginPath();
+    c.moveTo(0, top);
+    for (let i = 0; i <= 40; i++) c.lineTo((i / 40) * W, water(i / 40) * H);
+    c.lineTo(W, top);
+    c.clip();
+    // Both end before the shore does, and are faint where the water begins.
+    const mid = 0.785 * H;
+    glow(c, x * W, mid, W * 0.2, H * 0.135, p.water, 0.5 * up * (moon ? 0.6 : 1));
+    glow(c, x * W, mid, W * 0.085, H * 0.13, p.water, 0.3 * up * (moon ? 0.7 : 1));
+    c.restore();
+  }
+  // Mist that goes by. The strip holds the same mist twice, like the clouds do.
+  function fog(c, W, H, p, much) {
+    const rand = dice(91),
+      color = blend(p.haze, p.sky[4], 0.4);
+    for (let i = 0; i < 26; i++) {
+      const x = rand() * W,
+        ry = mix(0.14, 0.34, rand()) * H,
+        y = mix(ry, H - ry, rand()),
+        rx = mix(0.1, 0.26, rand()) * W,
+        a = much * mix(0.1, 0.3, rand());
+      for (const dx of [-W, 0, W, 2 * W]) if (x + dx + rx > 0 && x + dx - rx < 2 * W) glow(c, x + dx, y, rx, ry, color, a);
+    }
+  }
   /* What moves in front of the picture: light on the water, a few stars, birds
      and fireflies. Each only depends on the time in seconds. `at` is the place of
-     the picture on the canvas. */
+     the picture on the canvas, and `here` the one in the country (places.js). */
   const AMBIENT = (() => {
     const rand = dice(71);
     return {
-      glints: Array.from({ length: 56 }, () => {
-        const d = rand() ** 1.35;
-        return { d, x: (rand() + rand() - 1) * mix(0.02, 0.11, d), w: mix(0.005, 0.03, d) * mix(0.55, 1.35, rand()), t: rand() * 7, v: mix(0.65, 1.75, rand()) };
+      // Many short glints read as water. A few long ones read as strokes.
+      glints: Array.from({ length: 150 }, () => {
+        const d = rand() ** 1.5;
+        return { d, x: (rand() + rand() - 1) * mix(0.018, 0.085, d), w: mix(0.0014, 0.0062, d) * mix(0.5, 1.4, rand()), t: rand() * 7, v: mix(0.8, 2.4, rand()) };
       }),
-      // Ripples all over the paddies, much fainter than the sun's path.
-      ripples: Array.from({ length: 40 }, () => ({ d: rand(), x: rand(), t: rand() * 7, v: mix(0.3, 0.8, rand()) })),
+      // Ripples all over the water, much fainter than the sun's path.
+      ripples: Array.from({ length: 90 }, () => ({ d: rand() ** 1.2, x: rand(), t: rand() * 7, v: mix(0.3, 0.9, rand()) })),
+      // The light of a lantern breaks up on the waves below it.
+      shimmer: Array.from({ length: 12 }, () => ({ d: rand(), x: rand() + rand() - 1, t: rand() * 7, v: mix(1, 2.6, rand()) })),
       twinkles: starfield.filter(([x, y, r]) => r > 0.5 && x > 0.27 && x < 0.56 && y < 0.36),
       flies: Array.from({ length: 34 }, () => ({ x: rand(), y: mix(0.6, 0.97, rand() ** 0.8), t: rand() * 7, v: mix(0.5, 1.2, rand()), r: mix(0.6, 1.25, rand()) })),
       flock: Array.from({ length: 5 }, (_, i) => [((i + 1) >> 1) * (i % 2 ? 1 : -1), rand(), rand() * 7]),
@@ -264,7 +298,7 @@ const scene = (() => {
     };
   })();
   let lamp;
-  function ambient(c, at, dpr, clock) {
+  function ambient(c, at, dpr, clock, here) {
     const f = daylight.now,
       A = AMBIENT,
       s = at.w / PICTURE[0];
@@ -272,17 +306,31 @@ const scene = (() => {
     const { x, y, moon } = f.orb,
       up = clamp((0.8 - y) / 0.08);
     c.fillStyle = blend(f.water, "#ffffff", 0.3);
-    for (const g of up ? A.glints : []) {
+    const deep = (x, d) => mix(0.708, here.water(clamp(x)), d) * at.h;
+    for (const g of up && here.water ? A.glints : []) {
+      const gx = x + g.x + 0.003 * Math.sin(clock * 0.7 + g.t);
       c.globalAlpha = up * (moon ? 0.5 : 0.72) * Math.max(0, Math.sin(clock * g.v + g.t)) ** 2.4;
       c.beginPath();
-      c.ellipse((x + g.x + 0.004 * Math.sin(clock * 0.7 + g.t)) * at.w, mix(0.71, 0.9, g.d) * at.h, g.w * at.w, mix(0.6, 1.9, g.d) * s * 1.25, 0, 0, 7);
+      c.ellipse(gx * at.w, deep(gx, g.d), g.w * at.w, mix(0.45, 1.3, g.d) * s * 1.25, 0, 0, 7);
       c.fill();
     }
-    for (const g of A.ripples) {
-      c.globalAlpha = 0.3 * Math.max(0, Math.sin(clock * g.v + g.t)) ** 3;
+    for (const g of here.water ? A.ripples : []) {
+      c.globalAlpha = 0.24 * Math.max(0, Math.sin(clock * g.v + g.t)) ** 3;
       c.beginPath();
-      c.ellipse((g.x + 0.006 * Math.sin(clock * 0.3 + g.t)) * at.w, mix(0.715, 0.88, g.d) * at.h, mix(9, 46, g.d) * s, mix(0.4, 1.1, g.d) * s, 0, 0, 7);
+      c.ellipse((g.x + 0.006 * Math.sin(clock * 0.3 + g.t)) * at.w, deep(g.x, g.d), mix(6, 30, g.d) * s, mix(0.35, 0.9, g.d) * s, 0, 0, 7);
       c.fill();
+    }
+    const burning = here.lamps ? clamp((0.75 - f.daylight) / 0.45) : 0;
+    if (burning) {
+      c.fillStyle = "#ffb765";
+      here.lamps.forEach((lx, i) => {
+        for (const g of A.shimmer) {
+          c.globalAlpha = burning * mix(0.6, 0.2, g.d) * Math.max(0, Math.sin(clock * g.v + g.t + i * 2.4)) ** 2;
+          c.beginPath();
+          c.ellipse((lx + g.x * mix(0.0025, 0.009, g.d)) * at.w, mix(0.722, 0.8, g.d) * at.h, mix(1.6, 5.5, g.d) * s, mix(0.4, 0.9, g.d) * s, 0, 0, 7);
+          c.fill();
+        }
+      });
     }
     if (f.stars) {
       c.fillStyle = "#fff";
@@ -299,7 +347,8 @@ const scene = (() => {
       const trip = Math.floor(clock / A.EVERY),
         way = trip % 2 ? -1 : 1,
         height = 0.17 + 0.05 * (trip % 3);
-      c.strokeStyle = blend(f.deep, f.haze, 0.2);
+      // Gulls are white with the sun on them. Any other bird is a shadow.
+      c.strokeStyle = here.lamps ? blend("#ffffff", f.deep, 0.75 - 0.65 * f.daylight) : blend(f.deep, f.haze, 0.2);
       c.lineCap = "round";
       for (const [place, off, t] of A.flock.slice(0, 3 + (trip % 3))) {
         const far = mix(-0.1, 1.1, u) - Math.abs(place) * 0.022 - off * 0.008,
@@ -319,12 +368,20 @@ const scene = (() => {
         c.stroke();
       }
     }
-    if (f.fireflies) {
+    const lit = here.lanterns ? clamp((0.7 - f.daylight) / 0.45) : 0;
+    if (f.fireflies || lit)
       lamp ??= stamp(48, 1, (g) => {
         glow(g, 0, 0, 23, 23, "#ffc65c", 0.42);
         glow(g, 0, 0, 9, 9, "#ffe59a", 0.85);
         glow(g, 0, 0, 3.6, 3.6, "#fffbe0", 1);
       });
+    // The paper of a lantern warms the mist in front of it, and flickers a little.
+    for (const [i, [lx, ly, size]] of lit ? here.lanterns.entries() : []) {
+      const r = size * 5.5 * at.h;
+      c.globalAlpha = lit * (0.62 + 0.05 * Math.sin(clock * 1.7 + i * 2.1) + 0.03 * Math.sin(clock * 4.3 + i));
+      c.drawImage(lamp, lx * at.w - r / 2, ly * at.h - r / 2, r, r);
+    }
+    if (f.fireflies) {
       for (const q of A.flies) {
         const lit = Math.max(0, Math.sin(clock * q.v + q.t) + 0.25) / 1.25,
           size = 27 * q.r * s * (0.8 + 0.2 * lit);
@@ -841,6 +898,6 @@ const scene = (() => {
   }
   return {
     SUN, OVER, PICTURE, STOPS, CLOUDS, LAYERS, palette, blend, fade, petal, stamp, paint, dice, clearCache,
-    clouds, reflection, heaven, starlight, orbSize, ambient,
+    clouds, reflection, heaven, starlight, orbSize, ambient, sheen, fog, glow,
   };
 })();

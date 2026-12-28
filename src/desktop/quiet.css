@@ -108,7 +108,14 @@ body:not(.top) #foot { display:grid; align-items:center; grid-template-columns:3
 .select .mark, #ghost .mark { overflow:visible }
 .mark :is(img,svg) { grid-area:1/1; width:16px!important; height:16px; margin:0; object-fit:contain; flex:none }
 .mark svg { stroke-width:1.75 }
-.mark .blossom { fill:light-dark(#dd7d99,#f2a9bd); stroke:none }
+.mark :is(.blossom,.leaf,.wave,.dot) { stroke:none }
+.mark .blossom { fill:light-dark(#dd7d99,#f2a9bd) }
+.mark .leaf { fill:light-dark(#5f9360,#9cc79a) }
+.mark .wave { fill:light-dark(#3f86ad,#8dc4e2) }
+.mark .snow { fill:none; stroke:light-dark(#5b8fc4,#b4d8f6); stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round }
+.mark .dot { fill:currentColor }
+/* Without a mark the name takes its place. */
+.mark:empty { display:none }
 [data-night] .mark.dim::before { content:""; position:absolute; inset:0; border-radius:4px; background:#f3efe8 }
 :root:not([data-night]) .mark.pale::before { content:""; position:absolute; inset:0; border-radius:4px; background:#2b3440 }
 .mark:is(.dim,.pale) img { position:relative }

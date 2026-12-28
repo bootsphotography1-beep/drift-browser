@@ -72,8 +72,7 @@ const film = (() => {
   }
   async function paint() {
     const id = ++painting;
-    daylight.ask();
-    await daylight.ready;
+    await daylight.ready();
     if (id !== painting || n.hidden) return;
     const dark = isNight(),
       theme = prefs.theme;
@@ -539,7 +538,7 @@ const film = (() => {
     }
     // Once the camera has arrived the country comes to life.
     if (petals && !trial && !playing && e === 1 && !solid)
-      scene.ambient(c, { x: (lookX.value * W) / 6, y: (lookY.value * H) / 6, w: W, h: H }, dpr, breath);
+      scene.ambient(c, { x: (lookX.value * W) / 6, y: (lookY.value * H) / 6, w: W, h: H }, dpr, breath, PLACES.sakura);
     if (petals && !trial) drawPetals(0.16, front || 9, vx, vy);
   }
 

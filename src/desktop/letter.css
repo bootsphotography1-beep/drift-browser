@@ -13,11 +13,10 @@
 }
 .preparing-tab #scenery {
   animation: prepare-evening .8s var(--s);
-  transform: scale(1.025);
 }
 @keyframes prepare-evening {
-  from { opacity: .1; filter: blur(26px) saturate(1.2) }
-  to { opacity: .9; filter: blur(0) saturate(1) }
+  from { opacity: .1 }
+  to { opacity: .9 }
 }
 #letter {
   --w: min(880px, calc(100vw - 32px));

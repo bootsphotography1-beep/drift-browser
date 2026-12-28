@@ -83,10 +83,13 @@ function paintClarity(value, surface = root, solid = value / 100) {
 function updateChoices() {
   const clarity = previewClarity ?? prefs.clarity;
   paintClarity(glass ? prefs.clarity : 50, root, glass ? prefs.clarity / 100 : 1);
+  showOwn();
   const selected = {
     clarity,
     appearance: prefs.appearance,
     theme: prefs.theme,
+    scene: state.backdrop || prefs.scene !== "custom" ? prefs.scene : "sakura",
+    icon: prefs.tab_icon,
     tabs: prefs.tab_position,
     glass: prefs.glass ? "1" : "0",
     side: prefs.sidebar_mode,
@@ -116,7 +119,7 @@ function updateChoices() {
   showValues(selected);
 }
 function change(key, value) {
-  const field = { tabs: "tab_position", side: "sidebar_mode", heard: "heard_from" }[key] || key;
+  const field = { tabs: "tab_position", side: "sidebar_mode", heard: "heard_from", icon: "tab_icon" }[key] || key;
   return { ...prefs, [field]: key === "glass" ? value === "1" : value };
 }
 /* A choice made by hand. New colors spread from the control that was used, as

@@ -139,13 +139,16 @@ const widgets = (() => {
       }
     });
     for (const [key, widget] of registry) {
-      const choice = el('<div class="widget-option"><div class="widget-head"></div></div>');
+      const choice = el('<div class="widget-option"><i class="widget-sign" aria-hidden="true"></i><b></b></div>');
       const action = button("plus", "Add widget", () => {
         toggle(false);
         save(key, prefs.widgets[key] ? null : widget.start);
       });
-      choice.firstChild.append(widget.name, action);
-      choice.append(widget.preview());
+      const [sign, name] = choice.children;
+      sign.style.setProperty("--sign", `var(--box-${widget.color})`);
+      sign.append(glyph(widget.icon));
+      name.textContent = widget.name;
+      choice.append(action, widget.preview());
       choices.set(key, action);
       list.append(choice);
     }
@@ -158,6 +161,7 @@ const widgets = (() => {
         if (action.title !== name || !action.textContent) {
           action.title = name;
           action.setAttribute("aria-label", name + " · " + widget.name);
+          action.classList.toggle("quiet", !!pos);
           action.replaceChildren(glyph(pos ? "minus" : "plus"), name);
         }
         if (!pos) {

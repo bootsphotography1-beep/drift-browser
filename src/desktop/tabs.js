@@ -6,10 +6,6 @@ let tabDirty = true;
 // A null update releases the data URL once the last tab using it leaves.
 const siteIcons = new Map();
 window.siteIcon = (key, data) => data === null ? siteIcons.delete(key) : siteIcons.set(key, data);
-// A cherry blossom, one path for each petal. A new tab wears it, and the setup fills it in.
-const BLOSSOM = `<svg class="blossom" viewBox="-13 -12.6 26 26" aria-hidden="true">${[0, 72, 144, 216, 288]
-  .map((a) => `<path transform="rotate(${a})" d="M0-1.6C-3.4-3.4-6.6-8.6-2.5-12.2L0-10L2.5-12.2C6.6-8.6 3.4-3.4 0-1.6Z"/>`)
-  .join("")}</svg>`;
 const hostOf = (url) => {
   try {
     return new URL(url).hostname;
@@ -20,13 +16,15 @@ const hostOf = (url) => {
 /* A site's own icon, or a globe when it has none. While the site is on its way
    a skeleton keeps the place, and what arrives comes into focus there. A dark
    icon on a dark sidebar gets a small sheet of paper to stand on, and a white
-   icon by day a piece of slate. */
-function drawMark(mark, tab, busy) {
+   icon by day a piece of slate. A new tab wears what was chosen for it, which
+   can be nothing. On a pinned tile without a name that would leave nothing at
+   all, so there it is a dot. */
+function drawMark(mark, tab, busy, tile) {
   const data = tab.icon && siteIcons.get(tab.icon),
     kind = data
       ? tab.icon
       : tab.url === "about:blank"
-        ? "blank"
+        ? "blank " + (tile && iconNow() === "none" ? "dot" : iconNow())
         : tab.url === "floe:settings"
           ? "settings"
           : busy
@@ -36,7 +34,7 @@ function drawMark(mark, tab, busy) {
   if (was === kind) return;
   mark.dataset.icon = kind;
   mark.classList.remove("dim", "pale");
-  if (kind === "blank") mark.innerHTML = BLOSSOM;
+  if (kind.startsWith("blank")) mark.innerHTML = TAB_ICONS[kind.slice(6)][1];
   else if (kind === "busy") mark.innerHTML = '<i class="sk"></i>';
   else if (!data) mark.replaceChildren(glyph(kind === "settings" ? "settings" : "globe"));
   else {
@@ -53,7 +51,7 @@ function drawMark(mark, tab, busy) {
     img.src = data;
     mark.replaceChildren(img);
   }
-  if (was === "busy") sharpen(mark.firstChild, 0.8);
+  if (mark.firstChild && (was === "busy" || (was?.startsWith("blank") && kind.startsWith("blank")))) sharpen(mark.firstChild, 0.8);
 }
 const inkyCanvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
 function inky(img) {
@@ -392,7 +390,7 @@ function fillCell(c, tab, active = state.active, ws = state) {
     named = c.n.classList.contains("naming") && !naming;
   c.pinned = tab.pinned;
   c.grid = tab.pinned && !folder && !split;
-  drawMark(c.mark, tab, c.hope);
+  drawMark(c.mark, tab, c.hope, c.grid);
   c.n.classList.toggle("naming", naming);
   c.n.classList.toggle("active", on);
   c.n.classList.toggle("paned", split);
@@ -413,7 +411,7 @@ function fillCell(c, tab, active = state.active, ws = state) {
 function settle(c) {
   c.hope = false;
   if (!c.tab) return;
-  drawMark(c.mark, c.tab, false);
+  drawMark(c.mark, c.tab, false, c.grid);
   if (c.n.classList.contains("naming")) {
     c.n.classList.remove("naming");
     sharpen(c.label, 1);
@@ -650,7 +648,7 @@ let listKey = "",
   geometry;
 function renderTabs() {
   if (drag?.moved) return;
-  const key = JSON.stringify([state.current, state.tabs, state.folders, state.active, state.splits, arranged]);
+  const key = JSON.stringify([state.current, state.tabs, state.folders, state.active, state.splits, arranged, iconNow()]);
   if (key === listKey) return;
   listKey = key;
   tabDirty = true;

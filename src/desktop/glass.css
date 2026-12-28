@@ -85,13 +85,18 @@ body:not(.glass) .ice .frost { -webkit-backdrop-filter: none; backdrop-filter: n
 
 /* ---------- the evening behind a new tab ---------- */
 #scenery {
-  inset: -28px; transform: translate3d(var(--px, 0), var(--py, 0), 0) scale(1.05); filter: blur(26px) saturate(1.2);
-  transition: opacity 480ms var(--s), filter 1100ms var(--s), transform 1300ms var(--s);
+  /* Only its opacity ever has a transition. It is never scaled, so a new tab
+     cannot zoom. sky.js moves it a few pixels with the pointer. */
+  inset: -28px; transition: opacity 480ms var(--s);
 }
-#scenery.on { transform: translate3d(var(--px, 0), var(--py, 0), 0) scale(1); filter: blur(0) saturate(1) }
-#scenery.steady { transition: opacity 480ms var(--s), filter 1100ms var(--s) }
-/* Settings stand in front of the same evening, out of focus. */
-#scenery.on.calm { filter: blur(46px) saturate(1.35); transform: scale(1.14) }
+/* Settings stand in front of the same evening, out of focus. The glass that
+   does it lies on top and fades, and nothing under it changes size. */
+.sky-veil {
+  position: absolute; inset: 0; opacity: 0; visibility: hidden;
+  -webkit-backdrop-filter: blur(46px) saturate(1.35); backdrop-filter: blur(46px) saturate(1.35);
+  transition: opacity 480ms var(--s), visibility 0s 480ms;
+}
+.calm .sky-veil { opacity: 1; visibility: visible; transition-delay: 0s }
 /* Three depths of cloud, the land and the trees each are a layer of their own.
    sky.js moves them, and nothing moves on webpages, behind Settings (.calm) or
    with reduced motion. */
@@ -106,14 +111,19 @@ body:not(.glass) .ice .frost { -webkit-backdrop-filter: none; backdrop-filter: n
 .sky-glow + * + .sky-cloud { top: 16%; height: 40% }
 .sky-glow + * + * + .sky-cloud { top: 36%; height: 34% }
 .sky-land { bottom: 0; width: 100% }
-/* They lean around the foot of the trunk, far outside the picture. */
-.sky-tree { top: 0; left: 0; width: 60%; transform-origin: -16.7% 80% }
-.sky-tree + .sky-tree { left: auto; right: 0; width: 44%; transform-origin: 127% 0 }
+.sky-fog { left: 0; width: 200% }
+/* They lean around a foot outside the picture. sky.js knows where. */
+.sky-tree { top: 0; left: 0; height: 100% }
+.sky-tree + .sky-tree { left: auto; right: 0 }
+/* A picture of one's own, and the last place while it makes room for the next. */
+.sky-own, .sky-was { position: absolute; inset: 0; width: 100%; height: 100% }
+[data-place=custom] > .sky-view { display: none }
+#scenery:not([data-place=custom]) > .sky-own { display: none }
 .sky-dim { inset: 0; opacity: 0; transition: opacity 480ms var(--s) }
-.living :is(.sky-cloud, .sky-tree) { will-change: transform }
+.living :is(.sky-cloud, .sky-fog, .sky-tree) { will-change: transform }
 .living .sky-glow { will-change: opacity }
 #air { position: absolute; inset: 0; width: 100%; height: 100% }
 @media (prefers-reduced-motion: reduce) {
   #scenery { transition: opacity 160ms; transform: none !important }
-  .sky-view, .sky-dim { transition: none }
+  .sky-view, .sky-dim, .sky-veil { transition: none }
 }

@@ -1,29 +1,33 @@
 /* The light on the landscape right now. The host knows what every minute of the
-   day looks like (src/daylight.rs). This asks for the minute on the clock, and
-   again as time goes by while somebody can see the country. */
+   day looks like in every place (src/daylight.rs). This asks for the minute on
+   the clock, and again as time goes by while somebody can see the country. */
 const daylight = (() => {
   let now = null,
     shown = null, // a minute to look at instead of the real one, for tests
-    asked,
-    arrive;
-  const ready = new Promise((done) => (arrive = done));
+    asked = [],
+    waiting = [];
   const minute = () => {
     const d = new Date();
     return shown ?? d.getHours() * 60 + d.getMinutes();
   };
   function ask() {
-    const m = minute();
-    if (m === asked) return;
-    send({ daylight: (asked = m) });
+    const next = [minute(), placeNow()];
+    if (next.every((v, i) => v === asked[i])) return;
+    send({ daylight: (asked = next) });
   }
   window.receiveDaylight = (light) => {
-    if (light.minute !== asked) return; // a later question is on its way
+    // A later question is on its way.
+    if (light.minute !== asked[0] || light.scene !== asked[1]) return;
     now = light;
-    arrive();
+    for (const done of waiting.splice(0)) done();
     sky.tint();
   };
   return {
-    ready,
+    // Asks, and waits until there is light on the place that is shown now.
+    ready() {
+      ask();
+      return now?.scene === asked[1] ? Promise.resolve() : new Promise((done) => waiting.push(done));
+    },
     ask,
     get now() {
       return now;

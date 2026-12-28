@@ -80,6 +80,8 @@
 .line .ic .dab { width: 14px; height: 14px }
 .line .value { display: flex; align-items: center; gap: 8px; justify-self: end; color: var(--muted); transition: color .14s var(--s) }
 .line .value .sw { width: 14px; height: 14px }
+.line .value .mark { display: grid; width: 16px; height: 16px }
+.line .value .mark:empty { display: none }
 .line .value .k { font-size: 18px; line-height: 24px; color: var(--ink) }
 .line .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .set .line:active, .set .choice:active { transform: none }
@@ -108,6 +110,32 @@
 .set .inks .opt[aria-checked=true] { color: var(--ink) }
 .set .inks .sw { width: 42px; height: 42px }
 .set .inks .k { font-size: 20px; line-height: 26px }
+/* The backgrounds as small views, and the marks for a new tab. */
+.places { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 4px 4px 16px calc(var(--ic) + var(--gap)) }
+.scenes { display: contents }
+.set .tile { display: grid; justify-items: center; gap: 8px; padding: 0; border-radius: 10px; font: var(--fw) 13px/18px var(--fu); color: var(--muted); white-space: nowrap }
+.set .tile[aria-checked=true] { color: var(--ink) }
+.places .view { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 8 / 5; border-radius: 10px; background: light-dark(#1b233a12, #ffffff14); box-shadow: 0 0 0 0 var(--accent); transition: box-shadow .2s var(--s) }
+.places canvas { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; opacity: 0; transition: opacity .24s var(--s) }
+.places canvas.there { opacity: 1 }
+.places .view::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 .75px light-dark(#1b233a2e, #ffffff2e) }
+.places [aria-checked=true] .view { box-shadow: 0 0 0 2px var(--raised), 0 0 0 4px var(--accent) }
+.places .ck { display: none }
+/* What concerns one's own picture has the row below to itself. */
+.places .add { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; height: 32px; margin: 0 -8px -8px; padding: 0 8px; border-radius: 8px; font: var(--fw) 13px/20px var(--fu); color: var(--muted) }
+.places .add svg { width: 16px; height: 16px; stroke-width: 1.75 }
+.places.own .add, .places:not(.own) .acts { display: none }
+.places .acts { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-content: center; gap: 4px; margin-bottom: 26px }
+.places .acts button { height: 32px; padding: 0 8px; border-radius: 8px; font: var(--fw) 13px/20px var(--fu); color: var(--muted) }
+.glyphs { --cols: 7; --rows: 1; position: relative; display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); margin: 4px 0 16px calc(var(--ic) + var(--gap) - 12px) }
+.set .glyphs .tile { position: relative; gap: 8px; padding: 12px 0 8px; border-radius: 8px }
+.glyphs .mark { width: 22px; height: 22px }
+.glyphs .mark svg { width: 22px !important; height: 22px }
+/* An empty place still shows that it can be chosen. */
+.glyphs .mark:empty { display: grid }
+.glyphs .mark:empty::before { content: ""; width: 12px; height: 1.5px; border-radius: 1px; background: var(--faint) }
+/* One slab glides to the choice, as it does in the lists. */
+.glyphs::before { content: ""; position: absolute; inset: 0 auto auto 0; width: calc(100% / var(--cols)); height: calc(100% / var(--rows)); border-radius: 8px; transform: translate(calc(100% * mod(var(--i), var(--cols))), calc(100% * round(down, var(--i) / var(--cols), 1))); transition: transform .28s var(--s); background: linear-gradient(light-dark(#ffffffcf, #ffffff21), light-dark(#ffffff85, #ffffff10)); box-shadow: inset 0 1px var(--stroke-top), inset 0 0 0 var(--hair) var(--stroke-slab), 0 1px 2px color-mix(in srgb, var(--shadow) 45%, transparent) }
 .sw { transition: transform .28s var(--s) }
 .opt:not([aria-checked=true]) .sw { transform: scale(.88) }
 
@@ -155,7 +183,7 @@
     radial-gradient(circle at calc(var(--wx) + var(--wipe) * 0.416) calc(var(--wy) + var(--wipe) * -0.491), #000 calc(var(--wipe) * 0.38 - 26px), transparent calc(var(--wipe) * 0.38 + 12px)); mask-composite: add }
 
 @media (hover: hover) and (pointer: fine) {
-  .line:hover .value, .toc button:hover, .choice:hover, .set .inks .opt:hover, #letter .opt:hover, .boxform .acts .cancel:hover { color: var(--ink) }
+  .line:hover .value, .toc button:hover, .choice:hover, .set .tile:hover, .places :is(.add, .acts button):hover, .set .inks .opt:hover, #letter .opt:hover, .boxform .acts .cancel:hover { color: var(--ink) }
   .line:hover .ic { color: var(--ink) }
   .opt:not([aria-checked=true]):hover .sw { transform: scale(.96) }
   .hues button:hover .dab { transform: none }
@@ -177,7 +205,9 @@
   .line .value:not(:has(.sw)) { display: block; overflow: hidden; text-align: right; white-space: nowrap; text-overflow: ellipsis }
   .toc i { display: none }
   .set .inks { grid-template-columns: repeat(3, 1fr) }
+  .places { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .glyphs { --cols: 4; --rows: 2 }
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(.toc i, .choices, .more, .sw, .hues .dab, .ck path, [data-row=side]), .choices::before { transition: none !important }
+  :is(.toc i, .choices, .more, .sw, .places .view, .places canvas, .hues .dab, .ck path, [data-row=side]), .choices::before, .glyphs::before { transition: none !important }
 }

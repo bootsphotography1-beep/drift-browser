@@ -42,6 +42,8 @@ fn main() {
         "\n",
         include_str!("src/desktop/motion.js"),
         "\n",
+        include_str!("src/desktop/places.js"),
+        "\n",
         include_str!("src/desktop/daylight.js"),
         "\n",
         include_str!("src/desktop/scene.js"),

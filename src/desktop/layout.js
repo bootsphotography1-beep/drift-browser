@@ -187,7 +187,6 @@ function showScenery(on) {
 
   scenery.classList.toggle("on",on);
   sky.show(on);
-  scenery.classList.remove("steady");
   if (!on) sceneryTimer = setTimeout(sky.clear,reduced()?0:490);
 }
 /* ---------- panes ---------- */

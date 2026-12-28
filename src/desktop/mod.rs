@@ -76,12 +76,12 @@ impl Transition {
     }
 }
 use floe::{
-    address, daylight,
+    address, backdrop, daylight,
     filter::Filter,
     idle::Idle,
     layout::{self, Shape},
     model::{Browser, FolderId, TabId, MAX_PANES},
-    preferences::{self, Font, Preferences},
+    preferences::{self, Font, Preferences, Scene},
     sound::Sound,
 };
 use serde::{Deserialize, Serialize};
@@ -144,18 +144,56 @@ fn trace(message: &str) {
     }
 }
 
-/// The painted landscape: the land in each light, and the two cherry trees.
+/// The landscapes behind a new tab: the land of each place in five lights, and
+/// what stands close enough to move in the wind. `tools/skies` renders them.
 fn picture(name: &str) -> Option<&'static [u8]> {
-    Some(match name {
-        "dawn" => include_bytes!("../../assets/sky/dawn.webp"),
-        "day" => include_bytes!("../../assets/sky/day.webp"),
-        "golden" => include_bytes!("../../assets/sky/golden.webp"),
-        "dusk" => include_bytes!("../../assets/sky/dusk.webp"),
-        "night" => include_bytes!("../../assets/sky/night.webp"),
-        "grove" => include_bytes!("../../assets/sky/grove.webp"),
-        "branch" => include_bytes!("../../assets/sky/branch.webp"),
-        _ => return None,
-    })
+    macro_rules! pictures {
+        ($($name:literal),* $(,)?) => {
+            match name {
+                $($name => &include_bytes!(concat!("../../assets/sky/", $name, ".webp"))[..],)*
+                _ => return None,
+            }
+        };
+    }
+    Some(pictures!(
+        "sakura/dawn",
+        "sakura/day",
+        "sakura/golden",
+        "sakura/dusk",
+        "sakura/night",
+        "sakura/left",
+        "sakura/right",
+        "sakura/small",
+        "bamboo/dawn",
+        "bamboo/day",
+        "bamboo/golden",
+        "bamboo/dusk",
+        "bamboo/night",
+        "bamboo/left",
+        "bamboo/right",
+        "bamboo/small",
+        "alpine/dawn",
+        "alpine/day",
+        "alpine/golden",
+        "alpine/dusk",
+        "alpine/night",
+        "alpine/left",
+        "alpine/right",
+        "alpine/small",
+        "coast/dawn",
+        "coast/day",
+        "coast/golden",
+        "coast/dusk",
+        "coast/night",
+        "coast/left",
+        "coast/right",
+        "coast/small",
+    ))
+}
+
+/// Where a picture of one's own is kept: beside the preferences.
+fn backdrop_folder() -> Option<std::path::PathBuf> {
+    Some(preferences::path()?.parent()?.to_owned())
 }
 
 fn window_bounds(window: &Window) -> Rect {
@@ -239,16 +277,33 @@ enum Command {
     CloseWindow,
     Quit,
     Motion(bool),
-    /// The light at a minute of the local day.
-    Daylight(f32),
-    /// One picture of the landscape, by name.
+    /// The light at a minute of the local day, in one of the places.
+    Daylight(f32, Scene),
+    /// One picture of a landscape, by name.
     Sky(String),
+    Backdrop(Backdrop),
     Restore,
     Peek(u32),
     /// Where the command view is opaque enough to need glass under it.
     Slab([f64; 6]),
     Font(Font),
     Media(TabId, Media),
+}
+
+/// A picture of one's own as the background. Pages never send these.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Backdrop {
+    Load,
+    /// In base64, already made smaller.
+    Save(String),
+    Remove,
+}
+// A picture does not belong in a log.
+impl std::fmt::Debug for Backdrop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Backdrop request")
+    }
 }
 
 /// The buttons of the mini player.
@@ -1089,6 +1144,7 @@ impl Shell {
             "current": ws.id, "active": ws.active, "panes": self.visible(),
             "shape": ws.shape(), "splits": splits(ws), "folders": ws.folders(),
             "setup": self.setup, "prefs":self.prefs, "chosen": self.chosen,
+            "backdrop": backdrop_folder().and_then(|folder| backdrop::stamp(&folder)),
             "material":self.material.is_some(),"containers":supported,
             "menu":menu, "near": near.collect::<Vec<_>>(),
             "mac": cfg!(target_os="macos"),
@@ -1288,8 +1344,8 @@ impl Shell {
     }
 
     fn command(&mut self, command: Command) -> Result<()> {
-        if let Command::Daylight(minute) = command {
-            let light = serde_json::to_string(&daylight::at(minute))?;
+        if let Command::Daylight(minute, scene) = command {
+            let light = serde_json::to_string(&daylight::at(minute, scene))?;
             self.chrome
                 .evaluate_script(&format!("window.receiveDaylight({light})"))?;
             return Ok(());
@@ -1302,6 +1358,29 @@ impl Shell {
             let encoded = BASE64_STANDARD.encode(image);
             self.chrome
                 .evaluate_script(&format!("window.receiveSky('{name}','{encoded}')"))?;
+            return Ok(());
+        }
+        if let Command::Backdrop(request) = command {
+            let folder = backdrop_folder().ok_or("No preferences directory")?;
+            let script = match request {
+                Backdrop::Load => {
+                    let data = backdrop::load(&folder);
+                    format!("window.receiveBackdrop({})", json!(data))
+                }
+                Backdrop::Save(data) => {
+                    let saved = backdrop::save(&folder, &data);
+                    if let Err(err) = &saved {
+                        eprintln!("floe: the background was not saved: {err}");
+                    }
+                    self.render()?;
+                    format!("window.backdropSaved({})", saved.is_ok())
+                }
+                Backdrop::Remove => {
+                    backdrop::remove(&folder)?;
+                    return self.render();
+                }
+            };
+            self.chrome.evaluate_script(&script)?;
             return Ok(());
         }
         if let Command::Peek(width) = command {
@@ -1617,7 +1696,8 @@ impl Shell {
             | Command::Motion(_)
             | Command::Peek(_)
             | Command::Slab(_)
-            | Command::Daylight(_)
+            | Command::Daylight(..)
+            | Command::Backdrop(_)
             | Command::Sky(_) => {}
             Command::Unsplit(id) => {
                 if self.model.unsplit(id) {

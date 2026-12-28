@@ -177,7 +177,7 @@ const letterUI = (() => {
   }
   // WebView2 compiles the field's refracted glass and the sidebar blur the
   // first time it paints them. Draw them behind the opaque landscape while the
-  // first page is read, with the same zoom and backdrop as the first blank tab.
+  // first page is read, with the same backdrop as the first blank tab.
   let preview;
   function prepareTab() {
     preview = el('<div class="pane empty" inert aria-hidden="true"></div>');

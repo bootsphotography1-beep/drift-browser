@@ -13,8 +13,8 @@ widgets.registry.set("canvas", (() => {
     return time.toLocaleDateString(undefined, { month:"short", day:"numeric" });
   }
 
-  function row(item, preview = false) {
-    const entry = document.createElement(preview ? "div" : "button");
+  function row(item) {
+    const entry = document.createElement("button");
     entry.className = "canvas-row";
     entry.innerHTML = "<i></i><b></b><time></time><span></span><small></small>";
     const [dot, title, due, course, points] = entry.children;
@@ -31,17 +31,13 @@ widgets.registry.set("canvas", (() => {
       due.title = date.toLocaleString();
     } else due.textContent = "No date";
     entry.title = [item.title, item.course, due.title].filter(Boolean).join(" · ");
-    if (!preview) entry.onclick = () => send({ go: item.url });
+    entry.onclick = () => send({ go: item.url });
     return entry;
   }
 
+  // Says what it does. Nothing that looks like somebody's coursework.
   function preview() {
-    const list = el('<div aria-label="Example assignments"></div>');
-    list.append(
-      row({ title:"Field notes", course:"Marine Biology", points:20, due:Date.now()+3*3600000 }, true),
-      row({ title:"Composition study", course:"Studio Art", points:50, due:Date.now()+2*86400000 }, true),
-    );
-    return list;
+    return el('<p class="widget-about">What’s due next in your Canvas courses. Connect your school after you add it.</p>');
   }
 
   function request(action) {
@@ -121,5 +117,5 @@ widgets.registry.set("canvas", (() => {
     };
   }
 
-  return { name: "Canvas To-Do", start: [50, 40], preview, mount };
+  return { name: "Canvas To-Do", icon: "check", color: "rust", start: [50, 40], preview, mount };
 })());

@@ -1,7 +1,9 @@
 //! The light over the painted landscape, from the clock on the wall.
 //!
 //! Six phases are painted by hand. Every minute between them is a smooth mix of
-//! its two neighbours, so the picture never jumps, not even at midnight.
+//! its two neighbours, so the picture never jumps, not even at midnight. Each
+//! background sees the same day in the colors of its own place.
+use crate::preferences::Scene;
 use serde::Serialize;
 
 pub const DAY: f32 = 24.0 * 60.0;
@@ -38,6 +40,17 @@ fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
 fn hex(c: Rgb) -> String {
     let [r, g, b] = c.map(|v| v.round().clamp(0.0, 255.0) as u8);
     format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// What a place changes about a phase: its sky, the air in front of its hills,
+/// its shadows and its water.
+struct Air {
+    sky: [Rgb; 5],
+    haze: Rgb,
+    deep: Rgb,
+    water: Rgb,
+    /// Light and shaded side of a cloud.
+    cloud: [Rgb; 2],
 }
 
 /// Everything a phase decides. Colors run from the top of the sky to the horizon.
@@ -204,6 +217,293 @@ const fn look(phase: Phase) -> Look {
     }
 }
 
+const fn air(scene: Scene, phase: Phase) -> Option<Air> {
+    let (sky, haze, deep, water, cloud) = match (scene, phase) {
+        (Scene::Bamboo, Phase::Dawn) => (
+            [
+                rgb(0x6f8f8a),
+                rgb(0x9db8a4),
+                rgb(0xcfd6b0),
+                rgb(0xefe0b4),
+                rgb(0xfdf0cf),
+            ],
+            rgb(0xd9dcb8),
+            rgb(0x22382f),
+            rgb(0xfff2cf),
+            [rgb(0xfff3dc), rgb(0xb5c4a6)],
+        ),
+        (Scene::Bamboo, Phase::Morning) => (
+            [
+                rgb(0x8fc0c0),
+                rgb(0xb3d6c4),
+                rgb(0xd3e8c8),
+                rgb(0xe9f3d2),
+                rgb(0xf7f8e0),
+            ],
+            rgb(0xd3e6c4),
+            rgb(0x234a36),
+            rgb(0xf7fff0),
+            [rgb(0xffffff), rgb(0xc4dcc4)],
+        ),
+        (Scene::Bamboo, Phase::Afternoon) => (
+            [
+                rgb(0x86c3cf),
+                rgb(0xaad8d0),
+                rgb(0xcdebcf),
+                rgb(0xe4f5d3),
+                rgb(0xf4fbdf),
+            ],
+            rgb(0xc4e2b8),
+            rgb(0x1f4a33),
+            rgb(0xf7fff0),
+            [rgb(0xffffff), rgb(0xb8d8c4)],
+        ),
+        (Scene::Bamboo, Phase::Golden) => (
+            [
+                rgb(0x8a8f6e),
+                rgb(0xc0a868),
+                rgb(0xecc06e),
+                rgb(0xffd07f),
+                rgb(0xffe6a6),
+            ],
+            rgb(0xeac67f),
+            rgb(0x2e3a24),
+            rgb(0xffedb8),
+            [rgb(0xffe6b0), rgb(0xc0a070)],
+        ),
+        (Scene::Bamboo, Phase::Dusk) => (
+            [
+                rgb(0x16233a),
+                rgb(0x243a4a),
+                rgb(0x3f5a58),
+                rgb(0x7d7a5e),
+                rgb(0xc39a66),
+            ],
+            rgb(0x5a6a5e),
+            rgb(0x0f1d20),
+            rgb(0xffcf8a),
+            [rgb(0xc8b088), rgb(0x35505a)],
+        ),
+        (Scene::Bamboo, Phase::Night) => (
+            [
+                rgb(0x050d18),
+                rgb(0x0a1826),
+                rgb(0x122638),
+                rgb(0x1d3a4a),
+                rgb(0x2f5560),
+            ],
+            rgb(0x234450),
+            rgb(0x06121a),
+            rgb(0xb5dcd8),
+            [rgb(0x5a8088), rgb(0x17303c)],
+        ),
+        (Scene::Alpine, Phase::Dawn) => (
+            [
+                rgb(0x4f6aa8),
+                rgb(0x8794cc),
+                rgb(0xc9aacb),
+                rgb(0xf5bdb8),
+                rgb(0xffdcc4),
+            ],
+            rgb(0xd3b9cf),
+            rgb(0x35466e),
+            rgb(0xffe4dc),
+            [rgb(0xffe2dc), rgb(0xa99ac8)],
+        ),
+        (Scene::Alpine, Phase::Morning) => (
+            [
+                rgb(0x4a93d8),
+                rgb(0x7fbbe8),
+                rgb(0xb2daf2),
+                rgb(0xd8ecf6),
+                rgb(0xeef6f7),
+            ],
+            rgb(0xc2dcec),
+            rgb(0x35566e),
+            rgb(0xf5fbff),
+            [rgb(0xffffff), rgb(0xb4cce4)],
+        ),
+        (Scene::Alpine, Phase::Afternoon) => (
+            [
+                rgb(0x2f7fd0),
+                rgb(0x62a8e2),
+                rgb(0x9accee),
+                rgb(0xc6e3f4),
+                rgb(0xe6f2f6),
+            ],
+            rgb(0xb4d3e8),
+            rgb(0x2c4f6c),
+            rgb(0xf5fbff),
+            [rgb(0xffffff), rgb(0xa4c2e0)],
+        ),
+        (Scene::Alpine, Phase::Golden) => (
+            [
+                rgb(0x5a6cb0),
+                rgb(0x9a86bb),
+                rgb(0xe39fa6),
+                rgb(0xffad86),
+                rgb(0xffd09a),
+            ],
+            rgb(0xe5a79c),
+            rgb(0x4a3f68),
+            rgb(0xffe0c8),
+            [rgb(0xffd6b8), rgb(0xb184b0)],
+        ),
+        (Scene::Alpine, Phase::Dusk) => (
+            [
+                rgb(0x111a40),
+                rgb(0x2b3164),
+                rgb(0x5a4684),
+                rgb(0xa8648c),
+                rgb(0xeb9a8a),
+            ],
+            rgb(0x8d6a90),
+            rgb(0x171d3f),
+            rgb(0xffbfb0),
+            [rgb(0xe898a0), rgb(0x4a3f78)],
+        ),
+        (Scene::Alpine, Phase::Night) => (
+            [
+                rgb(0x050a1f),
+                rgb(0x0a1534),
+                rgb(0x13254c),
+                rgb(0x1f3b66),
+                rgb(0x3a5f8c),
+            ],
+            rgb(0x2b4a74),
+            rgb(0x081228),
+            rgb(0xc4d8f8),
+            [rgb(0x6d86ba), rgb(0x1a2c54)],
+        ),
+        (Scene::Coast, Phase::Dawn) => (
+            [
+                rgb(0x4c6c9e),
+                rgb(0x8296bd),
+                rgb(0xc7b3bf),
+                rgb(0xf6c8a8),
+                rgb(0xffe2b8),
+            ],
+            rgb(0xdcc0b8),
+            rgb(0x2f4560),
+            rgb(0xffe8cc),
+            [rgb(0xffe4d2), rgb(0xa8a0c0)],
+        ),
+        (Scene::Coast, Phase::Morning) => (
+            [
+                rgb(0x4f9fd8),
+                rgb(0x86c6e8),
+                rgb(0xb9e0ee),
+                rgb(0xdff0ea),
+                rgb(0xf8f3dc),
+            ],
+            rgb(0xbfdde2),
+            rgb(0x2a5a6c),
+            rgb(0xf5fdff),
+            [rgb(0xffffff), rgb(0xb0cee0)],
+        ),
+        (Scene::Coast, Phase::Afternoon) => (
+            [
+                rgb(0x2f8ace),
+                rgb(0x5fb1e0),
+                rgb(0x98d3ec),
+                rgb(0xc8e9ee),
+                rgb(0xe8f5ea),
+            ],
+            rgb(0xb0d8e2),
+            rgb(0x1f5468),
+            rgb(0xf5fdff),
+            [rgb(0xffffff), rgb(0x9cc4dc)],
+        ),
+        (Scene::Coast, Phase::Golden) => (
+            [
+                rgb(0x5f7bb0),
+                rgb(0xa892ae),
+                rgb(0xefaa86),
+                rgb(0xffa564),
+                rgb(0xffce7c),
+            ],
+            rgb(0xeead88),
+            rgb(0x4a3c5a),
+            rgb(0xffe4bc),
+            [rgb(0xffdcac), rgb(0xc08498)],
+        ),
+        (Scene::Coast, Phase::Dusk) => (
+            [
+                rgb(0x101c3e),
+                rgb(0x22345e),
+                rgb(0x50486f),
+                rgb(0xa8605c),
+                rgb(0xee9a5e),
+            ],
+            rgb(0xa07070),
+            rgb(0x14203c),
+            rgb(0xffb87e),
+            [rgb(0xf0a07c), rgb(0x4c426e)],
+        ),
+        (Scene::Coast, Phase::Night) => (
+            [
+                rgb(0x040a1c),
+                rgb(0x081630),
+                rgb(0x102746),
+                rgb(0x1c3c5e),
+                rgb(0x2f5a7a),
+            ],
+            rgb(0x264a68),
+            rgb(0x071324),
+            rgb(0xb9d2f2),
+            [rgb(0x6484b0), rgb(0x182c50)],
+        ),
+        // The colors in `look` were mixed for the cherry blossom. A picture of
+        // one's own keeps them for the light on the glass.
+        (Scene::Sakura | Scene::Custom, _) => return None,
+    };
+    Some(Air {
+        sky,
+        haze,
+        deep,
+        water,
+        cloud,
+    })
+}
+
+/// Clouds, fireflies, whatever drifts in front, and birds: how much of each.
+fn life(scene: Scene, phase: Phase, much: [f32; 8]) -> [f32; 8] {
+    let [glowing, clouds, shading, daylight, stars, fireflies, petals, birds] = much;
+    match scene {
+        Scene::Sakura | Scene::Custom => much,
+        // Leaves fall slower than petals do, and less by night.
+        Scene::Bamboo => [
+            glowing,
+            clouds * 0.7,
+            shading,
+            daylight,
+            stars * 0.6,
+            fireflies,
+            petals * 0.8,
+            0.0,
+        ],
+        // It snows at any hour. No firefly lives up there.
+        Scene::Alpine => {
+            let snow = if matches!(phase, Phase::Night) {
+                0.8
+            } else {
+                1.0
+            };
+            [
+                glowing,
+                clouds,
+                shading,
+                daylight,
+                stars,
+                0.0,
+                snow,
+                birds * 0.6,
+            ]
+        }
+        Scene::Coast => [glowing, clouds, shading, daylight, stars, 0.0, 0.0, birds],
+    }
+}
+
 /// When each phase is fully there. Between two entries the light moves on, and
 /// between two entries of the same phase it rests.
 const HOURS: [(f32, Phase); 11] = [
@@ -224,7 +524,7 @@ const SUNSET: f32 = 1160.0;
 const MOONRISE: f32 = 1190.0;
 const MOONSET: f32 = 290.0;
 
-/// The painted country for a phase. Morning and afternoon share one.
+/// The picture of the land for a phase. Morning and afternoon share one.
 fn land(phase: Phase) -> &'static str {
     match phase {
         Phase::Dawn => "dawn",
@@ -247,6 +547,7 @@ pub struct Orb {
 #[serde(rename_all = "camelCase")]
 pub struct Daylight {
     pub minute: f32,
+    pub scene: Scene,
     pub phase: Phase,
     pub orb: Orb,
     pub sky: Vec<String>,
@@ -307,7 +608,7 @@ fn orb(minute: f32) -> Orb {
 }
 
 /// The light at a minute of the local day. Any number is accepted and wrapped.
-pub fn at(minute: f32) -> Daylight {
+pub fn at(minute: f32, scene: Scene) -> Daylight {
     let minute = if minute.is_finite() {
         // A tiny negative number would round up to a whole day.
         minute.rem_euclid(DAY) % DAY
@@ -315,13 +616,23 @@ pub fn at(minute: f32) -> Daylight {
         0.0
     };
     let (from, to, t) = between(minute);
-    let (a, b) = (look(from), look(to));
+    let seen = |phase| {
+        let mut look = look(phase);
+        look.much = life(scene, phase, look.much);
+        if let Some(air) = air(scene, phase) {
+            (look.sky, look.haze, look.deep) = (air.sky, air.haze, air.deep);
+            (look.water, look.cloud) = (air.water, air.cloud);
+        }
+        look
+    };
+    let (a, b) = (seen(from), seen(to));
     let one = |x: Rgb, y: Rgb| hex(blend(x, y, t));
     let all = |x: &[Rgb], y: &[Rgb]| x.iter().zip(y).map(|(x, y)| one(*x, *y)).collect();
     let [glowing, clouds, shading, daylight, stars, fireflies, petals, birds] =
         std::array::from_fn(|i| mix(a.much[i], b.much[i], t));
     Daylight {
         minute,
+        scene,
         phase: if t < 0.5 { from } else { to },
         orb: orb(minute),
         sky: all(&a.sky, &b.sky),
@@ -352,6 +663,11 @@ pub fn at(minute: f32) -> Daylight {
 mod tests {
     use super::*;
 
+    const PLACES: [Scene; 4] = [Scene::Sakura, Scene::Bamboo, Scene::Alpine, Scene::Coast];
+
+    fn at(minute: f32) -> Daylight {
+        super::at(minute, Scene::Sakura)
+    }
     fn clock(h: u32, m: u32) -> Daylight {
         at((h * 60 + m) as f32)
     }
@@ -397,10 +713,10 @@ mod tests {
 
     #[test]
     fn the_light_never_jumps() {
-        for m in 0..DAY as u32 {
-            let (a, b) = (at(m as f32), at(m as f32 + 1.0));
+        for (scene, m) in PLACES.iter().flat_map(|s| (0..DAY as u32).map(|m| (*s, m))) {
+            let (a, b) = (super::at(m as f32, scene), super::at(m as f32 + 1.0, scene));
             for (x, y) in channels(&a).into_iter().zip(channels(&b)) {
-                assert!((x - y).abs() <= 5, "minute {m}: {x} to {y}");
+                assert!((x - y).abs() <= 5, "{scene:?} at {m}: {x} to {y}");
             }
             for (x, y) in [
                 (a.daylight, b.daylight),
@@ -455,6 +771,24 @@ mod tests {
         assert!(golden.birds == 1.0 && golden.fireflies == 0.0);
         assert!(night.fireflies == 1.0 && night.stars == 1.0 && night.birds == 0.0);
         assert!(night.petals < 0.3 && night.daylight == 0.0);
+    }
+
+    #[test]
+    fn every_place_has_its_own_day() {
+        for hour in [6, 9, 14, 18, 19, 23] {
+            let skies = PLACES.map(|s| super::at((hour * 60) as f32, s).sky);
+            for (i, sky) in skies.iter().enumerate() {
+                assert!(!skies[..i].contains(sky), "{hour}:00");
+            }
+        }
+        let night = |scene| super::at(23.0 * 60.0, scene);
+        assert_eq!(night(Scene::Bamboo).fireflies, 1.0);
+        assert_eq!(night(Scene::Alpine).fireflies, 0.0);
+        // Snow falls through the night, and nothing falls on the shore.
+        assert!(night(Scene::Alpine).petals > 0.7);
+        assert_eq!(super::at(720.0, Scene::Coast).petals, 0.0);
+        // A picture of one's own is lit like the first background.
+        assert_eq!(super::at(720.0, Scene::Custom).sky, at(720.0).sky);
     }
 
     #[test]
