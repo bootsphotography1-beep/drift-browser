@@ -589,7 +589,6 @@ struct Shell {
     window: Window,
     proxy: Proxy,
     model: Browser,
-    auto_load_pins: HashSet<TabId>,
     idle: Idle,
     sound: Sound,
     icons: icons::Icons,
@@ -993,28 +992,10 @@ impl Shell {
             self.save_icons();
         }
         self.sleep_hidden();
-        self.auto_load_pins
-            .retain(|id| self.model.tab(*id).is_some_and(|t| t.pinned));
-        let mut to_load = self.visible().to_vec();
-        if !self.setup {
-            let current_pins: Vec<TabId> = self
-                .model
-                .current()
-                .tabs
-                .iter()
-                .filter(|t| t.pinned && self.auto_load_pins.remove(&t.id))
-                .map(|t| t.id)
-                .collect();
-            for id in current_pins {
-                if !to_load.contains(&id) {
-                    to_load.push(id);
-                }
-            }
+        if self.setup {
+            return self.render();
         }
-        for id in to_load {
-            if self.setup {
-                break;
-            }
+        for &id in self.model.panes() {
             if !self.pages.contains_key(&id)
                 && self
                     .model
@@ -1285,6 +1266,18 @@ impl Shell {
             self.motion.unwrap_or(false),
         ));
         false
+    }
+
+    fn show_start(&mut self) -> Result<()> {
+        // A script-created about:blank can have a live document of its own.
+        // It cannot serve as the New Tab chosen by the model.
+        if self.pages.contains_key(&self.model.current().active) {
+            self.model.new_tab(BLANK.into());
+        }
+        self.sync()?;
+        self.chrome.focus()?;
+        self.chrome.evaluate_script("focusStart()")?;
+        Ok(())
     }
 
     fn command(&mut self, command: Command) -> Result<()> {
@@ -1741,9 +1734,7 @@ impl Shell {
             }
             Command::New => {
                 self.model.new_tab(BLANK.into());
-                self.sync()?;
-                self.chrome.focus()?;
-                self.chrome.evaluate_script("focusStart()")?;
+                self.show_start()?;
             }
             Command::CloseActive => return self.command(Command::Close(active)),
             Command::Restore => {
@@ -1755,22 +1746,30 @@ impl Shell {
                 }
             }
             Command::Close(id) => {
-                if (self.model.tab(id)).is_some_and(|t| t.pinned && t.folder.is_none()) {
-                    self.chrome.evaluate_script(
-                        "window.notice('Pinned tabs stay saved. Unpin to close.')",
-                    )?;
-                    return Ok(());
-                }
-                self.closed = self
+                let Some(tab) = self
                     .model
                     .current()
                     .tabs
                     .iter()
                     .find(|t| t.id == id)
                     .cloned()
-                    .map(|t| (self.model.current().id, t));
+                else {
+                    return Ok(());
+                };
                 self.model.close(id);
-                self.sync()?;
+                if self.model.tab(id).is_some() {
+                    // A pin keeps its identity and favicon, but has no page to
+                    // glide away or reopen. Drop even a playing or dirty page.
+                    self.drop_page(id)?;
+                    self.snapshots.remove(&id);
+                    self.popups.retain(|opener| opener != id);
+                    #[cfg(target_os = "macos")]
+                    self.linked.remove(&id);
+                    self.show_start()?;
+                } else {
+                    self.closed = Some((self.model.current().id, tab));
+                    self.sync()?;
+                }
             }
             Command::CloseAll => {
                 let ws_id = self.model.current().id;
@@ -1812,9 +1811,6 @@ impl Shell {
             }
             Command::Pin(id) => {
                 self.model.toggle_pin(id);
-                if self.model.tab(id).is_none_or(|t| !t.pinned) {
-                    self.auto_load_pins.remove(&id);
-                }
                 self.persist()?;
                 self.render()?;
             }
@@ -2174,13 +2170,6 @@ fn new_shell(
             model.switch(personal.id);
         }
     }
-    let auto_load_pins: HashSet<TabId> = model
-        .workspaces
-        .iter()
-        .flat_map(|w| w.tabs.iter())
-        .filter(|t| t.pinned && t.folder.is_none() && t.url != BLANK && t.url != SETTINGS)
-        .map(|t| t.id)
-        .collect();
     let material = platform::Material::new(&window, &chrome);
     let desk = Rc::new(downloads::Desk::load());
     let popups = Rc::new(popup::Popups::new(desk.clone()));
@@ -2205,7 +2194,6 @@ fn new_shell(
         window,
         proxy,
         model,
-        auto_load_pins,
         filter: Rc::new(Filter::default()),
         icons: icons::Icons::load(),
         sound: Sound::default(),
@@ -2530,6 +2518,8 @@ mod tests {
 
     #[test]
     fn primary_shortcuts_ignore_case() {
+        assert!(matches!(shortcut('w'), Some(Command::CloseActive)));
+        assert!(matches!(shortcut('W'), Some(Command::CloseActive)));
         assert!(matches!(shortcut('k'), Some(Command::Palette)));
         assert!(matches!(shortcut('L'), Some(Command::Address)));
         assert!(matches!(shortcut('q'), Some(Command::Quit)));

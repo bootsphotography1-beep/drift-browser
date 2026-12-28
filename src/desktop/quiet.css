@@ -196,9 +196,8 @@ body.glass:has(.remote) #mat-top { background:linear-gradient(light-dark(#ffffff
 .pinned-head{position:absolute;top:0;left:0;width:100%;height:22px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;box-sizing:border-box;font:var(--fw) 11px/16px var(--fu);color:var(--secondary);letter-spacing:.02em;pointer-events:none}
 .pinned-head .pinned-count{font-variant-numeric:tabular-nums}
 .top .pinned-head{display:none}
-#tabs .pinned .act.pin{top:2px;right:2px;width:18px;height:18px;border-radius:6px;padding:0;background:color-mix(in srgb,var(--raised) 92%,transparent);box-shadow:0 1px 2px var(--shadow);color:var(--secondary)}
-#tabs .pinned .act.pin svg{width:11px!important;height:11px!important}
-#tabs .pinned .act.pin::after{content:"";position:absolute;width:12px;height:1.5px;border-radius:1px;background:currentColor;transform:rotate(-45deg);opacity:.85}
-#tabs .pinned .act.pin:hover{background:var(--raised);color:var(--ink)}
-#tabs .pinned .tab:is(:hover,:focus-within) .act.pin,#tabs .pinned .act.pin:focus-visible{opacity:1;pointer-events:auto}
-.top #tabs .pinned .act.pin{top:1px;right:1px;width:16px;height:16px;border-radius:7px}
+#tabs .pinned .act.close{top:2px;right:2px;width:18px;height:18px;border-radius:6px;padding:0;background:color-mix(in srgb,var(--raised) 92%,transparent);box-shadow:0 1px 2px var(--shadow);color:var(--secondary)}
+#tabs .pinned .act.close svg{width:11px!important;height:11px!important}
+#tabs .pinned .act.close:hover{background:var(--raised);color:var(--ink)}
+#tabs .pinned .tab:is(:hover,:focus-within) .act.close,#tabs .pinned .act.close:focus-visible{opacity:1;pointer-events:auto}
+.top #tabs .pinned .act.close{top:1px;right:1px;width:16px;height:16px;border-radius:7px}

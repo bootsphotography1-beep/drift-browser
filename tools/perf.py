@@ -1483,10 +1483,16 @@ def stores(exe, url):
                         app.js("send('new')")
                         app.check("!active().pinned && state.tabs.length===2")
                         app.js("send('closeAll')")
+                        app.check("state.tabs.length===1")
                     else:
                         app.js(f"send({{workspace:{accounts[name]}}})")
+                        app.check(
+                            f"state.current==={accounts[name]} && state.tabs.length===2 && "
+                            "active().url==='about:blank' && state.tabs.some(t=>t.pinned && t.asleep)"
+                        )
+                        app.js("send({select:state.tabs.find(t=>t.pinned).id})")
                     app.check(
-                        f"state.current==={accounts[name]} && state.tabs.length===1 && active().pinned && !active().asleep"
+                        f"state.current==={accounts[name]} && active().pinned && !active().asleep && !active().loading"
                     )
                     # Fetch again so a cached title cannot pass the restart check.
                     app.js(f"send({{go:'{url}'}})")
@@ -3091,6 +3097,98 @@ def widgets(exe, url):
             app.cleanup()
 
 
+def pins(exe, url):
+    """Saved pins own no native page until selected. Closing releases the target."""
+    media = url.replace("/fixture", "/media?pin")
+    icon = url + "-icon"
+
+    def targets():
+        with urllib.request.urlopen(f"http://127.0.0.1:{app.port}/json/list") as r:
+            return {t["id"]: t["url"] for t in json.load(r) if t["type"] == "page"}
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        try:
+            app.attach()
+            app.js("send('closeAll')")
+            app.check("state.tabs.length===1")
+            app.js(f"send({{go:{json.dumps(icon)}}})")
+            app.check("!active().loading && siteIcons.has(active().icon)")
+            app.js("send({pin:state.active});send('new')")
+            app.check("state.tabs.length===2 && active().url==='about:blank'")
+            app.js(f"send({{go:{json.dumps(media)}}})")
+            app.check("state.sound?.playing && !active().loading")
+            app.js("send({pin:state.active})")
+            app.check("state.tabs.length===2 && state.tabs.every(t=>t.pinned)")
+            pin = app.js("state.active")
+            app.close()
+
+            app = App(exe, Path(folder), None)
+            app.attach()
+            app.rpc("Emulation.setFocusEmulationEnabled", enabled=True)
+            hand = Hand(app)
+            cell = f"cells.get({pin})"
+            asleep = (
+                "state.tabs.length===3 && state.tabs.filter(t=>t.pinned && t.asleep && !t.loading).length===2 "
+                "&& !active().pinned && active().url==='about:blank' && state.panes.length===1 "
+                "&& !state.sound && $('player').hidden && !state.canRestore && "
+                "document.querySelector('.pinned .mark img')?.naturalWidth>0 && " + STILL
+            )
+            app.check(asleep)
+            assert not {media, icon}.intersection(targets().values())
+            print("PASS active and background pins restored asleep, favicon visible, no fixture WebViews")
+            seen = set()
+            for action in ("closeActive", "side", "background", "top"):
+                if action == "top":
+                    app.js("choose('tabs','top')")
+                    app.check("tabsUp.value===1 && " + STILL)
+                hand.click(cell + ".select")
+                app.check(
+                    f"state.active==={pin} && active().pinned && !active().loading && !active().asleep "
+                    "&& state.sound?.playing && state.sound.id===state.active && " + STILL
+                )
+                (target,) = [k for k, v in targets().items() if v == media]
+                assert target not in seen
+                seen.add(target)
+                if action == "background":
+                    app.js("send({select:state.tabs.find(t=>!t.pinned).id})")
+                    app.check("!active().pinned && state.sound?.playing && " + STILL)
+                start = time.monotonic()
+                if action == "closeActive":
+                    # The native Ctrl/Cmd+W mapping is tested in Rust. CDP key
+                    # events bypass WebView2's AcceleratorKeyPressed handler.
+                    app.js("send('closeActive')")
+                else:
+                    hand.send("mouseMoved", *hand.center(cell + ".select"))
+                    app.check(f"getComputedStyle({cell}.close).pointerEvents==='auto'")
+                    hand.click(cell + ".close")
+                app.check("!state.sound && active().url==='about:blank'")
+                wait_for(lambda: target not in targets())
+                elapsed = time.monotonic() - start
+                app.check(asleep)
+                app.check("document.activeElement.matches('.start input') && !document.activeElement.value")
+                assert not {media, icon}.intersection(targets().values())
+                print(
+                    f"PASS {action}: player stopped and WebView target removed in {elapsed:.2f}s, "
+                    "both pins kept, New Tab active"
+                )
+
+            app.js("choose('tabs','side')")
+            app.check("tabsUp.value===0 && drawer.value===1 && " + STILL)
+            hand.click(cell + ".select", "right")
+            app.check("menus.on && menus.p.value===1")
+            hand.click("[...document.querySelectorAll('.pick .o')].find(n=>n.querySelector('span').textContent==='Unpin tab')")
+            app.check(f"!menus.on && state.tabs.some(t=>t.id==={pin} && !t.pinned && t.asleep) && " + STILL)
+            assert not {media, icon}.intersection(targets().values())
+            assert not app.errors, app.errors[:1]
+            app.close()
+            saved = json.loads((Path(folder) / "floe" / "pins.json").read_text())
+            assert [t["url"] for ws in saved for t in ws["pins"]] == [icon]
+            print("PASS right-click Unpin tab removes just that pin from disk without waking it")
+        finally:
+            app.cleanup()
+
+
 def sound(exe, url):
     """Closed tabs go silent, and the mini player works on the tab that plays."""
     media = url.replace("/fixture", "/media")
@@ -3518,6 +3616,7 @@ def main():
     parser.add_argument("--arrival", action="store_true")
     parser.add_argument("--passkeys", action="store_true")
     parser.add_argument("--swipe", action="store_true")
+    parser.add_argument("--pins", action="store_true")
     parser.add_argument("--sound", action="store_true")
     parser.add_argument("--downloads", action="store_true")
     args = parser.parse_args()
@@ -3528,7 +3627,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, tiles, folders, arrival, passkeys, swipe, sound, downloads)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, tiles, folders, arrival, passkeys, swipe, pins, sound, downloads)
         if getattr(args, f.__name__)
     ]
     if chosen:
