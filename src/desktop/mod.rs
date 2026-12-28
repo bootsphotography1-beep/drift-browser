@@ -523,7 +523,6 @@ fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBui
         .with_navigation_handler(|url| {
             url == BLANK || Url::parse(&url).is_ok_and(|u| address::permitted(&u))
         })
-        .with_download_started_handler(|_, _| false)
         .with_document_title_changed_handler(move |s| {
             let _ = title.send_event(Event::Title(id, s.chars().take(180).collect()));
         })
