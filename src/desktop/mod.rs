@@ -676,6 +676,7 @@ impl Shell {
             Event::Shut(id)
         })?;
         let ears = platform::Ears::new(&view, route.clone(), id);
+        #[allow(clippy::let_unit_value)]
         let watch = downloads::listen(&view, &self.desk, route.clone(), from)?;
         platform::install(&view, self.filter.clone(), route, id)?;
         let mut page = Page::new(
