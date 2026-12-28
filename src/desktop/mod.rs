@@ -704,6 +704,17 @@ struct Shell {
     heard: bool,
 }
 
+/// An explicit launch address gets its own tab unless New Tab is already
+/// selected. Leave restored tabs, their splits and the active profile intact.
+fn startup_tab(model: &mut Browser) -> TabId {
+    let active = model.current().active;
+    if model.tab(active).is_some_and(|tab| tab.url == BLANK) {
+        active
+    } else {
+        model.new_tab(BLANK.into())
+    }
+}
+
 impl Shell {
     // History changes need not load a document. Read the native view on
     // selection too, including engines without the Navigation API.
@@ -811,12 +822,10 @@ impl Shell {
     }
 
     /// Send the address floe was started with to its page while the chrome still
-    /// loads. `create` returns with the shield installed, and only then does
-    /// `Ready` navigate. Restored sessions, the setup and launches without an
-    /// address wait for `Init`.
+    /// loads. Only a successful `Ready` after shield installation navigates.
+    /// Setup and launches without an address wait for `Init`.
     fn launch(&mut self) -> Result<()> {
-        let id = self.model.current().active;
-        if self.setup || !self.model.tab(id).is_some_and(|tab| tab.url == BLANK) {
+        if self.setup {
             return Ok(());
         }
         let Some((url, None)) = self
@@ -827,12 +836,14 @@ impl Shell {
             return Ok(());
         };
         self.startup_url = None;
+        let id = startup_tab(&mut self.model);
         if let Some(tab) = self.model.tab_mut(id) {
             tab.title = url.host_str().unwrap_or_default().into();
             tab.url = url.into();
         }
         let page = self.create(id, self.likely(), None)?;
         self.pages.insert(id, page);
+        trace("page view created");
         Ok(())
     }
 
@@ -840,14 +851,22 @@ impl Shell {
     /// laid out twice. The chrome has the last word before anybody sees it.
     fn likely(&self) -> Bounds {
         let size = (self.window.inner_size()).to_logical::<u32>(self.window.scale_factor());
-        let side = self.prefs.tab_position == preferences::TabPosition::Side
-            && self.prefs.sidebar_mode == preferences::SidebarMode::Push;
-        let [x, y] = if side { [256, 8] } else { [0, 0] };
+        // Match area() in layout.js. A single page on macOS has no inset.
+        let gap = if cfg!(target_os = "macos") { 0 } else { 8 };
+        let (x, y) = match self.prefs.tab_position {
+            preferences::TabPosition::Top => (gap, 50 + 44),
+            preferences::TabPosition::Side
+                if self.prefs.sidebar_mode == preferences::SidebarMode::Push =>
+            {
+                (256, gap)
+            }
+            preferences::TabPosition::Side => (gap, gap),
+        };
         Bounds {
             x,
             y,
-            width: size.width.saturating_sub(if side { 264 } else { 0 }),
-            height: size.height.saturating_sub(if side { 16 } else { 0 }),
+            width: size.width.saturating_sub((x + gap) as u32),
+            height: size.height.saturating_sub((y + gap) as u32),
             ..Default::default()
         }
     }
@@ -1693,9 +1712,7 @@ impl Shell {
                 self.heard = true;
                 Self::send_font(&self.chrome, self.prefs.font)?;
                 if let Some(url) = self.startup_url.take() {
-                    if self.model.tab(active).is_some_and(|tab| tab.url != BLANK) {
-                        self.model.new_tab(BLANK.into());
-                    }
+                    startup_tab(&mut self.model);
                     self.command(Command::Go(url))?;
                 } else {
                     self.sync()?;
@@ -2466,9 +2483,6 @@ fn tiles() -> String {
     format!("window.TILES={}", serde_json::Value::Object(table))
 }
 
-// NavigateToString and loadHTMLString have opaque origins. In addition to
-// checking the engine's source, bind commands to the exact bundled document
-// of this view. Never install the capability as a navigation-wide user script.
 /// What a view of the bundled document is for.
 #[derive(Clone, Copy, PartialEq)]
 enum Face {
@@ -2478,6 +2492,9 @@ enum Face {
     Palette,
 }
 
+// NavigateToString and loadHTMLString have opaque origins. In addition to
+// checking the engine's source, bind commands to the exact bundled document
+// of this view. Never install the capability as a navigation-wide user script.
 fn chrome_document(face: Face) -> (String, String) {
     let channel = uuid::Uuid::new_v4().simple().to_string();
     let source = include_str!(concat!(env!("OUT_DIR"), "/chrome.html"))
@@ -2485,7 +2502,7 @@ fn chrome_document(face: Face) -> (String, String) {
         .replace("__FLOE_CHANNEL__", &channel);
     let html = match face {
         Face::Window => source,
-        Face::Early => source.replacen("<html ", "<html data-early ", 1),
+        Face::Early => source.replacen("<html ", "<html data-early inert ", 1),
         Face::Palette => source.replacen("<body>", "<body class=palette>", 1),
     };
     (html, channel)
@@ -2635,9 +2652,11 @@ pub fn run() -> Result<()> {
         .and_then(|s| Url::parse(&s).ok())
         .and_then(address::destination)
         .map(String::from);
-    let mut first = new_shell(&events, events.create_proxy(), session::load()?, startup)?;
+    let model = session::load()?;
+    trace("session loaded");
+    let mut first = new_shell(&events, events.create_proxy(), model, startup)?;
+    trace("shell prepared");
     first.launch()?;
-    trace("page view created");
     #[cfg(target_os = "macos")]
     let shortcuts = first.proxy.for_window(first.window.id());
     #[cfg(target_os = "macos")]
@@ -2831,6 +2850,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn launch_reuses_new_tab_but_preserves_a_restored_split_and_profile() {
+        let mut model = Browser::first_run();
+        let active = model.current().active;
+        assert_eq!(startup_tab(&mut model), active);
+        let work = model.add_workspace("Work".into());
+        model.switch(work);
+        let profile = model.current().profile.unwrap();
+        let first = model.new_tab("https://one.example/".into());
+        let second = model.new_tab("https://two.example/".into());
+        assert!(model.split_tab(first));
+        let split = model.panes().to_vec();
+        let launch = startup_tab(&mut model);
+        assert_eq!(model.panes(), &[launch]);
+        assert_eq!(model.current().profile, Some(profile));
+        assert_eq!(model.tab(launch).unwrap().url, BLANK);
+        assert_eq!(model.tab(first).unwrap().url, "https://one.example/");
+        assert_eq!(model.tab(second).unwrap().url, "https://two.example/");
+        model.select(second);
+        assert_eq!(model.panes(), split);
+    }
+
+    #[test]
     fn privileged_commands_require_local_source_and_per_view_channel() {
         let (html, key) = chrome_document(Face::Window);
         let (palette, other) = chrome_document(Face::Palette);
@@ -2838,22 +2879,25 @@ mod tests {
         assert!(html.contains(&format!(r#"postMessage("{key}:""#)));
         assert!(palette.contains("<body class=palette>"));
         // Only a window that has a page coming holds its own first frame back.
-        let (early, _) = chrome_document(Face::Early);
-        assert!(
-            early.contains("<html data-early ") && early.contains(r#"<html data-early lang="en""#)
-        );
+        let (early, early_key) = chrome_document(Face::Early);
+        assert_ne!(early_key, key);
+        assert_ne!(early_key, other);
+        assert!(early.contains(r#"<html data-early inert lang="en""#));
+        assert!(early.contains(&format!(r#"postMessage("{early_key}:""#)));
         assert!(!html.contains("<html data-early") && !palette.contains("<html data-early"));
-        assert!(!html.contains("__FLOE_"));
-        let nonce = html
-            .split_once("script-src 'nonce-")
-            .unwrap()
-            .1
-            .split_once('\'')
-            .unwrap()
-            .0;
-        assert!(html.contains(&format!(r#"<script nonce="{nonce}">"#)));
-        assert!(!html.contains("script-src 'unsafe-inline'"));
-        assert!(html.contains(r#"name="referrer" content="no-referrer""#));
+        for html in [&html, &early, &palette] {
+            assert!(!html.contains("__FLOE_"));
+            let nonce = html
+                .split_once("script-src 'nonce-")
+                .unwrap()
+                .1
+                .split_once('\'')
+                .unwrap()
+                .0;
+            assert!(html.contains(&format!(r#"<script nonce="{nonce}">"#)));
+            assert!(!html.contains("script-src 'unsafe-inline'"));
+            assert!(html.contains(r#"name="referrer" content="no-referrer""#));
+        }
         let source = BLANK.parse::<wry::http::Uri>().unwrap().to_string();
         for cmd in [
             r#""settings""#,
@@ -2867,6 +2911,7 @@ mod tests {
             let body = format!("{key}:{cmd}");
             assert!(chrome_command(&source, &body, &key).is_some());
             assert!(chrome_command(&source, &body, &other).is_none());
+            assert!(chrome_command(&source, &body, &early_key).is_none());
             assert!(chrome_command(&source, cmd, &key).is_none());
             for untrusted in [
                 "https://example.org/",

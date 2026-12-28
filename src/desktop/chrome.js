@@ -567,6 +567,20 @@ function giveWay() {
 function appear() {
   clearTimeout(early);
   delete root.dataset.early;
+  root.inert = false;
+  if (!early || reduced() || (!TOP() && railMode !== "wide")) return;
+  // In a fresh profile the GPU can spend longer on the first sidebar frame
+  // than the whole fade. Start its clock when that frame actually paints.
+  const fade = document.body.animate({ opacity: [0.25, 1] }, { duration: FIRST, easing: "ease-out" });
+  fade.pause();
+  const painted = new PerformanceObserver(play);
+  const fallback = setTimeout(play, 600);
+  painted.observe({ type: "paint", buffered: true });
+  function play() {
+    painted.disconnect();
+    clearTimeout(fallback);
+    fade.play();
+  }
 }
 function dawn() {
   const rise = () => delete root.dataset.dawn;

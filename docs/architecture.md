@@ -84,11 +84,11 @@ A page is never shown half drawn. The native view stays hidden until there is a 
 
 ### How floe opens
 
-An address given on the command line does not wait for the interface. `Shell::launch` creates its page at the place where the chrome will most likely put it (`likely`), and `Event::Ready` sends it off. That event comes only after the ad and tracker rules are on the view, as for every other page. The setup, restored tabs and a launch without an address wait for `Init`.
+An address given on the command line does not wait for the interface. `Shell::launch` reuses a selected New Tab or opens a new tab in the current profile, leaving any restored split intact. It estimates the initial page bounds from the tab position and platform insets. The interface confirms the layout before reveal. Only a successful `Event::Ready` after the ad and tracker rules are on the view can load the address. Setup and session restoration without an explicit address still wait for `Init`.
 
 In a new profile the graphics process compiles a program for everything in a frame, one after the other and for all views, before it shows the next frame. Drawing the sidebar takes about 300 ms of that. So the order counts more than the amount:
 
-- **With a page on its way** the chrome document carries `data-early` and is transparent until the page reports its first paint (`settled`), at most 120 ms without a page and 400 ms with one. In a new profile the page comes about 500 ms sooner for it and the sidebar about 150 ms later. In a used one it is about 60 ms sooner and 50 ms later. It is `opacity` on the body because parts of the chrome set their own `visibility`.
+- **With a page on its way on Windows** the chrome document carries `data-early` and is inert while transparent. The first render starts a 120 ms fallback. If the page arrives first, the chrome waits for `settled` or a further 400 ms. Its controls fade into their reserved space over 120 ms unless reduced motion is enabled. The native page stays in place. macOS releases the chrome on the first render.
 - **The page** has no fade of its own while the Windows window is still fading in. A fade from zero counts as nothing painted, and its blur is one more set of programs.
 - **A new tab** draws the field and the tabs first. The scenery fades in right after (`data-dawn`).
 

@@ -41,6 +41,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if fixture_files.serve(self):
             return
+        if self.path == "/first-shield":
+            # The parser requests this before the test driver attaches.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b'<title>Local fixture</title><img src="https://pixel.doubleclick.net/first">')
+            return
         if self.path in ("/site", "/idp"):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -4305,12 +4312,14 @@ def shield(exe, url):
         threading.Thread(target=sink.serve_forever, daemon=True).start()
         root = Path(folder)
         proxy = f"127.0.0.1:{sink.server_port}"
+        url = url.removesuffix("/fixture") + "/first-shield"
         app = App(exe, root, url, proxy=proxy)
         try:
             app.attach()
             app.check("active().title==='Local fixture' && !active().loading && !active().fresh")
             assert not connections, ("Unexpected startup tunnels", connections)
-            print("PASS no external startup tunnels through the loopback proxy")
+            app.check("state.shield.count===1 && !root.inert && !root.hasAttribute('data-early')")
+            print("PASS first document's tracking pixel blocked before any external tunnel")
             page = Beside(app, lambda p: p["url"] == url)
             statuses = {}
             with page:
@@ -4322,7 +4331,7 @@ def shield(exe, url):
                 assert app.js("document.querySelector('.banner').offsetHeight>0")
                 app.js("""document.body.insertAdjacentHTML("beforeend",
                     '<img src="https://pixel.doubleclick.net/p"><iframe src="https://ad.doubleclick.net/frame"></iframe>')""")
-            app.check("state.shield.count===2 && document.querySelector('#shield span').textContent==='2'")
+            app.check("state.shield.count===3 && document.querySelector('#shield span').textContent==='3'")
             # A document navigation can speculatively preconnect before the
             # native callback. Require the local 403 for the frame itself.
             assert "pixel.doubleclick.net:443" not in connections, connections
@@ -4338,7 +4347,7 @@ def shield(exe, url):
                 app.check("document.querySelector('ins').offsetHeight>0")
                 app.js("new Image().src='https://pixel.doubleclick.net/resume'")
             wait_for(lambda: "pixel.doubleclick.net:443" in connections)
-            assert app.js("state.shield.count") == 2
+            assert app.js("state.shield.count") == 3
             page.close()
             app.close()
             app = App(exe, root, None, keep=True, proxy=proxy)
