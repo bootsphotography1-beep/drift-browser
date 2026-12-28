@@ -772,7 +772,7 @@ impl Shell {
         let builder = {
             use wry::WebViewBuilderExtDarwin;
             let builder = WebViewBuilder::new()
-                .with_user_agent(platform::DESKTOP)
+                .with_user_agent(platform::desktop())
                 // Only then does wry turn a response into a download. Desk decides.
                 .with_download_started_handler(|_, _| false)
                 .with_initialization_script_for_main_only(platform::passkeys(), false);
