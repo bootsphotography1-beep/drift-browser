@@ -14,6 +14,7 @@ mod downloads;
 mod history;
 mod icons;
 mod import;
+mod passwords;
 #[cfg_attr(windows, path = "windows_gust.rs")]
 #[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
 mod petals;
@@ -211,6 +212,7 @@ fn window_bounds(window: &Window) -> Rect {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    Password(passwords::Action),
     DetectBrowsers,
     Import(u64, import::Source),
     SearchHistory(String),
@@ -375,6 +377,8 @@ enum Observation {
 
 #[derive(Debug)]
 enum Event {
+    Login(TabId, Box<passwords::Form>),
+    Verified(uuid::Uuid, bool),
     Imported(u64, import::Report),
     History(serde_json::Value),
     Canvas(canvas::Reply),
@@ -590,6 +594,7 @@ impl Page {
 
 /// What every page in a tab may do, and what it reports to the shell.
 fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBuilder<'a> {
+    let channel = uuid::Uuid::new_v4().simple().to_string();
     let (title, load, page) = (route.clone(), route.clone(), route.clone());
     builder
         .with_visible(false)
@@ -608,13 +613,20 @@ fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBui
             }
         })
         .with_initialization_script(include_str!("observe.js"))
-        .with_ipc_handler(move |request| {
+        .with_initialization_script(
+            include_str!("passwords/detect.js").replace("__FLOE_FORM__", &channel),
+        )
+        .with_ipc_handler(move |mut request| {
+            use zeroize::Zeroize;
             let body = request.body();
             if body.len() <= 80 {
                 if let Ok(event) = serde_json::from_str::<Observation>(body) {
                     let _ = page.send_event(Event::Page(id, event));
                 }
+            } else if let Some(form) = passwords::form(&request.uri().to_string(), body, &channel) {
+                let _ = page.send_event(Event::Login(id, Box::new(form)));
             }
+            request.body_mut().zeroize();
         })
 }
 
@@ -642,6 +654,7 @@ struct Palette {
 }
 
 struct Shell {
+    vault: passwords::Vault,
     importer: import::Importer,
     canvas: Option<std::sync::mpsc::Sender<canvas::Request>>,
     // Dropped first: these windows are attached to the main one.
@@ -1067,6 +1080,7 @@ impl Shell {
     }
 
     fn sync(&mut self) -> Result<()> {
+        self.expire_passwords(None);
         self.persist()?;
         let placed = &self.placed;
         let gone: Vec<TabId> = (self.pages.keys().copied())
@@ -1248,6 +1262,16 @@ impl Shell {
             .window
             .inner_size()
             .to_logical::<i32>(self.window.scale_factor());
+        if let Some(height) = self.vault.height() {
+            return Bounds {
+                x: (size.width - 352).max(0) / 2,
+                y: 40,
+                width: size.width.clamp(1, 352) as u32,
+                height: height.min((size.height - 40).max(1) as u32),
+                ..Default::default()
+            }
+            .rect();
+        }
         if let Some(menu) = self.menu {
             // One that hangs lower may also have to open upwards.
             let (y, tall) = if menu.about.is_some() {
@@ -1304,7 +1328,12 @@ impl Shell {
     fn open_palette(&mut self) -> Result<()> {
         self.prepare_palette()?;
         let bounds = self.palette_bounds();
-        let state = self.state();
+        let mut state = self.state();
+        let prompt = self.vault.prompt();
+        let focus = prompt.is_none();
+        if let Some(offer) = prompt {
+            state["login"] = offer;
+        }
         let Some(palette) = &mut self.palette else {
             return Ok(());
         };
@@ -1322,11 +1351,14 @@ impl Shell {
         // Pages opened since the last time are above it.
         platform::raise(&palette.view)?;
         palette.view.set_visible(true)?;
-        palette.view.focus()?;
+        if focus {
+            palette.view.focus()?;
+        }
         Ok(())
     }
 
     fn hide_palette(&mut self) -> Result<()> {
+        self.vault.clear_offer();
         self.menu = None;
         if let Some(palette) = self.palette.as_mut().filter(|p| p.shown) {
             palette.shown = false;
@@ -1482,6 +1514,7 @@ impl Shell {
             command,
             Command::Layout(_)
                 | Command::Suggest(..)
+                | Command::Password(_)
                 | Command::ShowPalette
                 | Command::Palette
                 | Command::DarkMode(_)
@@ -1498,8 +1531,10 @@ impl Shell {
             self.hide_palette()?;
         }
         match command {
+            Command::Password(action) => return self.password_action(action),
+            Command::Import(id, import::Source::Passwords) => return self.verify_import(id),
             Command::DetectBrowsers => self.detect_browsers()?,
-            Command::Import(id, source) => self.start_import(id, source)?,
+            Command::Import(id, source) => self.start_import(id, source, None)?,
             Command::SearchHistory(query) => self.search_history(query)?,
             Command::Zoom(step) => {
                 if let Some(page) = self.pages.get_mut(&active) {
@@ -1819,7 +1854,12 @@ impl Shell {
                     self.chrome.evaluate_script(notice)?;
                 }
             }
-            Command::Palette => self.open_palette()?,
+            Command::Palette => {
+                if self.vault.has_offer() {
+                    self.hide_palette()?;
+                }
+                self.open_palette()?;
+            }
             Command::ShowPalette => {
                 if let Some(palette) = &mut self.palette {
                     palette.ready = true;
@@ -2009,6 +2049,15 @@ impl Shell {
 
     fn handle(&mut self, event: Event) -> Result<()> {
         let id = match event {
+            Event::Login(tab, form) => return self.offer_password(tab, *form),
+            Event::Verified(id, ok) => {
+                if self.verified_password(id, ok).is_err() {
+                    self.chrome.evaluate_script(
+                        "window.notice('Could not access the system credential store.')",
+                    )?;
+                }
+                return Ok(());
+            }
             Event::Imported(id, report) => return self.finish_import(id, report),
             Event::History(data) => {
                 if data[0].as_u64() != Some(self.model.current().id) {
@@ -2111,6 +2160,12 @@ impl Shell {
             | Event::Title(id, _)
             | Event::Loaded(id, _) => id,
         };
+        if matches!(
+            event,
+            Event::Loaded(..) | Event::Page(_, Observation::Location)
+        ) {
+            self.expire_passwords(matches!(event, Event::Loaded(_, false)).then_some(id));
+        }
         let visible = self.visible().contains(&id);
         let on_screen = self.on_screen(id);
         // Its row in the list shows the title, the icon and whether it loads.
@@ -2146,6 +2201,7 @@ impl Shell {
             Event::Page(_, Observation::Focus) if visible && !focused => {
                 self.refresh_url(id);
                 self.model.select(id);
+                self.expire_passwords(None);
                 self.persist()?;
                 self.render()?;
             }
@@ -2384,6 +2440,7 @@ fn new_shell(
     #[cfg(target_os = "macos")]
     popups.reserve(|| model.fresh_tab_id());
     Ok(Shell {
+        vault: passwords::Vault::default(),
         importer: import::Importer::default(),
         canvas: None,
         popups,
@@ -2456,6 +2513,7 @@ pub fn run() -> Result<()> {
         if Instant::now() >= next {
             next = Instant::now() + TICK;
             for shell in shells.values_mut() {
+                shell.expire_passwords(None);
                 if shell
                     .palette
                     .as_ref()
@@ -2659,6 +2717,8 @@ mod tests {
             r#""settings""#,
             r#"{"canvas":"refresh"}"#,
             r#"{"import":[1,"passwords"]}"#,
+            r#"{"password":"unlock"}"#,
+            r#"{"password":{"fill":["nonce",0]}}"#,
             r#""downloadList""#,
             r#"{"searchHistory":"test"}"#,
         ] {

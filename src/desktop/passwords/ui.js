@@ -1,0 +1,138 @@
+// Bundled chrome only. Keep account labels and secrets out of HTML strings.
+const verifierName = navigator.platform.includes("Mac") ? "Touch ID" : "Windows Hello";
+function loginButton(label, action) {
+  const b = text("button", label);
+  b.type = "button";
+  b.onclick = e => { if (e.isTrusted) action(); };
+  return b;
+}
+
+function showLoginOffer({ site, user, users, save, token }) {
+  const box = el('<section class="login-offer" role="dialog" aria-labelledby="login-title"></section>');
+  const header = el('<div><strong id="login-title"></strong></div>');
+  const close = button("Dismiss", () => finish());
+  close.append(glyph("close"));
+  header.prepend(glyph("key-round"));
+  header.append(close);
+  const title = header.querySelector("strong");
+  const address = text("bdi", site);
+  address.title = site;
+  box.append(header, address);
+  const pick = action => finish({ password: action });
+  if (save) {
+    const field = el('<input aria-label="Username" placeholder="Username" autocomplete="off" spellcheck="false">');
+    field.value = user;
+    field.readOnly = !!user;
+    const actions = el('<footer></footer>');
+    const commit = loginButton("", () => pick({ save: [token, field.value.trim()] }));
+    commit.className = "verify";
+    field.oninput = () => {
+      const update = users.includes(field.value.trim());
+      title.textContent = update ? "Update password?" : "Save password?";
+      commit.textContent = (update ? "Update with " : "Save with ") + verifierName;
+      commit.disabled = !field.value.trim();
+    };
+    field.oninput();
+    actions.append(loginButton("Never for this site", () => pick({ never: token })), commit);
+    box.append(field, actions);
+  } else {
+    title.textContent = "Fill with " + verifierName;
+    const choices = el('<div class="login-choices"></div>');
+    users.forEach((name, i) => {
+      const b = loginButton("", () => pick({ fill: [token, i] }));
+      b.append(glyph("lock"), text("bdi", name));
+      choices.append(b);
+    });
+    box.append(choices);
+  }
+  document.body.append(box);
+}
+
+(() => {
+  const part = settings.querySelector("[data-section=passwords]");
+  const request = password => send({ password });
+  function row(icon, name, value, action) {
+    const n = loginButton("", action);
+    n.className = "reference row";
+    const ic = el('<span class="ic"></span>');
+    ic.append(glyph(icon));
+    n.append(ic, text("span", name), text("span", value));
+    return n;
+  }
+  const unlock = row("lock", "Saved logins", "Unlock with " + verifierName, () => {
+    if (token) window.lockPasswords(true);
+    else request("unlock");
+  });
+  const link = row("download", "Import passwords", "Passwords CSV", () => {
+    settingsPart("import");
+    settings.querySelector('[data-file="passwords"]').focus();
+  });
+  const list = el('<div class="login-list"></div>');
+  const search = el('<label class="command-search"><input type="search" aria-label="Search passwords" placeholder="Search sites or usernames" autocomplete="off" spellcheck="false"></label>');
+  const query = search.querySelector("input");
+  search.prepend(glyph("search"));
+  const group = el('<div class="login-manager"></div>');
+  group.append(unlock, search, list, link);
+  part.append(group, text("p", "Each container has its own logins. Choose an account on a sign-in page and verify with your device to fill it. Anyone with clipboard access can read a copied password."));
+  let timer, hide, token, entries = [];
+  function mask() {
+    clearTimeout(hide);
+    for (const n of list.querySelectorAll("output")) n.textContent = "••••••••";
+  }
+  window.lockPasswords = notify => {
+    clearTimeout(timer);
+    mask();
+    token = null;
+    entries = [];
+    search.hidden = true;
+    query.value = "";
+    list.replaceChildren();
+    unlock.lastChild.textContent = "Unlock with " + verifierName;
+    if (notify) request("lock");
+  };
+  window.lockPasswords();
+  query.oninput = () => {
+    mask();
+    list.replaceChildren();
+    const term = query.value.toLowerCase().trim();
+    entries.forEach(([site, user], i) => {
+      if (![site, user].some(s => s.toLowerCase().includes(term))) return;
+      const item = el('<div class="row"><div class="reference"><span class="ic"></span><span></span><output></output></div><div class="login-tools"></div></div>');
+      const head = item.firstChild, tools = item.lastChild;
+      head.firstChild.append(glyph("key-round"));
+      head.children[1].append(text("bdi", site), text("bdi", user));
+      head.lastChild.textContent = "••••••••";
+      head.lastChild.dataset.login = i;
+      const act = name => { mask(); request({ [name]: [token, i] }); };
+      const remove = loginButton("Delete", () => {
+        if (remove.dataset.confirm) return act("delete");
+        remove.dataset.confirm = "yes";
+        remove.textContent = "Confirm delete";
+        remove.onblur = () => { delete remove.dataset.confirm; remove.textContent = "Delete"; };
+      });
+      tools.append(loginButton("Show", () => act("reveal")), loginButton("Copy", () => act("copy")), remove);
+      list.append(item);
+    });
+    if (!list.childElementCount) list.append(text("p", entries.length ? "No matching logins." : "No logins saved in this container."));
+  };
+  window.savedLogins = (space, tab, key, rows) => {
+    if (state.current !== space || state.active !== tab || openPage !== "passwords") return;
+    clearTimeout(timer);
+    token = key;
+    entries = rows;
+    unlock.lastChild.textContent = "Lock";
+    search.hidden = false;
+    query.oninput();
+    query.focus({ preventScroll: true });
+    timer = setTimeout(() => window.lockPasswords(true), 60000);
+  };
+  window.revealLogin = (key, index, value) => {
+    if (token !== key || openPage !== "passwords" || document.hidden) return;
+    mask();
+    const output = list.querySelector('[data-login="' + index + '"]');
+    if (output) output.textContent = value;
+    hide = setTimeout(mask, 15000);
+  };
+  window.addEventListener("blur", mask);
+  document.addEventListener("visibilitychange", () => { if (document.hidden && token) window.lockPasswords(true); });
+})();

@@ -332,6 +332,24 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
 /// Answer blocked requests of a page or popup before they leave.
 pub fn block(view: &WebView, filter: Rc<Filter>) -> Result<()> {
     let core = view.webview();
+    // No browser-managed password suggestions or certificate bypass interstitials.
+    unsafe {
+        let settings = core.Settings()?.cast::<ICoreWebView2Settings4>()?;
+        settings.SetIsPasswordAutosaveEnabled(false)?;
+        settings.SetIsGeneralAutofillEnabled(false)?;
+        core.cast::<ICoreWebView2_14>()?
+            .add_ServerCertificateErrorDetected(
+                &webview2_com::ServerCertificateErrorDetectedEventHandler::create(Box::new(
+                    |_, args| {
+                        if let Some(args) = args {
+                            args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL)?;
+                        }
+                        Ok(())
+                    },
+                )),
+                &mut 0,
+            )?;
+    }
     let environment = view.environment();
     // The controller owns its handlers. Do not capture the controller or
     // webview itself, so dropping a tab cannot leave a COM reference cycle.

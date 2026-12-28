@@ -203,3 +203,13 @@ First run and **Replay setup** in Settings play the same film. "Welcome to floe"
 - Skip, Escape, Enter or Space ends the film from any moment. Before the light comes through, the paper dissolves. After that, the camera finishes its flight faster.
 - Graphics drivers compile a program the first time each kind of drawing is used. The film draws three unseen frames of the flight and one wash of the wordmark, and shows the gust almost transparent, while the page is still blank, so those pauses happen before it starts.
 - Under reduced motion there is no film and nothing loops. Setup appears over a still landscape and its pages fade.
+
+## Passwords and device verification
+
+The account index in the container's import database stores origins and usernames in plaintext. The never-save list contains origins. Passwords use the same per-container Keychain or Windows Credential Manager entries as CSV imports. The native store protects data at rest. The app requires a fresh system check for each save, CSV import, fill, manager unlock, reveal, copy or deletion. This is an application check. It cannot protect against other software already able to read the user's credential store or clipboard.
+
+Only the main document can propose a login. The detector checks secure context, top frame and form destination. The host compares the engine's sender URL with the active native view and the claimed origin, including scheme and effective port. Only HTTPS and HTTP on localhost or 127.0.0.1 qualify. WebKit uses system trust. On HTTPS, floe also checks for a committed server trust object and secure content. WebView2 cancels certificate errors and disables built-in form saving and filling. Cross-origin forms and embedded sign-ins do not get offers.
+
+The floating view uses the bundled chrome channel. Account selections use a short-lived offer ID. A fresh LAContext permits Touch ID or the Mac account password. Desktop UserConsentVerifier asks Windows Hello for an enrolled method, including PIN. Failure or cancellation grants no access. The host checks the request ID, tab, container, expiry and destination again before using a credential. Fill also checks the destination inside the executing document and targets a per-document callback. Submitted passwords and authorized fills pass transiently through the engine in memory. A site can read the value filled into its own page.
+
+The manager masks revealed values after 15 seconds or on blur, and locks after one minute or on leaving the section. Copy uses Windows clipboard history and roaming exclusions or macOS concealed and transient pasteboard markers. Other clipboard readers can still retain a copy.

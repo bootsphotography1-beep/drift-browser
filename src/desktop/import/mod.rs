@@ -4,12 +4,12 @@
 mod profiles;
 mod store;
 
-use super::{address, Browser, Event, Result, Shell, Url, SETTINGS};
+use super::{address, passwords::Verified, Browser, Event, Result, Shell, Url, SETTINGS};
 use floe::model::{ContainerPins, SavedFolder, SavedPin};
 use profiles::Profile;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, io, path::Path};
-use store::Store;
+pub(super) use store::Store;
 
 pub(super) const MAX_HTML_BYTES: u64 = 16 * 1024 * 1024;
 pub(super) const MAX_JSON_BYTES: u64 = 32 * 1024 * 1024;
@@ -104,7 +104,13 @@ fn html(path: &Path) -> Result<Vec<Link>> {
     Ok(links)
 }
 
-fn read(source: Source, profile: Option<Profile>, file: Option<&Path>, store: &Store) -> Report {
+fn read(
+    source: Source,
+    profile: Option<Profile>,
+    file: Option<&Path>,
+    store: &Store,
+    proof: Option<Verified>,
+) -> Report {
     let mut report = Report::default();
     match source {
         Source::Browser {
@@ -142,7 +148,10 @@ fn read(source: Source, profile: Option<Profile>, file: Option<&Path>, store: &S
                 .warnings
                 .push("No readable bookmarks found. Choose a bookmarks HTML export."),
         },
-        Source::Passwords => match file.and_then(|path| store.passwords(path).ok()) {
+        Source::Passwords => match file
+            .zip(proof)
+            .and_then(|(path, proof)| store.passwords(&proof, path).ok())
+        {
             Some((saved, skipped)) => {
                 report.passwords = Some(saved);
                 if skipped {
@@ -210,9 +219,15 @@ impl Shell {
         Ok(())
     }
 
-    pub(super) fn start_import(&mut self, id: u64, source: Source) -> Result<()> {
+    pub(super) fn start_import(
+        &mut self,
+        id: u64,
+        source: Source,
+        proof: Option<Verified>,
+    ) -> Result<()> {
         let ws = self.model.current();
         if self.importer.busy.is_some()
+            || (matches!(source, Source::Passwords) && proof.is_none())
             || ws.id != id
             || !self.model.tab(ws.active).is_some_and(|t| t.url == SETTINGS)
         {
@@ -243,7 +258,7 @@ impl Shell {
         let window = self.window.id();
         let tx = self.proxy.sender.clone();
         std::thread::spawn(move || {
-            let report = read(source, selected, file.as_deref(), &store);
+            let report = read(source, selected, file.as_deref(), &store, proof);
             let _ = tx.send_event((window, Event::Imported(id, report)));
         });
         Ok(())

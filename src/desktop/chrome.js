@@ -115,7 +115,7 @@ const palette = S(
       opacity: o,
       transform: o < 1 ? `translateY(${((1 - o) * 6).toFixed(2)}px) scale(${mix(0.985, 1, o).toFixed(4)})` : "",
     });
-    if (!state || state.menu) return;
+    if (!state || state.menu || state.login) return;
     const k = mix(0.985, 1, o),
       w = (innerWidth - 16) * k,
       h = (innerHeight - 16) * k;
@@ -575,7 +575,13 @@ window.render = (next) => {
     downloads.reset();
     menus.reset();
     palette.set(0);
-    document.body.classList.toggle("popup", !!state.menu);
+    document.body.classList.toggle("popup", !!state.menu || !!state.login);
+    document.querySelector(".login-offer")?.remove();
+    if (state.login) {
+      palette.set(1);
+      showLoginOffer(state.login);
+      return;
+    }
     if (state.menu?.about) {
       palette.set(1);
       const { about, x, y, width, height } = state.menu;
@@ -597,6 +603,7 @@ window.render = (next) => {
   maximized(state.maximized);
   if (prev?.setup !== state.setup) setup(state.setup);
   const switched = prev?.active !== state.active || prev?.current !== state.current;
+  if (switched && prev) window.lockPasswords(true);
   if (switched) dismiss();
   else if (!mode && !editor && address.value !== locationText()) address.value = locationText();
   // A split keeps its dividers for as long as it lives, also out of sight.

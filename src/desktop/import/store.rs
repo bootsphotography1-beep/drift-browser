@@ -1,3 +1,4 @@
+use super::super::passwords::Verified;
 use super::{
     is_link, read_bounded, Link, Result, Url, MAX_CREDENTIALS, MAX_CSV_BYTES, MAX_LINKS,
     MAX_PASSWORD_BYTES, MAX_SQLITE_BYTES, MAX_URL_BYTES, MAX_USERNAME_BYTES,
@@ -9,8 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) struct Store {
-    pub path: PathBuf,
+pub(in crate::desktop) struct Store {
+    pub(super) path: PathBuf,
     service: String,
 }
 
@@ -67,12 +68,13 @@ impl Store {
         db.execute_batch(
             "PRAGMA trusted_schema=OFF;
              CREATE TABLE IF NOT EXISTS history(url TEXT UNIQUE, title TEXT);
+             CREATE TABLE IF NOT EXISTS never_save(origin TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS accounts(origin TEXT, username TEXT, UNIQUE(origin,username));",
         )?;
         Ok(db)
     }
 
-    pub fn save_history(&self, links: Vec<Link>) -> Result<usize> {
+    pub(super) fn save_history(&self, links: Vec<Link>) -> Result<usize> {
         let mut db = self.open()?;
         let tx = db.transaction()?;
         let mut count = 0;
@@ -86,7 +88,7 @@ impl Store {
         Ok(count)
     }
 
-    pub fn search(&self, query: &str) -> Result<Vec<Link>> {
+    pub(super) fn search(&self, query: &str) -> Result<Vec<Link>> {
         if query.is_empty() || query.len() > MAX_URL_BYTES {
             return Ok(Vec::new());
         }
@@ -119,7 +121,78 @@ impl Store {
         keyring::Entry::new(&format!("{} {origin}", self.service), user)
     }
 
-    pub fn passwords(&self, path: &Path) -> Result<(usize, bool)> {
+    pub fn accounts(&self, origin: Option<&str>) -> Result<Vec<(String, String)>> {
+        if !self.exists() {
+            return Ok(Vec::new());
+        }
+        let db = self.open()?;
+        let mut query = db.prepare("SELECT origin,username FROM accounts WHERE (?1 IS NULL OR origin=?1) ORDER BY origin,username")?;
+        let rows = query.query_map([origin], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn never_save(&self, origin: &str) -> Result<()> {
+        self.open()?
+            .execute("INSERT OR IGNORE INTO never_save VALUES (?1)", [origin])?;
+        Ok(())
+    }
+
+    pub fn blocked(&self, origin: &str) -> Result<bool> {
+        Ok(self.exists()
+            && self.open()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM never_save WHERE origin=?1)",
+                [origin],
+                |r| r.get(0),
+            )?)
+    }
+
+    pub fn read_login(
+        &self,
+        _: &Verified,
+        origin: &str,
+        user: &str,
+    ) -> Result<zeroize::Zeroizing<String>> {
+        Ok(zeroize::Zeroizing::new(
+            self.entry(origin, user)?.get_password()?,
+        ))
+    }
+
+    pub fn save_login(&self, _: &Verified, origin: &str, user: &str, password: &str) -> Result<()> {
+        self.change_login(origin, user, true, || {
+            Ok(self.entry(origin, user)?.set_password(password)?)
+        })
+    }
+
+    pub fn delete_login(&self, _: &Verified, origin: &str, user: &str) -> Result<()> {
+        self.change_login(origin, user, false, || {
+            match self.entry(origin, user)?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => Err(e.into()),
+            }
+        })
+    }
+
+    // Roll back the index if the native store refuses the operation.
+    fn change_login(
+        &self,
+        origin: &str,
+        user: &str,
+        save: bool,
+        change: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let mut db = self.open()?;
+        let tx = db.transaction()?;
+        let sql = if save {
+            "INSERT OR IGNORE INTO accounts VALUES (?1,?2)"
+        } else {
+            "DELETE FROM accounts WHERE origin=?1 AND username=?2"
+        };
+        tx.execute(sql, params![origin, user])?;
+        change()?;
+        Ok(tx.commit()?)
+    }
+
+    pub(super) fn passwords(&self, _: &Verified, path: &Path) -> Result<(usize, bool)> {
         self.import_csv(path, |origin, user, password| {
             self.entry(origin, user)?.set_password(password)?;
             Ok(())
@@ -127,7 +200,7 @@ impl Store {
     }
 
     // The account index is for deduplication and container removal. Passwords
-    // never appear in SQLite, logs, error messages, session state or webview messages.
+    // never appear in SQLite, logs, error messages, session state or history.
     fn import_csv(
         &self,
         path: &Path,
@@ -173,6 +246,7 @@ impl Store {
             if username.is_empty()
                 || username.len() > MAX_USERNAME_BYTES
                 || username.chars().any(char::is_control)
+                || username == password
                 || password.is_empty()
                 || password.len() > MAX_PASSWORD_BYTES
                 || password.contains('\0')
@@ -200,7 +274,7 @@ impl Store {
         Ok((count, skipped))
     }
 
-    pub fn remove(&self) -> Result<()> {
+    pub(super) fn remove(&self) -> Result<()> {
         if !self.ensure_regular_or_missing()? {
             return Ok(());
         }
@@ -288,4 +362,47 @@ fn csv_rejects_control_usernames_and_oversized_fields() {
     assert!(!raw.contains("validpass"));
     assert!(!raw.contains("secret1"));
     assert!(!raw.contains("secret2"));
+}
+
+#[cfg(test)]
+#[test]
+fn login_crud_rolls_back_failures_and_keeps_secrets_out_of_the_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::for_profile(None).unwrap();
+    store.path = temp.path().canonicalize().unwrap().join("test.db");
+    let entry =
+        keyring::Entry::new_with_credential(Box::<keyring::mock::MockCredential>::default());
+    let site = "https://example.org";
+    let user = "alice";
+    assert!(store
+        .change_login(site, user, true, || Err("store unavailable".into()))
+        .is_err());
+    assert!(store.accounts(None).unwrap().is_empty());
+    for secret in ["synthetic-first", "synthetic-update"] {
+        store
+            .change_login(site, user, true, || Ok(entry.set_password(secret)?))
+            .unwrap();
+        assert_eq!(
+            store.accounts(Some(site)).unwrap(),
+            [(site.to_owned(), user.to_owned())]
+        );
+        assert!(store
+            .accounts(Some("https://example.org:8443"))
+            .unwrap()
+            .is_empty());
+        assert!(entry.get_password().unwrap() == secret);
+        assert!(!String::from_utf8_lossy(&fs::read(&store.path).unwrap()).contains(secret));
+    }
+    store.never_save(site).unwrap();
+    assert!(store.blocked(site).unwrap());
+    assert!(!store.blocked("https://accounts.example.org").unwrap());
+    assert!(store
+        .change_login(site, user, false, || Err("denied".into()))
+        .is_err());
+    assert_eq!(store.accounts(None).unwrap().len(), 1);
+    store
+        .change_login(site, user, false, || Ok(entry.delete_credential()?))
+        .unwrap();
+    assert!(store.accounts(None).unwrap().is_empty());
+    assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
 }
