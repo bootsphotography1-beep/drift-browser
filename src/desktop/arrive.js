@@ -24,7 +24,8 @@
     ground.animate({ backgroundColor: ["Canvas", "Canvas"] }, { duration: 1, fill: "both" }),
   ]) : [
     ground.animate({ backgroundColor: ["transparent", own || "Canvas"] }, { duration: ms, easing, fill: own ? "backwards" : "both" }),
-    root.animate({ opacity: [0, 1], ...(calm ? {} : { filter: ["blur(5px)", "blur(0)"] }) }, { duration: ms, easing, fill: "backwards" }),
+    // Fade without filtering the page's already rasterized canvas text.
+    root.animate({ opacity: [0, 1] }, { duration: ms, easing, fill: "backwards" }),
   ];
   come.forEach(a => a.pause());
   let frames = 0, going = false;
