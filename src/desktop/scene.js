@@ -235,7 +235,8 @@ const scene = (() => {
   function grain() {
     if (grainy) return grainy;
     const n = document.createElement("canvas"),
-      c = n.getContext("2d"),
+      // Read back at once. From the graphics card that waits for all it has to do.
+      c = n.getContext("2d", { willReadFrequently: true }),
       rand = dice(17),
       img = ((n.width = n.height = 192), c.createImageData(192, 192));
     for (let k = 0; k < img.data.length; k += 4) {

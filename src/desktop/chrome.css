@@ -6,6 +6,12 @@ body {
   height: 100%;
   overflow: clip; /* never scroll, not even to reveal a focused tab */
 }
+:root[data-early] body {
+  opacity: 0; /* a page goes first, see chrome.js. A child could undo visibility. */
+}
+:root[data-dawn] #scenery {
+  opacity: 0 !important; /* the field comes first, then the evening behind it */
+}
 body {
   margin: 0;
   /* WebKit knows only the prefixed name. Words can be marked in fields alone. */

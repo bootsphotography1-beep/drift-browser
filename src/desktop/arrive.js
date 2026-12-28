@@ -1,4 +1,4 @@
-(y => {
+((y, carried) => {
   // Runs once in a document that nobody has seen yet, over its skeleton. See
   // Page::reveal in mod.rs. Nothing it sets outlives the arrival.
   const root = document.documentElement, key = Symbol.for("floe.arrive");
@@ -18,8 +18,11 @@
     },
     own = has(root) || has(document.body),
     ground = has(root) || !own ? root : document.body;
-  // On macOS the host fades the view itself.
-  const come = mac ? [] : [
+  // On macOS the host fades the view itself. While the window is still opening,
+  // its own fade brings the page in, and hiding the page would only hold it up.
+  const come = mac ? [] : carried ? (own ? [] : [
+    ground.animate({ backgroundColor: ["Canvas", "Canvas"] }, { duration: 1, fill: "both" }),
+  ]) : [
     ground.animate({ backgroundColor: ["transparent", own || "Canvas"] }, { duration: ms, easing, fill: own ? "backwards" : "both" }),
     root.animate({ opacity: [0, 1], ...(calm ? {} : { filter: ["blur(5px)", "blur(0)"] }) }, { duration: ms, easing, fill: "backwards" }),
   ];
@@ -30,7 +33,10 @@
     if (going) return;
     going = true;
     clearTimeout(late);
-    if (come.length) {
+    if (carried && !mac) {
+      say("settled");
+      setTimeout(() => come[0]?.cancel(), 600);
+    } else if (come.length) {
       come.forEach(a => a.play());
       Promise.allSettled(come.map(a => a.finished)).then(() => {
         say("settled");
@@ -41,13 +47,16 @@
       setTimeout(say, ms + 40, "settled");
     }
   };
-  const late = setTimeout(go, 1500);
+  const late = setTimeout(go, carried ? 400 : 1500);
   // Two frames after the page could be drawn, it is.
   const look = () => {
     if (going) return;
     if (y && scrollY < y - 2 && performance.now() < until) scrollTo({ top: y, behavior: "instant" });
-    else if (++frames > 2) return go();
+    else if (++frames > 2) return carried || go();
     requestAnimationFrame(look);
   };
   requestAnimationFrame(look);
+  // The engine says when the first frame is on the screen. Only then is it the
+  // turn of what floe draws around the page.
+  if (carried && !mac) new PerformanceObserver(go).observe({ type: "paint", buffered: true });
 })

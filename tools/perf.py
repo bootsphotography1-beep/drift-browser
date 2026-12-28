@@ -145,7 +145,8 @@ class App:
 
         def read_log():
             for raw in self.proc.stderr:
-                line = raw.decode(errors="replace").strip()
+                # Diagnostics end in a tab and the time of day in ms.
+                line = raw.decode(errors="replace").strip().split("\t")[0]
                 if line == "floe: chrome ready":
                     self.ready_ms = round(1000 * (time.perf_counter() - self.start), 2)
                 self.lines.append(line)

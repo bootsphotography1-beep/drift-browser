@@ -23,7 +23,7 @@ use tao::platform::macos::WindowExtMacOS;
 const LEN: f64 = 0.62;
 const COUNT: usize = 22;
 /// Opening fade-in duration; the gust itself runs longer.
-const FADE_IN: Duration = Duration::from_millis(420);
+pub const FADE: Duration = Duration::from_millis(420);
 
 /// One petal's fixed flight parameters, matching the JS prototype's ranges.
 struct Petal {
@@ -268,7 +268,7 @@ impl Gust {
             let alpha = if self.closing {
                 1.0 - (elapsed.as_secs_f64() / self.duration.as_secs_f64()).min(1.0)
             } else {
-                (elapsed.as_secs_f64() / FADE_IN.as_secs_f64()).min(1.0)
+                (elapsed.as_secs_f64() / FADE.as_secs_f64()).min(1.0)
             };
             window.setAlphaValue(alpha);
         }

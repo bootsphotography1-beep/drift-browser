@@ -145,7 +145,11 @@ const GLIDE: Duration = Duration::from_millis(600);
 
 fn trace(message: &str) {
     if std::env::var_os("FLOE_DIAGNOSTICS").is_some() {
-        eprintln!("floe: {message}");
+        // The wall clock in ms lets a harness count from the moment it spawned floe.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        eprintln!("floe: {message}\t{:.1}", now.as_secs_f64() * 1000.0);
     }
 }
 
@@ -572,15 +576,18 @@ impl Page {
 
     /// The page takes over from its skeleton. A page out of sight waits until
     /// it is looked at, because it draws nothing before that. Returns whether
-    /// it begins to come in now.
-    fn reveal(&mut self, visible: bool) -> Result<bool> {
+    /// it begins to come in now. A page `carried` by the opening window comes in
+    /// with it and has no fade of its own.
+    fn reveal(&mut self, visible: bool, carried: bool) -> Result<bool> {
         self.drawn = true;
         if !visible || self.settled {
             return Ok(false);
         }
         let first = self.revealed.is_none();
+        trace("page revealed");
         let y = self.restore.map_or(0, |s| s.scroll);
-        self.view.evaluate_script(&format!("({ARRIVE})({y})"))?;
+        self.view
+            .evaluate_script(&format!("({ARRIVE})({y},{carried})"))?;
         if first {
             self.frame.show(&self.view, true)?;
             self.revealed = Some(Instant::now());
@@ -693,6 +700,8 @@ struct Shell {
     menu: Option<Menu>,
     material: Option<platform::Material>,
     startup_url: Option<String>,
+    /// The chrome has loaded and asked for its state.
+    heard: bool,
 }
 
 impl Shell {
@@ -801,6 +810,58 @@ impl Shell {
         Ok(page)
     }
 
+    /// Send the address floe was started with to its page while the chrome still
+    /// loads. `create` returns with the shield installed, and only then does
+    /// `Ready` navigate. Restored sessions, the setup and launches without an
+    /// address wait for `Init`.
+    fn launch(&mut self) -> Result<()> {
+        let id = self.model.current().active;
+        if self.setup || !self.model.tab(id).is_some_and(|tab| tab.url == BLANK) {
+            return Ok(());
+        }
+        let Some((url, None)) = self
+            .startup_url
+            .as_deref()
+            .and_then(|text| address::resolve_input(text, self.prefs.search))
+        else {
+            return Ok(());
+        };
+        self.startup_url = None;
+        if let Some(tab) = self.model.tab_mut(id) {
+            tab.title = url.host_str().unwrap_or_default().into();
+            tab.url = url.into();
+        }
+        let page = self.create(id, self.likely(), None)?;
+        self.pages.insert(id, page);
+        Ok(())
+    }
+
+    /// Where the chrome will most likely put a single page, so that it is not
+    /// laid out twice. The chrome has the last word before anybody sees it.
+    fn likely(&self) -> Bounds {
+        let size = (self.window.inner_size()).to_logical::<u32>(self.window.scale_factor());
+        let side = self.prefs.tab_position == preferences::TabPosition::Side
+            && self.prefs.sidebar_mode == preferences::SidebarMode::Push;
+        let [x, y] = if side { [256, 8] } else { [0, 0] };
+        Bounds {
+            x,
+            y,
+            width: size.width.saturating_sub(if side { 264 } else { 0 }),
+            height: size.height.saturating_sub(if side { 16 } else { 0 }),
+            ..Default::default()
+        }
+    }
+
+    /// The window itself is not all there yet. On macOS the host fades a page in
+    /// natively, which costs no frames.
+    fn opening(&self) -> bool {
+        cfg!(windows)
+            && match &self.transition {
+                Some(t) => !t.closing && t.start.elapsed() < petals::FADE,
+                None => self.motion.is_none(),
+            }
+    }
+
     fn on_screen(&self, id: TabId) -> bool {
         self.placed.iter().any(|p| p.id == id)
     }
@@ -810,6 +871,7 @@ impl Shell {
     /// closing page in the list until it has glided away.
     fn layout(&mut self, next: Vec<Placement>) -> Result<()> {
         let scale = self.window.scale_factor();
+        let carried = self.opening();
         for Placement { id, bounds, goal } in &next {
             let seen = self.on_screen(*id);
             if let Some(page) = self.pages.get_mut(id) {
@@ -819,7 +881,7 @@ impl Shell {
                 }
                 if page.revealed.is_some() {
                     page.frame.show(&page.view, true)?;
-                } else if page.drawn && page.reveal(true)? {
+                } else if page.drawn && page.reveal(true, carried)? {
                     arriving(&self.chrome, *id)?;
                 }
             }
@@ -1202,6 +1264,11 @@ impl Shell {
     }
 
     fn render(&self) -> Result<()> {
+        // A page can be on its way before the chrome is there to hear of it.
+        // `Init` draws everything, and icons count as sent only once.
+        if !self.heard {
+            return Ok(());
+        }
         let state = self.state();
         let tabs = (self.near().chain([self.model.current()])).flat_map(|w| &w.tabs);
         let heard = self.sound.now().and_then(|now| self.model.tab(now.id));
@@ -1310,7 +1377,7 @@ impl Shell {
         // Page views are native siblings. A child of its own can float over
         // all panes without hiding them or changing their scroll positions.
         if self.palette.is_none() {
-            let builder = chrome_builder(WebViewBuilder::new(), self.proxy.clone(), true)
+            let builder = chrome_builder(WebViewBuilder::new(), self.proxy.clone(), Face::Palette)
                 .with_bounds(self.palette_bounds())
                 .with_visible(false)
                 .with_focused(false)
@@ -1493,6 +1560,7 @@ impl Shell {
                 self.transition = Some(opening);
                 self.window.set_visible(true);
                 self.chrome.focus()?;
+                trace("window shown");
             }
             return Ok(());
         }
@@ -1622,6 +1690,7 @@ impl Shell {
             }
             Command::Init => {
                 trace("chrome ready");
+                self.heard = true;
                 Self::send_font(&self.chrome, self.prefs.font)?;
                 if let Some(url) = self.startup_url.take() {
                     if self.model.tab(active).is_some_and(|tab| tab.url != BLANK) {
@@ -2237,6 +2306,7 @@ impl Shell {
         let listed = self.model.current().tabs.iter().any(|t| t.id == id)
             || self.sound.now().is_some_and(|now| now.id == id);
         let focused = self.model.current().active == id;
+        let carried = self.opening();
         let Some(page) = self.pages.get_mut(&id) else {
             return Ok(());
         };
@@ -2248,8 +2318,6 @@ impl Shell {
                 trace("content rules installed");
                 page.ready = true;
                 // The page that opened it has already sent it somewhere.
-                // A prepared startup view can finish installing its rules
-                // before Init assigns the requested URL. Go will load it.
                 if page.opener.is_none()
                     && Url::parse(&tab.url).is_ok_and(|u| address::permitted(&u))
                 {
@@ -2283,7 +2351,7 @@ impl Shell {
             // both tabs awake indefinitely when the engine severed the link.
             Event::Page(_, Observation::Interactive(connected)) if page.ready => {
                 page.detached = !connected;
-                if page.reveal(on_screen)? {
+                if page.reveal(on_screen, carried)? {
                     arriving(&self.chrome, id)?;
                 }
             }
@@ -2349,7 +2417,7 @@ impl Shell {
                     #[cfg(windows)]
                     let _ = platform::cosmetics(&page.view, &self.proxy);
                     platform::icon(&page.view, &self.proxy, id)?;
-                    if page.reveal(on_screen)? {
+                    if page.reveal(on_screen, carried)? {
                         arriving(&self.chrome, id)?;
                     }
                     // Only for a page that was too short for it until now.
@@ -2401,15 +2469,24 @@ fn tiles() -> String {
 // NavigateToString and loadHTMLString have opaque origins. In addition to
 // checking the engine's source, bind commands to the exact bundled document
 // of this view. Never install the capability as a navigation-wide user script.
-fn chrome_document(palette: bool) -> (String, String) {
+/// What a view of the bundled document is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Face {
+    Window,
+    /// A window that opens with a page on its way, which is drawn first.
+    Early,
+    Palette,
+}
+
+fn chrome_document(face: Face) -> (String, String) {
     let channel = uuid::Uuid::new_v4().simple().to_string();
     let source = include_str!(concat!(env!("OUT_DIR"), "/chrome.html"))
         .replace("__FLOE_NONCE__", &uuid::Uuid::new_v4().simple().to_string())
         .replace("__FLOE_CHANNEL__", &channel);
-    let html = if palette {
-        source.replacen("<body>", "<body class=palette>", 1)
-    } else {
-        source
+    let html = match face {
+        Face::Window => source,
+        Face::Early => source.replacen("<html ", "<html data-early ", 1),
+        Face::Palette => source.replacen("<body>", "<body class=palette>", 1),
     };
     (html, channel)
 }
@@ -2422,12 +2499,8 @@ fn chrome_command(source: &str, body: &str, channel: &str) -> Option<Command> {
     serde_json::from_str(payload).ok()
 }
 
-fn chrome_builder(
-    builder: WebViewBuilder<'_>,
-    commands: Proxy,
-    palette: bool,
-) -> WebViewBuilder<'_> {
-    let (html, channel) = chrome_document(palette);
+fn chrome_builder(builder: WebViewBuilder<'_>, commands: Proxy, face: Face) -> WebViewBuilder<'_> {
+    let (html, channel) = chrome_document(face);
     // WebView2 reports NavigateToString as a data URL during startup.
     // Permit only the initial local document, then seal this command surface.
     let first_document = std::cell::Cell::new(true);
@@ -2474,6 +2547,7 @@ fn new_shell(
             .with_traffic_light_inset(tao::dpi::LogicalPosition::new(14., 18.))
     };
     let window = builder.build(target)?;
+    trace("window built");
 
     let proxy = Proxy {
         shield: Rc::new(shield::Shield::load()),
@@ -2486,10 +2560,16 @@ fn new_shell(
     let builder = platform::browser(&mut context);
     #[cfg(target_os = "macos")]
     let builder = WebViewBuilder::new();
-    let chrome = chrome_builder(builder, proxy.clone(), false)
+    let face = if startup_url.is_some() {
+        Face::Early
+    } else {
+        Face::Window
+    };
+    let chrome = chrome_builder(builder, proxy.clone(), face)
         .with_transparent(true)
         .with_bounds(window_bounds(&window))
         .build_as_child(&window)?;
+    trace("chrome view created");
     #[cfg(windows)]
     platform::shortcuts(&chrome, proxy.clone())?;
     let prefs = preferences::path()
@@ -2538,10 +2618,12 @@ fn new_shell(
         menu: None,
         setup: !prefs.onboarded,
         startup_url,
+        heard: false,
     })
 }
 
 pub fn run() -> Result<()> {
+    trace("main");
     #[cfg(target_os = "macos")]
     {
         platform::migrate_webkit()?;
@@ -2553,23 +2635,9 @@ pub fn run() -> Result<()> {
         .and_then(|s| Url::parse(&s).ok())
         .and_then(address::destination)
         .map(String::from);
-    let first = new_shell(&events, events.create_proxy(), session::load()?, startup)?;
-    #[cfg(windows)]
-    let first = {
-        let mut shell = first;
-        // Overlap controller creation with the shell document's first render.
-        // Only reuse the same blank tab that Init will navigate. Keep restored
-        // sessions, setup and launches without a URL on the lazy path.
-        let id = shell.model.current().active;
-        if shell.startup_url.is_some()
-            && !shell.setup
-            && shell.model.tab(id).is_some_and(|tab| tab.url == BLANK)
-        {
-            let page = shell.create(id, Bounds::default(), None)?;
-            shell.pages.insert(id, page);
-        }
-        shell
-    };
+    let mut first = new_shell(&events, events.create_proxy(), session::load()?, startup)?;
+    first.launch()?;
+    trace("page view created");
     #[cfg(target_os = "macos")]
     let shortcuts = first.proxy.for_window(first.window.id());
     #[cfg(target_os = "macos")]
@@ -2602,7 +2670,7 @@ pub fn run() -> Result<()> {
                     if let Some(page) = shell.pages.get_mut(id) {
                         match page.revealed {
                             None if page.committed => {
-                                if page.reveal(true).unwrap_or(false) {
+                                if page.reveal(true, false).unwrap_or(false) {
                                     let _ = arriving(&shell.chrome, *id);
                                 }
                             }
@@ -2764,11 +2832,17 @@ mod tests {
 
     #[test]
     fn privileged_commands_require_local_source_and_per_view_channel() {
-        let (html, key) = chrome_document(false);
-        let (palette, other) = chrome_document(true);
+        let (html, key) = chrome_document(Face::Window);
+        let (palette, other) = chrome_document(Face::Palette);
         assert_ne!(key, other);
         assert!(html.contains(&format!(r#"postMessage("{key}:""#)));
         assert!(palette.contains("<body class=palette>"));
+        // Only a window that has a page coming holds its own first frame back.
+        let (early, _) = chrome_document(Face::Early);
+        assert!(
+            early.contains("<html data-early ") && early.contains(r#"<html data-early lang="en""#)
+        );
+        assert!(!html.contains("<html data-early") && !palette.contains("<html data-early"));
         assert!(!html.contains("__FLOE_"));
         let nonce = html
             .split_once("script-src 'nonce-")
@@ -2908,7 +2982,7 @@ mod tests {
             assert!(serde_json::from_str::<Command>(message).is_err());
         }
         // It is a function in brackets, called with the offset to restore.
-        assert!(ARRIVE.starts_with("(y =>") && ARRIVE.trim_end().ends_with("})"));
+        assert!(ARRIVE.starts_with("((y, carried) =>") && ARRIVE.trim_end().ends_with("})"));
     }
 
     #[test]

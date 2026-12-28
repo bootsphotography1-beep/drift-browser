@@ -272,6 +272,7 @@ function dropSkeleton(v) {
 }
 // The page is coming in. A skeleton that has no lines yet will not need them.
 window.arriving = (id) => {
+  giveWay();
   const v = views.find((v) => v.id === id);
   if (!v) return;
   clearTimeout(v.bones);

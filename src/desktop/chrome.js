@@ -551,8 +551,40 @@ function applyPreferences() {
 solid.addEventListener("change", () => {
   if (state && !floating) applyPreferences();
 });
+/* The graphics card builds a program for everything in a frame before it shows the
+   next one. So what a person waits for goes first. A window that opens with a page
+   (`data-early`, set by the host) draws nothing until the page has had its first
+   frame, or takes too long to come. On a new tab the field and the tabs are drawn
+   first, and the scenery fades in right behind them. */
+const FIRST = 120,
+  PAINT = 400; // for its first frame, once it is ready
+let early;
+function giveWay() {
+  if (!("early" in root.dataset)) return;
+  clearTimeout(early);
+  early = setTimeout(appear, PAINT);
+}
+function appear() {
+  clearTimeout(early);
+  delete root.dataset.early;
+}
+function dawn() {
+  const rise = () => delete root.dataset.dawn;
+  let frames = 3; // by the third, the first one with a state is on the screen
+  root.dataset.dawn = "";
+  requestAnimationFrame(function next() {
+    --frames ? requestAnimationFrame(next) : rise();
+  });
+  setTimeout(rise, 1500); // a hidden window has no frames
+}
 window.render = (next) => {
   const prev = state;
+  if (!prev && !floating && !next.setup) dawn();
+  if ("early" in root.dataset) {
+    const page = !floating && !next.mac && !next.setup && next.tabs.find((t) => t.id === next.active);
+    if (!page?.fresh) appear();
+    else early ||= setTimeout(appear, FIRST);
+  }
   if (prev && prev.current !== next.current) $("results").replaceChildren();
   state = next;
   if (prev && prev.prefs.theme !== next.prefs.theme) ink();

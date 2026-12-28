@@ -17,7 +17,7 @@ const ice = (() => {
      slab gets a small picture that is stretched. The slope is smooth anyway. */
   function slope(w, h, r, band) {
     const c = document.createElement("canvas"),
-      g = c.getContext("2d"),
+      g = c.getContext("2d", { willReadFrequently: true }), // read back at once
       k = Math.max(1, Math.sqrt((w * h) / 28000)),
       cw = (c.width = Math.round(w / k)),
       ch = (c.height = Math.round(h / k)),

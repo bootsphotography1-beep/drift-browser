@@ -82,6 +82,18 @@ A page is never shown half drawn. The native view stays hidden until there is a 
 - **Windows** makes the view transparent, so the skeleton shows through. Over such a view Chromium leaves the background of a page out of the opacity of its root, which made dark pages flash white for a frame. The background therefore fades by its color and the rest by opacity and blur.
 - **macOS** fades the native view itself.
 
+### How floe opens
+
+An address given on the command line does not wait for the interface. `Shell::launch` creates its page at the place where the chrome will most likely put it (`likely`), and `Event::Ready` sends it off. That event comes only after the ad and tracker rules are on the view, as for every other page. The setup, restored tabs and a launch without an address wait for `Init`.
+
+In a new profile the graphics process compiles a program for everything in a frame, one after the other and for all views, before it shows the next frame. Drawing the sidebar takes about 300 ms of that. So the order counts more than the amount:
+
+- **With a page on its way** the chrome document carries `data-early` and is transparent until the page reports its first paint (`settled`), at most 120 ms without a page and 400 ms with one. In a new profile the page comes about 500 ms sooner for it and the sidebar about 150 ms later. In a used one it is about 60 ms sooner and 50 ms later. It is `opacity` on the body because parts of the chrome set their own `visibility`.
+- **The page** has no fade of its own while the Windows window is still fading in. A fade from zero counts as nothing painted, and its blur is one more set of programs.
+- **A new tab** draws the field and the tabs first. The scenery fades in right after (`data-dawn`).
+
+A canvas that is read back at once is made with `willReadFrequently`. From the graphics card the reading waits for everything it has to do. `FLOE_DIAGNOSTICS=1` prints each step with the time of day in milliseconds.
+
 ## Sessions and containers
 
 The primary window writes `session.json` beside preferences by renaming a completed temporary file. The file contains URLs (including query strings), page titles, pins, pane membership, container names, colors and profile identifiers in plain text. It carries no cookie jar or renderer state. For recognized credential-bearing URLs, the session, pins and reopened tabs retain only the origin and discard the page title. This lets a site see its existing cookies without replaying a one-time code. Splits, folders and which folder is open are in it as well. A separate `pins.json` stores pinned URLs, titles, folders and container identities for recovery. A session from a version with one split per container is taken over as it was. Closing all unpinned tabs leaves these entries in place. Pins start asleep in every container. If the saved panes include a pin, New Tab takes focus until the user selects a tab. Saved splits remain intact. Invalid models are set aside for recovery. First launch creates one Start page and three dormant tabs. Replaying setup never seeds them again. `icons.json` keeps the last icon of each open tab with its host name, so a restored tab has its icon before it loads.
