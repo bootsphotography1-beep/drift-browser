@@ -1840,7 +1840,10 @@ fn new_shell(
 
 pub fn run() -> Result<()> {
     #[cfg(target_os = "macos")]
-    platform::migrate_webkit()?;
+    {
+        platform::migrate_webkit()?;
+        platform::plain_pictures();
+    }
     let events = EventLoopBuilder::<Message>::with_user_event().build();
     let startup = std::env::args()
         .nth(1)

@@ -1,9 +1,11 @@
 // Run with tools/macos-popups.sh. Loaded into a debug build of floe, it presses
 // the buttons of tools/fixtures/site.html with real events, and the keys of the
 // Edit menu in the fields of tools/fixtures/fields.html. Before that it splits
-// the window, carries a pane by its dots and makes a folder.
+// the window, carries a pane by its dots and makes a folder. It also points at
+// the pictures of tools/fixtures/pictures.html.
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#import <dlfcn.h>
 #import <objc/runtime.h>
 
 static NSWindow *mainWindow;
@@ -245,13 +247,17 @@ static void fields(WKWebView *view, NSString *place) {
     check(view, @"passkey==='NotSupportedError' && !('PublicKeyCredential' in window)");
     printf("PASS edit keys and no passkeys in %s\n", place.UTF8String);
 }
-static void editing(WKWebView *chrome) {
+static void pose(void) {
     onMain(^{
-        board = [NSPasteboard pasteboardWithUniqueName];
         for (NSString *name in @[@"keyWindow", @"mainWindow"])
             method_setImplementation(class_getInstanceMethod(NSApplication.class, NSSelectorFromString(name)), (IMP)inFront);
         method_setImplementation(class_getInstanceMethod(NSApplication.class, @selector(isActive)), (IMP)always);
         method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(isKeyWindow)), (IMP)isFront);
+    });
+}
+static void editing(WKWebView *chrome) {
+    onMain(^{
+        board = [NSPasteboard pasteboardWithUniqueName];
         Class boards = object_getClass(NSPasteboard.class);
         method_setImplementation(class_getInstanceMethod(boards, @selector(generalPasteboard)), (IMP)general);
         anyBoard = (void *)method_setImplementation(
@@ -294,6 +300,80 @@ static void editing(WKWebView *chrome) {
     check(chrome, @"!!document.querySelector('.start input')");
     edits(chrome, @"document.querySelector('.start input')", @"ice floe");
     printf("PASS edit keys in floe's own field\n");
+}
+
+// Live Text: WebKit has VisionKit read a picture under the pointer and lays
+// text that can be marked over it.
+static int readings;
+static int (*anyReading)(id, SEL, id, id, id);
+static int reading(id self, SEL name, id request, id progress, id done) {
+    readings++;
+    return anyReading(self, name, request, progress, done);
+}
+static CGFloat moved(id self, SEL name) { return 3; }
+static void mouse(WKWebView *view, NSEventType type, double x, double y, int clicks) {
+    NSEvent *event = [NSEvent mouseEventWithType:type
+        location:[view convertPoint:NSMakePoint(x, view.flipped ? y : view.bounds.size.height - y) toView:nil]
+        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+        windowNumber:view.window.windowNumber context:nil eventNumber:0 clickCount:clicks
+        pressure:type == NSEventTypeLeftMouseDown];
+    if (type == NSEventTypeLeftMouseDown) [view mouseDown:event];
+    else if (type == NSEventTypeLeftMouseUp) [view mouseUp:event];
+    else for (NSTrackingArea *area in view.trackingAreas)
+        if (area.options & NSTrackingMouseMoved && [area.owner respondsToSelector:@selector(mouseMoved:)])
+            [(id)area.owner mouseMoved:event];
+}
+static void point(WKWebView *view, double x, double y) {
+    onMain(^{ mouse(view, NSEventTypeMouseMoved, x, y, 0); });
+    usleep(100000);
+}
+// What a double click marks.
+static NSString *marked(WKWebView *view, double x, double y) {
+    js(view, @"getSelection().empty();0");
+    for (int clicks = 1; clicks < 3; clicks++) {
+        onMain(^{
+            mouse(view, NSEventTypeLeftMouseDown, x, y, clicks);
+            mouse(view, NSEventTypeLeftMouseUp, x, y, clicks);
+        });
+        usleep(100000);
+    }
+    usleep(400000);
+    return js(view, @"String(getSelection()).trim()");
+}
+static void pictures(WKWebView *chrome) {
+    onMain(^{
+        dlopen("/System/Library/PrivateFrameworks/VisionKitCore.framework/VisionKitCore", RTLD_NOW);
+        Method read = class_getInstanceMethod(NSClassFromString(@"VKCImageAnalyzer"),
+            NSSelectorFromString(@"processRequest:progressHandler:completionHandler:"));
+        expect(@"this Mac has Live Text", read != NULL);
+        anyReading = (void *)method_setImplementation(read, (IMP)reading);
+        // WebKit reads no picture after a move that covers no distance.
+        for (NSString *name in @[@"deltaX", @"deltaY"])
+            method_setImplementation(class_getInstanceMethod(NSEvent.class, NSSelectorFromString(name)), (IMP)moved);
+    });
+    js(chrome, [NSString stringWithFormat:@"send({go:'http://127.0.0.1:%@/pictures'});0", port]);
+    check(chrome, @"active().title==='Pictures' && !active().loading");
+    __block WKWebView *page;
+    until(@"the pictures", ^BOOL { page = find(mainWindow, ^BOOL(WKWebView *v) {
+        return [v.title isEqual:@"Pictures"] && !v.hiddenOrHasHiddenAncestor; }); return page != nil; });
+    onMain(^{ keyboard(page.window); [page.window makeFirstResponder:page]; });
+    usleep(500000);
+    NSMutableArray *found = [NSMutableArray new];
+    for (int i = 0; i < 2; i++) {
+        double y = 90 + 180 * i;
+        onMain(^{ readings = 0; });
+        point(page, 80, 395); // Come from the text below.
+        for (int j = 0; j < 4; j++) point(page, 180 + 3 * j, y);
+        until(@"WebKit looks at the picture", ^BOOL { return readings > 0; });
+        sleep(3);
+        [found addObject:marked(page, 180, y)];
+    }
+    NSString *words = marked(page, 80, 395);
+    printf("marked in pictures: \"%s\", \"%s\"; in a paragraph: \"%s\"\n",
+        [found[0] UTF8String], [found[1] UTF8String], words.UTF8String);
+    expect(@"text of the page can be marked", [words isEqual:@"Paragraph"]);
+    expect(@"text inside a picture cannot be marked", [found isEqual:@[@"", @""]]);
+    printf("PASS no Live Text over pictures\n");
 }
 
 static void live(WKWebView *chrome) {
@@ -464,13 +544,17 @@ __attribute__((constructor)) static void begin(void) {
             chrome = find(mainWindow, ^BOOL(WKWebView *view) { return [view.title isEqual:@"floe"]; });
             return chrome != nil; });
         check(chrome, @"typeof state==='object' && !!state");
+        NSString *mode = NSProcessInfo.processInfo.environment[@"FLOE_LIVE"];
+        if ([mode isEqual:@"pictures"]) { pose(); pictures(chrome); fflush(stdout); _exit(0); }
         panes(chrome);
         lifecycle(chrome, @"school", @"Personal");
         js(chrome, @"send({addWorkspace:['work',null]});0");
         check(chrome, @"state.spaces.at(-1)[1]==='work' && state.current===state.spaces.at(-1)[0]");
         lifecycle(chrome, @"work", @"a container");
+        pose();
         editing(chrome);
-        if ([NSProcessInfo.processInfo.environment[@"FLOE_LIVE"] isEqual:@"live"]) live(chrome);
+        pictures(chrome);
+        if ([mode isEqual:@"live"]) live(chrome);
         js(chrome, @"send({deleteContainer:state.current});0");
         check(chrome, @"state.spaces.length===1");
         sleep(1);

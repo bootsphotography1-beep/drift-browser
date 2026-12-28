@@ -552,3 +552,24 @@ Branch `feat/floe-splits-folders-skeleton-passkeys-2026-12-27` · parent `9d0546
 `--passkeys` passed completely once, with the request reaching the Windows dialog and being called back. That last step could not be repeated: a dialog left by an earlier, interrupted run was still open, and Windows shows one at a time. `tools/macos-popups.sh` passes on macOS 27, now with a page fading in, panes moved by dots and menu, the life of a split and a pinned folder. Links handed over by macOS opened in new tabs, both when they started floe and while it ran.
 
 Not checked: passkeys on a Mac with the real entitlement, signing with a certificate and a profile, making a passkey with a real face, finger or PIN, screens above 100% scaling, a physical trackpad and screen readers.
+
+## No Live Text over pictures on the Mac, 27 December 2026
+
+Branch `feat/floe-thumbnail-livetext-2026-12-27` · parent `9d0546f`
+
+Clicking a YouTube thumbnail marked the words inside the picture. WebKit has VisionKit read the picture under the pointer and lays text over it. None of WebKit's preferences, public or private, turns that off for pictures, so floe turns off the system's Live Text setting inside its own process. See `docs/architecture.md`.
+
+| macOS 27, double click after hovering | Before | After |
+| --- | --- | --- |
+| Picture in floe | "WATERFALL" | nothing |
+| Picture in a link in floe | "MOUNTAIN" | nothing |
+| Paragraph in floe | "Paragraph" | "Paragraph" |
+| Live YouTube thumbnail in a plain web view: text returned to WebKit | 1 of 1 | 0 of 1 |
+
+The YouTube row hides the video preview that otherwise covers a hovered thumbnail. `tools/macos-popups.sh pictures` repeats the first three.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (81 + 19 on Windows, 81 + 24 on macOS 27). All 14 UI suites pass on the Windows release build. Seven of them failed at first, four at a time while other builds ran (six on timing or focus, `--setup` on printing 流氷 without `PYTHONUTF8=1`), and passed two at a time.
+
+`tools/macos-popups.sh` without an argument stops early on this Mac, at the parent revision as well: the popup comes out a pixel or more off its size (501 × 600 for 500 × 600, once 723 × 391). With that one comparison left out in a temporary copy, every part passes.
+
+Not checked: a thumbnail on YouTube inside floe with a real pointer, text in paused videos, macOS before 27, and a Mac whose Live Text setting was changed by hand.
