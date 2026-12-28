@@ -2128,7 +2128,9 @@ impl Shell {
                 trace("content rules installed");
                 page.ready = true;
                 // The page that opened it has already sent it somewhere.
-                if page.opener.is_none() {
+                // A prepared startup view can finish installing its rules
+                // before Init assigns the requested URL. Go will load it.
+                if page.opener.is_none() && tab.url != BLANK {
                     page.view.load_url(&tab.url)?;
                 }
             }
@@ -2403,6 +2405,22 @@ pub fn run() -> Result<()> {
         .filter(address::permitted)
         .map(String::from);
     let first = new_shell(&events, events.create_proxy(), session::load()?, startup)?;
+    #[cfg(windows)]
+    let first = {
+        let mut shell = first;
+        // Overlap controller creation with the shell document's first render.
+        // Only reuse the same blank tab that Init will navigate. Keep restored
+        // sessions, setup and launches without a URL on the lazy path.
+        let id = shell.model.current().active;
+        if shell.startup_url.is_some()
+            && !shell.setup
+            && shell.model.tab(id).is_some_and(|tab| tab.url == BLANK)
+        {
+            let page = shell.create(id, Bounds::default(), None)?;
+            shell.pages.insert(id, page);
+        }
+        shell
+    };
     #[cfg(target_os = "macos")]
     let shortcuts = first.proxy.for_window(first.window.id());
     #[cfg(target_os = "macos")]
