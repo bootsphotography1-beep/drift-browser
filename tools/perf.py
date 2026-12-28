@@ -5,6 +5,7 @@ import base64
 import contextlib
 import http.server
 import io
+import itertools
 import json
 import os
 import socket
@@ -1177,6 +1178,180 @@ def craft(exe, url):
             )
             assert not app.errors, app.errors[:1]
             print("PASS the menu in the top bar makes a container too")
+        finally:
+            if app.errors:
+                print(str(app.errors)[:900])
+            app.cleanup()
+
+
+def swipe(exe, url):
+    """One stroke moves one container, in one direction, on one curve."""
+
+    # Where the old and the new list are in every frame. `reel` tells how far the
+    # move is, so slow frames on a busy machine cannot fail or pass this.
+    TRACE = """window.trace=(go,until)=>new Promise(done=>{const s=$('scroll'),from=state.current,old=cells.get(state.active).n,
+      ox=old.getBoundingClientRect().x,o=[],fades=new Set(),t0=performance.now();let end=0;go();(function f(){
+        const fresh=state.current!==from&&cells.get(state.active).n,all=[...document.querySelectorAll('#tabs .tab')];
+        if(fresh)for(const n of all)if(+getComputedStyle(n).opacity<1)fades.add(n.textContent);
+        o.push([old.isConnected?old.getBoundingClientRect().x-ox:null,fresh?fresh.getBoundingClientRect().x-ox:null,s.scrollLeft,
+          s.getAnimations().length,+/auto|scroll/.test(getComputedStyle(s).overflowX)]);
+        if(fresh&&floeCurve.resting&&++end>3||performance.now()-t0>8000)done({frames:o,fades:[...fades],wide:s.clientWidth,ms:performance.now()-t0});
+        else requestAnimationFrame(f)})()})"""
+
+    def glides(seen, way):
+        """Both lists only ever move against `way`, side by side."""
+        wide, frames = seen["wide"], seen["frames"]
+        before = [f for f in frames if f[1] is None]
+        during = [f for f in frames if f[1] is not None]
+        assert all(abs(f[0]) < 0.1 for f in before), ("moved too early", before)
+        assert all(f[2] == f[3] == f[4] == 0 for f in frames), ("scrolled", frames)
+        assert not seen["fades"], seen["fades"]
+        new = [f[1] * way for f in during]
+        assert all(a >= b - 0.05 for a, b in itertools.pairwise(new)), ("reversed", new)
+        assert -0.05 <= min(new) and max(new) <= wide + 0.05, ("overshot", new)
+        assert abs(new[-1]) < 0.05 and during[-1][0] is None, during[-1]
+        both = [f for f in during if f[0] is not None]
+        assert both, "the old list was gone at once"
+        assert all(abs(f[1] - f[0] - way * wide) < 0.1 for f in both), both
+        return len(both)
+
+    def wheel(app, x, y, dx, pause=0.012):
+        app.rpc(
+            "Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=dx, deltaY=0
+        )
+        time.sleep(pause)
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        j = app.js
+        at = lambda i: f"state.current===state.spaces[{i}][0]"
+        try:
+            app.attach()
+            for i, (name, ink) in enumerate((("Work", "moss"), ("Side", "rust"))):
+                j(f"send({{addWorkspace:['{name}','{ink}']}})")
+                app.check(f"state.spaces.length==={i + 2} && {at(i + 1)}")
+                for n in range(2, 4):
+                    j("send('new')")
+                    app.check(f"state.tabs.length==={n}")
+            # A pin makes the lists differ in height as well.
+            j("send({pin:state.tabs[0].id})")
+            app.check("state.tabs.some(t=>t.pinned) && floeCurve.resting && !goners.size")
+            time.sleep(0.4)
+            j(TRACE)
+            j("window.dots=[...$('marks').children]")
+            count = [
+                glides(j(f"trace(()=>containerStep({step}))"), step)
+                for step in (-1, -1, 1, 1)
+            ]
+            assert j(at(2) + " && !leftovers.size && !document.querySelector('.leftover')")
+            assert j("dots.every((n,i)=>n===$('marks').children[i])"), "dots rebuilt"
+            print("PASS side: both lists glide as one, both ways. Frames", count)
+
+            # The position is the curve itself, whatever the frame rate.
+            off = j("""new Promise(done=>{const o=[],W=$('scroll').clientWidth,from=reel.target;containerStep(-1);const t0=performance.now();
+              let t=null;(function f(){const go=reel.target!==from;if(go&&t===null)t=reel.value;
+              if(go)o.push([(reel.value-from)/(reel.target-from),(cells.get(state.active).n.getBoundingClientRect().x-tabList.getBoundingClientRect().x)/W]);
+              go&&!reel.moving?done(o):requestAnimationFrame(f)})()})""")
+            assert all(abs(x + (1 - p)) < 0.01 for p, x in off), off
+            # And that curve is cubic-bezier(0.65, 0, 0.35, 1).
+            for u in (0.1, 0.25, 0.4, 0.5, 0.7, 0.9):
+                a, b, c = 3 * u * (1 - u) ** 2, 3 * u * u * (1 - u), u**3
+                x, y = 0.65 * a + 0.35 * b + c, b + c
+                assert abs(j(f"floeCurve.ease({x})") - y) < 1e-3, (x, y)
+
+            # An echo of the same stroke does nothing. A stroke at the end does nothing.
+            app.check(at(1) + " && floeCurve.resting")
+            time.sleep(0.2)
+            j("containerStep(-1);containerStep(-1);containerStep(-1)")
+            app.check(at(0) + " && floeCurve.resting")
+            time.sleep(0.2)
+            j("containerStep(-1)")
+            time.sleep(0.4)
+            assert j(at(0) + " && !reel.moving")
+            j("containerStep(1);containerStep(1)")
+            app.check(at(1) + " && floeCurve.resting")
+            time.sleep(0.3)
+            assert j(at(1)), "an echo switched twice"
+            # Changing your mind half way turns round where it is.
+            turn = j("""new Promise(done=>{const o=[],home=reel.target;containerStep(1);let back=0;(function f(){
+              const v=(reel.value-home)/$('scroll').clientWidth;o.push(v);
+              if(!back&&v>.3){back=o.length;send({workspace:state.spaces[1][0]})}
+              if(back&&state.current===state.spaces[1][0]&&!reel.moving)return done([o,document.querySelectorAll('.leftover').length]);
+              requestAnimationFrame(f)})()})""")
+            assert abs(turn[0][-1]) < 0.001 and max(turn[0]) <= 1.001 and min(turn[0]) > -0.001, turn
+            assert turn[1] == 0 and j(at(1))
+            # A tab that changes while the list is off to one side does not scroll it there.
+            assert j("""new Promise(done=>{let most=0;containerStep(1);(function f(){if(reel.moving){listKey='';renderTabs()}
+              most=Math.max(most,Math.abs($('scroll').scrollLeft));state.current===state.spaces[2][0]&&!reel.moving?done(most):requestAnimationFrame(f)})()})""") == 0
+            print("PASS side: echoes, the ends, turning round and a change on the way")
+
+            app.rpc(
+                "Emulation.setEmulatedMedia",
+                features=[{"name": "prefers-reduced-motion", "value": "reduce"}],
+            )
+            app.check("reduced()")
+            time.sleep(0.2)
+            j("containerStep(-1)")
+            app.check(at(1))
+            assert j("!reel.moving && !leftovers.size")
+            app.rpc("Emulation.setEmulatedMedia", features=[])
+            app.check("!reduced()")
+            print("PASS side: reduced motion changes at once")
+
+            j("choose('tabs','top')")
+            app.check("tabsUp.value===1 && plates.length===3 && swipe.value===1000")
+            time.sleep(0.4)
+            path = """new Promise(done=>{const o=[];%s;(function f(){o.push(swipe.value);
+              still(swipe)&&!held&&o.length>3?done(o):requestAnimationFrame(f)})()})"""
+            seen = j(path % "containerStep(1)")
+            assert seen == sorted(seen) and seen[-1] == 2000 and max(seen) <= 2000, seen
+            app.check(at(2))
+            time.sleep(0.2)
+            seen = j(path % "containerStep(-1)")
+            assert seen == sorted(seen, reverse=True) and seen[-1] == 1000, seen
+            app.check(at(1))
+            print("PASS top: a stroke is one step on the curve")
+
+            # Trackpads that send momentum to the page. Speed keeps growing after the
+            # switch, a busy browser hands over two events as one (300, 600), and the rest fades unevenly.
+            x, y = j(
+                "(()=>{const r=lane.getBoundingClientRect();return [r.x+r.width/2,r.y+20]})()"
+            )
+            app.rpc("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+            j("send({workspace:state.spaces[0][0]})")
+            app.check(at(0) + " && still(swipe)")
+            # The events are sent inside the page, with their real distances in time.
+            stroke = """new Promise(done=>{const w=Math.max(240,lane.clientWidth),o=[],sent=%s;let i=0;
+              const t=setInterval(()=>{if(i<sent.length){const d=sent[i++];
+                if(d)lane.dispatchEvent(new WheelEvent('wheel',{deltaX:d*w/1000,bubbles:true,cancelable:true}));return}
+                if(!wheel.on&&!wheel.spent&&!held&&still(swipe)){clearInterval(t);clearInterval(u);done(o)}},12);
+              const u=setInterval(()=>o.push(swipe.value),4)})"""
+            tail = [160, 190, 150, 170, 120, 90, 95, 60, 40, 44, 25, 15, 17, 9, 5, 6, 3, 2, 1]
+            for sign, goal in ((1, 1), (-1, 0)):
+                sent = [sign * d for d in [40, 100, 230, 300, 600, 520, 400, 260] + tail]
+                seen = j(stroke % json.dumps(sent))
+                app.check(at(goal) + f" && swipe.value==={goal * 1000}")
+                low, high = min(seen), max(seen)
+                assert low >= -1 and high <= 1001, ("bounced", low, high)
+                time.sleep(0.2)
+            # The rest of a stroke can arrive late, while the strip is still on its way.
+            # It is no stroke of its own, and it does not turn the strip round.
+            late = [18, 60, 90, 70, 45, 28] + [0] * 11 + [17, 10] + [0] * 11 + [6, 4, 0, 2, 1]
+            # The pause may also come before the stroke has faded, which ends it early.
+            for first in ([54, 180, 270, 210, 135], [54, 180, 270]):
+                j("send({workspace:state.spaces[1][0]})")
+                app.check(at(1) + " && still(swipe)")
+                seen = j(stroke % json.dumps(first + [0] * 11 + late[4:]))
+                assert seen == sorted(seen) and seen[-1] == 2000, ("turned round", seen)
+                app.check(at(2))
+            j("send({workspace:state.spaces[0][0]})")
+            app.check(at(0) + " && still(swipe)")
+            # Two strokes are still two.
+            twice = [30, 90, 200, 320, 200] + tail + [2] * 6 + [30, 90, 200, 320, 200] + tail
+            j(stroke % json.dumps(twice))
+            app.check(at(2) + " && swipe.value===2000")
+            assert not app.errors, app.errors[:1]
+            print("PASS top: momentum never switches twice, two strokes do")
         finally:
             if app.errors:
                 print(str(app.errors)[:900])
@@ -2914,6 +3089,7 @@ def main():
     parser.add_argument("--folders", action="store_true")
     parser.add_argument("--arrival", action="store_true")
     parser.add_argument("--passkeys", action="store_true")
+    parser.add_argument("--swipe", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
@@ -2922,7 +3098,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, tiles, folders, arrival, passkeys)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, tiles, folders, arrival, passkeys, swipe)
         if getattr(args, f.__name__)
     ]
     if chosen:

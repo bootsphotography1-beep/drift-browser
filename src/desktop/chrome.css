@@ -341,6 +341,21 @@ aside {
 #tabs {
   position: relative;
 }
+/* The list reaches the edges of the sidebar and is cut there, so tabs that
+   slide past leave through the edge. It never scrolls sideways. */
+body:not(.top) #scroll {
+  margin: 0 -12px;
+  padding: 0 12px;
+  overflow: hidden auto;
+}
+.leftover {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  overflow: visible clip;
+  pointer-events: none;
+  will-change: transform;
+}
 .tab {
   display: flex;
   align-items: center;
