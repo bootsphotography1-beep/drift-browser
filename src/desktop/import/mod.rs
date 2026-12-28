@@ -1,4 +1,4 @@
-//! Browser data enters only through bundled Settings. Read and parse off the
+//! Browser data enters through bundled Settings and setup. Read and parse off the
 //! event loop, then merge into the workspace that initiated the import.
 //!
 mod profiles;
@@ -6,7 +6,7 @@ mod store;
 
 use super::{address, Browser, Event, Result, Shell, Url, SETTINGS};
 use floe::model::{ContainerPins, SavedFolder, SavedPin};
-use profiles::Profile;
+pub(super) use profiles::Profile;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, io, path::Path};
 use store::Store;
@@ -76,6 +76,7 @@ impl Link {
 #[derive(Default)]
 pub(super) struct Importer {
     profiles: Vec<Profile>,
+    scanning: bool,
     busy: Option<u64>,
 }
 
@@ -196,17 +197,33 @@ fn merge(model: &mut Browser, id: u64, links: Vec<Link>) -> usize {
 }
 
 impl Shell {
-    pub(super) fn detect_browsers(&mut self) -> Result<()> {
-        if self
-            .model
+    fn in_settings(&self) -> bool {
+        self.model
             .tab(self.model.current().active)
             .is_some_and(|t| t.url == SETTINGS)
+    }
+
+    pub(super) fn detect_browsers(&mut self) -> Result<()> {
+        if (self.setup || self.in_settings())
+            && !self.importer.scanning
+            && self.importer.busy.is_none()
         {
-            self.importer.profiles = profiles::detect();
-            let list = serde_json::to_string(&self.importer.profiles)?;
-            self.chrome
-                .evaluate_script(&format!("window.browserProfiles({list})"))?;
+            self.importer.scanning = true;
+            let window = self.window.id();
+            let tx = self.proxy.sender.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send_event((window, Event::Browsers(profiles::detect())));
+            });
         }
+        Ok(())
+    }
+
+    pub(super) fn browsers_found(&mut self, profiles: Vec<Profile>) -> Result<()> {
+        self.importer.scanning = false;
+        self.importer.profiles = profiles;
+        let list = serde_json::to_string(&self.importer.profiles)?;
+        self.chrome
+            .evaluate_script(&format!("window.browserProfiles({list})"))?;
         Ok(())
     }
 
@@ -214,7 +231,8 @@ impl Shell {
         let ws = self.model.current();
         if self.importer.busy.is_some()
             || ws.id != id
-            || !self.model.tab(ws.active).is_some_and(|t| t.url == SETTINGS)
+            || self.importer.scanning
+            || !(self.in_settings() || self.setup && matches!(source, Source::Browser { .. }))
         {
             self.chrome.evaluate_script("window.importFinished(null)")?;
             return Ok(());

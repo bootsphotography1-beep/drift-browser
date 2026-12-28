@@ -607,6 +607,7 @@ def setup(exe, url):
         app = App(exe, Path(folder), None, setup=True)
         try:
             reach_setup(app, WORDS)
+            app.check("document.querySelector('.setup-import').hidden")
             j = app.js
             assert not j("document.querySelector('.poem,.lines,.begin')")
             assert j("document.querySelector('#say-ink').innerText").startswith("I write in ")
@@ -4002,6 +4003,26 @@ def downloads(exe, url):
 
 def migration(exe, _url):
     """Use a live browser fixture. Never read a real profile or credential."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        root = Path(folder)
+        profile = root / "Google/Chrome/User Data/Profile 2"
+        profile.mkdir(parents=True)
+        (profile / "Preferences").write_text('{"profile":{"name":"Work"}}')
+        (profile / "Bookmarks").write_text('{"roots":{"bar":{"children":[{"url":"https://setup.test/"}]}}}')
+        app = App(exe, root, None, setup=True)
+        try:
+            reach_setup(app)
+            app.js("letterUI.turn(3)")
+            app.check("letterUI.at===3 && !leaves.blowing")
+            app.check("document.querySelector('.setup-import select').value==='Chrome · Work'")
+            click(app, ".setup-import button")
+            app.check("document.querySelector('.setup-import output').textContent==='Imported 1 bookmark, 0 history entries.'")
+            app.check("state.tabs.some(t=>t.pinned && t.url==='https://setup.test/')")
+            assert not app.errors, app.errors
+            print("PASS setup named profile and one-click import")
+        finally:
+            app.cleanup()
+
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         root = Path(folder)
         app = App(exe, root, None)

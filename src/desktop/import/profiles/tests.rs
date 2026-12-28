@@ -1,9 +1,14 @@
 use super::*;
 
+fn fixture() -> tempfile::TempDir {
+    // macOS exposes its temporary directory through the /var symlink.
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
 #[test]
 fn unreadable_history_does_not_discard_bookmarks_or_change_the_source() {
     use super::super::{read, Source, Store};
-    let temp = tempfile::tempdir().unwrap();
+    let temp = fixture();
     let root = temp.path().join("Google/Chrome/User Data/Default");
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("History"), b"invalid database").unwrap();
@@ -13,6 +18,7 @@ fn unreadable_history_does_not_discard_bookmarks_or_change_the_source() {
     )
     .unwrap();
     let p = scan(temp.path(), temp.path(), false).pop();
+    assert!(!p.as_ref().unwrap().history);
     let mut store = Store::for_profile(None).unwrap();
     store.path = temp.path().join("imports.sqlite");
     let report = read(
@@ -35,7 +41,7 @@ fn unreadable_history_does_not_discard_bookmarks_or_change_the_source() {
 
 #[test]
 fn arc_saved_sidebar_excludes_transient_and_archived_tabs() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = fixture();
     let root = temp.path().join("Arc");
     fs::create_dir(&root).unwrap();
     let data = serde_json::json!({"sidebar":{"containers":[{"items":[
@@ -52,7 +58,7 @@ fn arc_saved_sidebar_excludes_transient_and_archived_tabs() {
 
 #[test]
 fn legacy_safari_history_plist() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = fixture();
     let root = temp.path().join("Apple Computer/Safari");
     fs::create_dir_all(&root).unwrap();
     plist::to_file_xml(
@@ -89,7 +95,7 @@ fn chromium_profiles_on_both_platforms_read_json_and_history() {
             ],
         ),
     ] {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = fixture();
         let base = temp.path();
         for folder in folders {
             let root = base.join(folder).join("Profile 2");
@@ -117,7 +123,7 @@ fn chromium_profiles_on_both_platforms_read_json_and_history() {
 
 #[test]
 fn firefox_places_keeps_bookmarks_separate_from_history() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = fixture();
     let root = temp
         .path()
         .join("Mozilla/Firefox/Profiles/a.default-release");
@@ -139,7 +145,7 @@ fn firefox_places_keeps_bookmarks_separate_from_history() {
 
 #[test]
 fn sqlite_reads_committed_wal_on_private_copy_and_cleans_up() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = fixture();
     let path = temp.path().join("History");
     let db = Connection::open(&path).unwrap();
     db.execute_batch(
@@ -176,7 +182,7 @@ fn sqlite_reads_committed_wal_on_private_copy_and_cleans_up() {
 
 #[test]
 fn safari_binary_plist_and_history_visits() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = fixture();
     let root = temp.path().join("Safari");
     fs::create_dir(&root).unwrap();
     plist::to_file_binary(root.join("Bookmarks.plist"),&serde_json::json!({
@@ -235,10 +241,168 @@ fn recursive_parsers_enforce_depth_limit() {
 
 #[test]
 fn copy_bounded_and_snapshot_reject_oversized_or_directory_sources() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = fixture();
     let src = temp.path().join("src.bin");
     let dst = temp.path().join("dst.bin");
     fs::write(&src, b"abcdef").unwrap();
     assert!(copy_bounded(&src, &dst, 5).is_err());
     assert!(snapshot(temp.path(), |_| Ok(())).is_err());
+}
+
+fn bookmarks(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("Bookmarks"),
+        r#"{"roots":{"bar":{"children":[{"url":"https://saved.test"}]}}}"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn named_chrome_profiles_and_channels() {
+    for mac in [true, false] {
+        let tmp = fixture();
+        let data = tmp.path();
+        let base = if mac {
+            data.join("Application Support")
+        } else {
+            data.to_owned()
+        };
+        let chrome = base.join(if mac {
+            "Google/Chrome"
+        } else {
+            "Google/Chrome/User Data"
+        });
+        bookmarks(&chrome.join("Default"));
+        bookmarks(&chrome.join("Profile 3"));
+        fs::write(chrome.join("Local State"), r#"{"profile":{"info_cache":{"Default":{"name":"Work"},"../escape":{"name":"Other"}}}}"#).unwrap();
+        fs::write(
+            chrome.join("Profile 3/Preferences"),
+            r#"{"profile":{"name":"Home"}}"#,
+        )
+        .unwrap();
+        for path in [
+            "Google/Chrome Beta",
+            if mac {
+                "Google/Chrome Canary"
+            } else {
+                "Google/Chrome SxS"
+            },
+            "Chromium",
+        ] {
+            bookmarks(
+                &base
+                    .join(path)
+                    .join(if mac { "Default" } else { "User Data/Default" }),
+            );
+        }
+        let profiles = scan(data, data, mac);
+        assert_eq!(profiles.len(), 5);
+        assert!(profiles[0].label.ends_with("Work"));
+        assert!(profiles[1].label.ends_with("Home"));
+        assert!(profiles
+            .iter()
+            .all(|p| p.bookmarks && p.bookmark_count == 1 && !p.history));
+    }
+}
+
+#[test]
+fn vivaldi_opera_gx_orion_and_dia_layouts() {
+    for mac in [true, false] {
+        let tmp = fixture();
+        let data = tmp.path();
+        let roaming = data.join("roaming");
+        let base = if mac {
+            data.join("Application Support")
+        } else {
+            data.to_owned()
+        };
+        for path in ["Vivaldi", "Orion", "Dia"] {
+            bookmarks(&base.join(path).join(if mac && path != "Dia" {
+                "Default"
+            } else {
+                "User Data/Default"
+            }));
+        }
+        if mac {
+            bookmarks(&base.join("com.operasoftware.Opera"));
+            bookmarks(&base.join("com.operasoftware.OperaGX/Default"));
+        } else {
+            bookmarks(&roaming.join("Opera Software/Opera Stable"));
+            bookmarks(&roaming.join("Opera Software/Opera GX Stable/Default"));
+        }
+        let profiles = scan(data, &roaming, mac);
+        assert_eq!(profiles.len(), 5);
+        for name in ["Vivaldi", "Opera", "Opera GX", "Orion", "Dia"] {
+            assert!(profiles
+                .iter()
+                .any(|p| p.label.starts_with(&format!("{name} ")) && p.bookmark_count == 1));
+        }
+    }
+}
+
+#[test]
+fn zen_ini_names_and_independent_snapshot_capabilities() {
+    for mac in [true, false] {
+        let tmp = fixture();
+        let data = tmp.path();
+        let roaming = data.join("roaming");
+        let base = if mac {
+            data.join("Application Support/zen")
+        } else {
+            roaming.join("zen")
+        };
+        let root = base.join("Profiles/random");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(base.join("profiles.ini"),"[Profile0]\nName=Research\nIsRelative=1\nPath=Profiles/random\n[Profile1]\nName=Escape\nPath=../../outside\n").unwrap();
+        let places = root.join("places.sqlite");
+        let db = Connection::open(&places).unwrap();
+        db.execute_batch(
+            "CREATE TABLE moz_places(id,url,title,last_visit_date);
+            INSERT INTO moz_places VALUES(1,'https://zen.test','Visit',2);",
+        )
+        .unwrap();
+        let p = scan(data, &roaming, mac).pop().unwrap();
+        assert!(p.label.ends_with("Research") && !p.bookmarks && p.history_count == 1);
+        db.execute_batch(
+            "CREATE TABLE moz_bookmarks(id,fk,type,title);
+            INSERT INTO moz_bookmarks VALUES(1,1,1,'Saved');",
+        )
+        .unwrap();
+        drop(db);
+        let before = fs::read(&places).unwrap();
+        let p = scan(data, &roaming, mac).pop().unwrap();
+        assert_eq!((p.bookmark_count, p.history_count), (1, 1));
+        assert_eq!(before, fs::read(places).unwrap());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn unavailable_safari_never_claims_readable_data() {
+    let tmp = fixture();
+    fs::create_dir(tmp.path().join("Safari")).unwrap();
+    let p = scan(tmp.path(), tmp.path(), true).pop().unwrap();
+    assert!(!p.bookmarks && !p.history);
+}
+
+#[test]
+#[ignore = "explicit read-only local browser inventory"]
+fn browser_inventory() {
+    println!("{}", serde_json::to_string(&detect()).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_parent_replaced_with_link_is_rejected_on_rescan_and_import() {
+    let tmp = fixture();
+    let base = tmp.path();
+    let chrome = base.join("Application Support/Google/Chrome");
+    bookmarks(&chrome.join("Default"));
+    let profile = scan(base, base, true).pop().unwrap();
+    let moved = base.join("outside");
+    fs::rename(&chrome, &moved).unwrap();
+    std::os::unix::fs::symlink(moved, chrome).unwrap();
+    assert!(profile.bookmarks().is_err());
+    assert!(scan(base, base, true).is_empty());
 }

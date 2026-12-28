@@ -92,6 +92,7 @@
   border-radius: 6px; color: var(--ink); background: linear-gradient(light-dark(#ffffffc9, #ffffff23), light-dark(#ffffff73, #ffffff0f));
   box-shadow: inset 0 1px var(--stroke-top), inset 0 0 0 var(--hair) var(--stroke-slab), 0 1px 1px var(--shadow);
 }
+.migration small { margin-left: 6px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums }
 .migration .reference { font-size: 15px; min-height: 46px }
 .migration .destination, .migration select { font-weight: var(--fw); color: var(--muted); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; max-width: min(260px, 41cqi) }
 /* A value with a chevron, on the same right edge as every other value. */

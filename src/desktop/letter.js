@@ -124,15 +124,15 @@ const letterUI = (() => {
       e.preventDefault();
       go();
     };
-    // Everything on the last page belongs to its one field.
+    importPanel.setup(pages[LAST]);
     pages[LAST].onpointerdown = (e) => {
-      if (e.target === input) return;
+      if (e.target === input || e.target.closest(".setup-import")) return;
       e.preventDefault();
       input.focus({ preventScroll: true });
     };
     input.oninput = () => say();
     node.addEventListener("keydown", (e) => {
-      if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.target.closest(".setup-import") || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.key === "Tab" || e.key.startsWith("Arrow")) node.classList.add("keys");
       const button = e.target.closest("button:not([role=radio])");
       if (e.key === "Enter" && !button && e.target !== input) {
@@ -395,6 +395,7 @@ const letterUI = (() => {
   }
   function hide() {
     if (!shown || !node) return;
+    importPanel.leaveSetup();
     shown = open = false;
     clearTimeout(timer);
     clearPreview();
