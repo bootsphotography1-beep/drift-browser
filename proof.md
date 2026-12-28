@@ -703,3 +703,38 @@ Branch `fix/floe-passkey-webauthn-support-2026-12-28` from `origin/staging` at `
 - Debug builds and `cargo clippy --locked --all-targets -- -D warnings` passed on both systems. `cargo test --locked` passed 203 on Mac (1 ignored) and 190 on Windows (2 ignored). The ignored Windows `webview_privacy` test passed separately. Formatting passed.
 
 Not checked: completing OpenAI's account-specific challenge, an Apple-approved profile, real Touch ID, system password, iCloud Keychain sync, a physical security key, Windows Hello enrollment or PIN, a Safari sign-in, Google's account-specific second step, or release builds. Sites that only test for the API can offer an unusable option on unprovisioned Macs. See [Apple's signing requirements and the fallback](docs/architecture.md#edit-keys-and-passkeys-on-macos).
+
+## Rapid search, 28 December 2026
+
+The largest measured typing cost was the command palette. A broad prefix matched hundreds of split actions. Each reply rebuilt every button and icon, then selected a row by walking all buttons and forcing layout. The palette now caches normalized commands for one opening, renders a window of options and keeps unchanged hits. Keyboard navigation still reaches the entire list. New Tab search keeps focus when a background pin closes.
+
+The original host matched local history in memory, lowercased every entry and sorted all hits on the event loop. Separate imported-history requests could spawn overlapping SQLite scans. A window now has one worker with cached lowercase history, bounded stable ranking, cancellation during matching and a 100 ms idle delay before imported history. SQLite checks cancellation every 512 VM operations. The host and chrome reject stale replies. The SQLite read-only, no-follow and untrusted-schema protections remain in place.
+
+Navigation previously serialized and wrote the full session, pins and history synchronously. The worker retains the latest pending session snapshot and records visits separately with their original owner. Writes coalesce over 80 ms and drain on normal close. A crash can lose pending changes. Page metadata updates now refresh the affected tab, address and shield without redoing the whole tab layout. The blocking rules, CSP, command channel, password detector, keychain and session URL sanitization are unchanged.
+
+### Windows release measurements
+
+Compare two release builds with their matching x64 WebView2Loader.dll using
+`uv run --with psutil --with websocket-client python tools/rapid_search.py BEFORE.exe AFTER.exe --runs 3`.
+The baseline was `416d278` from origin/staging. The harness alternates order with fresh temporary profiles, 1,500 history pages, 250 searches, 200 pins and 50,000 imported rows. Times are milliseconds, median / p95 using the existing perf.py summary. Each build ran 30 bursts per field (14 synthetic input events spaced by a requested 12 ms) and 60 consecutive loopback navigations.
+
+| Measurement | Baseline | Patched |
+| --- | ---: | ---: |
+| Last address edit to list update | 4.95 / 6.0 | 4.0 / 7.3 |
+| Last palette edit to list update | 17.8 / 26.1 | 2.25 / 2.9 |
+| Address reply handler, 420 calls | 0.8 / 4.1 | 0.4 / 3.4 |
+| Palette reply handler, 420 calls | 14.0 / 26.8 | 0.3 / 1.6 |
+| Go to matching local result title, URL and load completion | 69.52 / 93.85 | 49.45 / 60.12 |
+| Full chrome render duration | 7.1 / 14.5 | 2.15 / 3.1 |
+| Full chrome renders per 60 navigations | 240 | 60 |
+| Replies for 32 edits in one JavaScript turn | 32 | 1 |
+
+Address p95 increased 1.3 ms. The spaced edits still received 420 replies per field. Only edits queued in the same turn are combined by chrome. Input timings end at DOM update, and navigation includes driver polling. The harness also verifies the last query wins, palette keyboard wrap, imported results and final history/session state after exit.
+
+### Checks
+
+- Windows `cargo test --locked` passed 119 library and 74 binary tests. The separately run `cargo test --locked --test webview_privacy -- --ignored` passed the callback privacy check.
+- Apple silicon macOS `cargo test --locked` passed 121 library, 83 binary and 1 WebKit rules test.
+- Both machines passed `cargo clippy --all-targets --locked -- -D warnings`. Windows also passed formatting, JS syntax, Ruff and `tools/perf.py --autocomplete --migration --address --pins --shield` on the release build. The real browser inventory test stayed ignored on both machines.
+
+Not checked: Mac UI timings or GPU frame capture, live search engines, screen readers, real user profiles and crash recovery during the write window.

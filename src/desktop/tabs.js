@@ -354,6 +354,10 @@ function makeCell(id) {
   c.tile.append(glyph("split"));
   c.tile.className = "act tile";
   c.close = button("", () => send({ close: id }));
+  // Closing a background pin mustn't take the cursor out of New Tab search.
+  c.close.onmousedown = e => {
+    if (e.button === 0 && id !== state.active && document.activeElement.matches(".start input")) e.preventDefault();
+  };
   c.close.append(glyph("close"));
   c.close.className = "act close";
   c.select.onauxclick = (e) => {
@@ -648,8 +652,18 @@ let listKey = "",
   geometry;
 function renderTabs() {
   if (drag?.moved) return;
-  const key = JSON.stringify([state.current, state.tabs, state.folders, state.active, state.splits, arranged, iconNow()]);
-  if (key === listKey) return;
+  // Loading, title and icon updates don't move a tab. Keep scroll, focus
+  // and in-progress glides intact instead of measuring the whole strip.
+  const key = JSON.stringify([state.current, state.tabs.map(t => [t.id, t.folder, t.pinned]),
+    state.folders, state.active, state.splits, arranged, iconNow()]);
+  if (key === listKey) {
+    for (const tab of state.tabs) {
+      const c = cells.get(tab.id), old = c?.tab;
+      if (old && (old.title !== tab.title || old.url !== tab.url || old.icon !== tab.icon ||
+          old.loading !== tab.loading || old.asleep !== tab.asleep)) fillCell(c, tab);
+    }
+    return;
+  }
   listKey = key;
   tabDirty = true;
   const first = listSpace === undefined,

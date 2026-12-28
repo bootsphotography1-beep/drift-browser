@@ -54,9 +54,32 @@ fn history_is_durable_searchable_and_deduplicated_by_container() {
     assert_eq!(work.save_history(links()).unwrap(), 1);
     work.remove().unwrap();
     assert!(!work.exists());
-    assert_eq!(personal.search("SITE").unwrap().len(), 1);
-    assert_eq!(personal.search("example").unwrap()[0].title, "Site");
-    assert!(personal.search("%").unwrap().is_empty());
+    assert_eq!(personal.search("SITE", || false).unwrap().len(), 1);
+    assert_eq!(
+        personal.search("example", || false).unwrap()[0].title,
+        "Site"
+    );
+    assert!(personal.search("%", || false).unwrap().is_empty());
+}
+
+#[test]
+fn cancelled_full_scan_stops_and_next_search_can_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::for_profile(None).unwrap();
+    store.path = temp.path().canonicalize().unwrap().join("search.sqlite");
+    let pages = (0..500)
+        .map(|i| Link::new(&format!("https://example.test/{i}"), "Page").unwrap())
+        .collect();
+    store.save_history(pages).unwrap();
+    let error = store.search("missing", || true).unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<rusqlite::Error>()
+            .unwrap()
+            .sqlite_error_code(),
+        Some(rusqlite::ErrorCode::OperationInterrupted)
+    );
+    assert_eq!(store.search("page", || false).unwrap().len(), 8);
 }
 
 #[test]
@@ -82,7 +105,7 @@ fn store_remove_cleans_sidecars_and_search_bounds_query() {
         .save_history(vec![Link::new("https://example.org/", "Example").unwrap()])
         .unwrap();
     let long_query = "a".repeat(MAX_URL_BYTES + 1);
-    assert!(store.search(&long_query).unwrap().is_empty());
+    assert!(store.search(&long_query, || false).unwrap().is_empty());
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut p = store.path.as_os_str().to_owned();
         p.push(suffix);

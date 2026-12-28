@@ -4,7 +4,8 @@ use floe::model::{Browser, TabId, Workspace};
 use preferences::Search;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
     fs, io,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -21,6 +22,8 @@ struct Entry {
     title: String,
     visits: u32,
     last: u64,
+    #[serde(skip)]
+    folded: OnceCell<(String, String)>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -29,9 +32,31 @@ struct Book {
     searches: Vec<Entry>,
 }
 
+// Keep the URL and owner at the time of the event, even if several page
+// changes share one pending session snapshot.
+pub(super) struct Visit {
+    profile: Profile,
+    tab: floe::model::Tab,
+    finished: bool,
+}
+
+impl Visit {
+    pub fn capture(model: &Browser, id: TabId, finished: bool) -> Option<Self> {
+        model.workspaces.iter().find_map(|w| {
+            let tab = w.tabs.iter().find(|t| t.id == id)?;
+            Some(Self {
+                profile: w.profile,
+                tab: tab.clone(),
+                finished,
+            })
+        })
+    }
+}
+
 pub struct History {
     directory: Option<PathBuf>,
     books: HashMap<Profile, Book>,
+    dirty: HashSet<Profile>,
 }
 
 #[derive(Serialize, Debug)]
@@ -81,6 +106,7 @@ fn record(entries: &mut Vec<Entry>, value: &str, title: &str, limit: usize) {
             title: title.chars().take(256).collect(),
             visits: visits.saturating_add(1),
             last: now(),
+            folded: OnceCell::new(),
         },
     );
     entries.truncate(limit);
@@ -98,6 +124,7 @@ impl History {
         let mut history = Self {
             directory,
             books: HashMap::new(),
+            dirty: HashSet::new(),
         };
         for ws in &model.workspaces {
             let Some(path) = history.path(ws.profile) else {
@@ -138,7 +165,14 @@ impl History {
         }
     }
 
+    pub fn flush(&mut self) {
+        for profile in std::mem::take(&mut self.dirty) {
+            self.save(profile);
+        }
+    }
+
     pub fn forget(&mut self, profile: [u8; 16]) {
+        self.dirty.remove(&Some(profile));
         self.books.remove(&Some(profile));
         if let Some(path) = self.path(Some(profile)) {
             if let Err(err) = fs::remove_file(path) {
@@ -156,18 +190,15 @@ impl History {
             "",
             MAX_SEARCHES,
         );
-        self.save(profile);
+        self.dirty.insert(profile);
     }
 
-    // Background loads belong to the tab's owner, even after a workspace switch.
-    pub fn page(&mut self, model: &Browser, id: TabId, finished: bool) {
-        let Some((profile, tab)) = model
-            .workspaces
-            .iter()
-            .find_map(|w| w.tabs.iter().find(|t| t.id == id).map(|t| (w.profile, t)))
-        else {
-            return;
-        };
+    pub fn page(&mut self, visit: Visit) {
+        let Visit {
+            profile,
+            tab,
+            finished,
+        } = visit;
         let pages = &mut self.books.entry(profile).or_default().pages;
         if finished {
             if !page_url(&tab.url) {
@@ -184,31 +215,41 @@ impl History {
                 return;
             }
             entry.title = title;
+            entry.folded.take();
         }
-        self.save(profile);
+        self.dirty.insert(profile);
     }
 
-    pub fn suggest<'a>(&'a self, ws: &'a Workspace, query: &str) -> Vec<Suggestion<'a>> {
+    pub fn suggest<'a>(
+        &'a self,
+        ws: &'a Workspace,
+        query: &str,
+        stale: impl Fn() -> bool,
+    ) -> Vec<Suggestion<'a>> {
         let q = query.trim().to_lowercase();
         if q.is_empty() || q.len() > 8192 {
             return vec![];
         }
-        let tabs = || ws.tabs.iter().filter(|t| t.id != ws.active);
+        let tabs = || {
+            ws.tabs
+                .iter()
+                .take_while(|_| !stale())
+                .filter(|t| t.id != ws.active)
+        };
         let mut results = Vec::new();
         if let Some(book) = self.books.get(&ws.profile) {
             let time = now();
             for (entries, search, limit) in [(&book.pages, false, 5), (&book.searches, true, 3)] {
-                let mut hits: Vec<_> = entries
-                    .iter()
-                    .filter_map(|e| {
-                        let quality = matching(&q, &e.title, &e.value)?;
-                        let days = time.saturating_sub(e.last) / 86400;
-                        let score = 32 * u64::from(e.visits.clamp(1, 32)) / (1 + days);
-                        Some(((quality, score, e.last), e))
-                    })
-                    .collect();
-                hits.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
-                for (_, e) in hits.into_iter().take(limit) {
+                let hits = entries.iter().take_while(|_| !stale()).filter_map(|e| {
+                    let (title, value) = e
+                        .folded
+                        .get_or_init(|| (e.title.to_lowercase(), e.value.to_lowercase()));
+                    let quality = matching(&q, title, value)?;
+                    let days = time.saturating_sub(e.last) / 86400;
+                    let score = 32 * u64::from(e.visits.clamp(1, 32)) / (1 + days);
+                    Some(((quality, score, e.last), e))
+                });
+                for (_, e) in best(hits, limit) {
                     // Offer one destination even if the visited page is still open.
                     let tab = tabs().find(|t| t.url == e.value).map(|t| t.id);
                     results.push(Suggestion {
@@ -224,12 +265,18 @@ impl History {
                 }
             }
         }
-        let mut open: Vec<_> = tabs()
+        let open = tabs()
             .filter(|t| !results.iter().any(|s| s.tab == Some(t.id)))
-            .filter_map(|t| Some(((matching(&q, &t.title, &t.url)?, t.pinned), t)))
-            .collect();
-        open.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
-        results.extend(open.into_iter().take(3).map(|(_, t)| Suggestion {
+            .filter_map(|t| {
+                Some((
+                    (
+                        matching(&q, &t.title.to_lowercase(), &t.url.to_lowercase())?,
+                        t.pinned,
+                    ),
+                    t,
+                ))
+            });
+        results.extend(best(open, 3).into_iter().map(|(_, t)| Suggestion {
             title: &t.title,
             value: &t.url,
             search: false,
@@ -239,6 +286,20 @@ impl History {
     }
 }
 
+// Keep the first entries on ties, just like a stable descending sort.
+fn best<K: Ord, T>(candidates: impl Iterator<Item = (K, T)>, limit: usize) -> Vec<(K, T)> {
+    let mut hits = Vec::with_capacity(limit + 1);
+    for hit in candidates {
+        let pos = hits.partition_point(|(key, _)| key >= &hit.0);
+        if pos < limit {
+            hits.insert(pos, hit);
+            hits.truncate(limit);
+        }
+    }
+    hits
+}
+
+// All three inputs are already case folded.
 fn matching(query: &str, title: &str, value: &str) -> Option<u8> {
     let score = |text: &str| {
         if text == query {
@@ -267,7 +328,7 @@ fn matching(query: &str, title: &str, value: &str) -> Option<u8> {
         let mut chars = bare.chars();
         query.chars().all(|c| chars.any(|v| v == c)).then_some(1)
     };
-    score(&title.to_lowercase()).max(score(&value.to_lowercase()))
+    score(title).max(score(value))
 }
 
 #[cfg(test)]
@@ -287,23 +348,62 @@ mod tests {
         history.search(profile, "floe glass");
         history.search(profile, "floe glass");
         model.switch(personal);
-        history.page(&model, id, true);
+        history.page(Visit::capture(&model, id, true).unwrap());
         model.tab_mut(id).unwrap().title = "Floe guide".into();
-        history.page(&model, id, false);
+        history.page(Visit::capture(&model, id, false).unwrap());
+        history.flush();
         let mut history = History::open(Some(dir.clone()), &model);
-        assert!(history.suggest(model.current(), "floe").is_empty());
+        assert!(history
+            .suggest(model.current(), "floe", || false)
+            .is_empty());
         model.switch(work);
-        let hits = history.suggest(model.current(), "floe");
+        let hits = history.suggest(model.current(), "floe", || false);
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].title, "Floe guide");
         assert_eq!(hits[1].value, "floe glass");
         assert!(hits[1].search);
         assert_eq!(history.books[&profile].pages[0].visits, 1);
         assert_eq!(history.books[&profile].searches[0].visits, 2);
+        history.search(profile, "still pending");
         history.forget(profile.unwrap());
-        assert!(history.suggest(model.current(), "floe").is_empty());
+        history.flush();
+        assert!(history
+            .suggest(model.current(), "floe", || false)
+            .is_empty());
         assert!(!history.path(profile).unwrap().exists());
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn queued_visit_keeps_its_url_and_late_titles_refresh_the_index() {
+        let mut model = Browser::default();
+        let mut history = History::open(None, &model);
+        let id = model.new_tab("https://one.test/".into());
+        model.tab_mut(id).unwrap().title = "Ocean".into();
+        let first = Visit::capture(&model, id, true).unwrap();
+        model.tab_mut(id).unwrap().title = "Île".into();
+        let title = Visit::capture(&model, id, false).unwrap();
+        model.tab_mut(id).unwrap().url = "https://two.test/".into();
+        history.page(first);
+        assert_eq!(history.suggest(model.current(), "ocean", || false).len(), 1);
+        history.page(title);
+        assert!(history
+            .suggest(model.current(), "ocean", || false)
+            .is_empty());
+        assert_eq!(
+            history.suggest(model.current(), "île", || false)[0].value,
+            "https://one.test/"
+        );
+        assert!(history.suggest(model.current(), "île", || true).is_empty());
+    }
+
+    #[test]
+    fn capped_ranking_keeps_original_order_for_ties() {
+        let candidates = [(1, 'a'), (2, 'b'), (2, 'c'), (2, 'd'), (3, 'e')];
+        assert_eq!(
+            best(candidates.into_iter(), 3),
+            [(3, 'e'), (2, 'b'), (2, 'c')]
+        );
     }
 
     #[test]
@@ -311,11 +411,11 @@ mod tests {
         assert_eq!(matching("rust", "", "https://www.rust-lang.org"), Some(3));
         assert_eq!(matching("h", "", "https://floe.dev"), None);
         assert_eq!(matching("https://flo", "", "https://floe.dev"), Some(3));
-        assert_eq!(matching("rust", "The Rust Book", ""), Some(2));
-        assert_eq!(matching("rstd", "Rust docs", ""), Some(1));
-        assert_eq!(matching("rd", "Rust docs", ""), None);
-        assert_eq!(matching("dtsr", "Rust docs", ""), None);
-        assert_eq!(matching("rust", "Rust", ""), Some(4));
+        assert_eq!(matching("rust", "the rust book", ""), Some(2));
+        assert_eq!(matching("rstd", "rust docs", ""), Some(1));
+        assert_eq!(matching("rd", "rust docs", ""), None);
+        assert_eq!(matching("dtsr", "rust docs", ""), None);
+        assert_eq!(matching("rust", "rust", ""), Some(4));
     }
 
     #[test]
@@ -333,7 +433,7 @@ mod tests {
         }
         pages[0].last -= 10 * 86400;
         record(pages, "https://other.test/rust", "", 10);
-        let hits = history.suggest(model.current(), "RuSt");
+        let hits = history.suggest(model.current(), "RuSt", || false);
         assert_eq!(hits.len(), 6);
         assert_eq!(hits[0].tab, Some(open));
         assert!(hits[1].value.ends_with("recent"));
@@ -341,7 +441,7 @@ mod tests {
         assert!(hits[3].value.ends_with("/rust"));
         assert!(hits[4].search);
         assert_eq!(hits[5].tab, Some(pinned));
-        assert!(history.suggest(model.current(), " ").is_empty());
+        assert!(history.suggest(model.current(), " ", || false).is_empty());
     }
 
     #[test]

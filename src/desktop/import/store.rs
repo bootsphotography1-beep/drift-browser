@@ -88,7 +88,11 @@ impl Store {
         Ok(count)
     }
 
-    pub(super) fn search(&self, query: &str) -> Result<Vec<Link>> {
+    pub(in crate::desktop) fn search(
+        &self,
+        query: &str,
+        cancelled: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<Vec<Link>> {
         if query.is_empty() || query.len() > MAX_URL_BYTES {
             return Ok(Vec::new());
         }
@@ -101,6 +105,8 @@ impl Store {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+        db.busy_timeout(std::time::Duration::ZERO)?;
+        db.progress_handler(512, Some(cancelled))?;
         let mut stmt = db.prepare(
             "SELECT url,title FROM history
              WHERE instr(lower(url),lower(?1)) OR instr(lower(title),lower(?1))
