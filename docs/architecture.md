@@ -8,8 +8,14 @@ Each window has a local chrome view, zero to four visible page views, and one op
 
 - The local document allows one initial navigation. WebView2 reports its in-memory HTML as a data URL. The local content security policy forbids network assets, frames, forms and base URL changes. Tab titles and labels go into text nodes. Only local documents can submit browser commands.
 - Native callbacks post events to Tao. A page can report only document readiness, its arrival on screen, focus, scroll, media activity and possible edits. Treat these as untrusted hints. A report is scoped to its source tab. A hidden view cannot take focus. Remote documents never receive the local command handler.
-- Navigation accepts HTTP and HTTPS without embedded credentials. Explicit searches use Google unless Settings names Bing, DuckDuckGo or Brave. floe sends no suggestions while typing. A page can open a window only for a click or a key press. The engine owns certificates, site storage, process isolation and web compatibility. Each container has a dedicated persistent profile.
+- Navigation accepts HTTP and HTTPS without embedded credentials. Explicit searches use Google unless Settings names Bing, DuckDuckGo or Brave. Typing queries only the local Rust host. Search engines receive terms on submission. A page can open a window only for a click or a key press. The engine owns certificates, site storage, process isolation and web compatibility. Each container has a dedicated persistent profile.
 - The library contains state and policy modules. A workspace always has a tab. Each workspace owns one to four distinct visible tab IDs including the active tab, and any number of splits. A tab is in one split at most. Selecting a tab of a split shows the whole split, and any other tab has the window to itself. A new tab therefore opens alone and the split stays in the list as it was. Closing a tab of a split leaves the rest of it, and a split that is down to one tab is none. Closing the last tab creates a fresh blank tab. Pins affect presentation within a workspace.
+
+### Local autocomplete
+
+The sidebar, New Tab and command palette share a listbox. The host checks the active workspace and tab for each request. The field discards replies from previous edits or sessions. Results match titles and URLs by exact text, prefix, substring or ordered abbreviation. Frequency and recency break ties. An open page can be selected directly from its history row.
+
+Completed HTTP(S) visits and submitted searches are stored in plain JSON beside preferences. Personal uses `history.json` and isolated containers use `history-<profile UUID>.json`. Each keeps the latest 1,500 distinct URLs and 250 distinct queries. Removing a container deletes its history file. For Windows coverage run `uv run --with psutil --with websocket-client python tools/perf.py --autocomplete` after a release build.
 
 ### Windows opened by a page
 

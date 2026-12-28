@@ -89,8 +89,7 @@ window.cycleSidebar = () => {
   clearTimeout(hoverTimer);
   railMode = railMode === "wide" ? "hover" : "wide";
   hovering = false;
-  mode = "";
-  address.blur();
+  dismiss();
   containers.close();
   downloads.close();
   menus.close();
@@ -661,6 +660,7 @@ function drawPages(side, wide) {
     place(boxes);
   }
   drawZone();
+  positionSuggestions();
   const mx = (main.w * splitX.value) / UNIT,
     my = (main.h * splitY.value) / UNIT,
     [cols, rows] = seams.map((s) => s || [0, 2]),

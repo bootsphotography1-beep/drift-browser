@@ -198,6 +198,7 @@ function startPage(id) {
   const form = page.querySelector("form");
   form.prepend(glyph("search"));
   ice(form, { band: 17, bend: 30 });
+  autocomplete(input);
   input.onfocus = () => { if (state.active !== id) send({select:id}); };
   form.onsubmit = e => {
     e.preventDefault();

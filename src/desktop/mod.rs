@@ -11,6 +11,7 @@ use windows as platform;
 
 mod canvas;
 mod downloads;
+mod history;
 mod icons;
 #[cfg_attr(windows, path = "windows_gust.rs")]
 #[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
@@ -193,6 +194,7 @@ enum Command {
     Workspace(u64),
     AddWorkspace(String, Option<String>),
     Go(String),
+    Suggest(u64, u64, TabId, bool, String),
     Back,
     Forward,
     Reload,
@@ -589,6 +591,7 @@ struct Shell {
     window: Window,
     proxy: Proxy,
     model: Browser,
+    history: history::History,
     auto_load_pins: HashSet<TabId>,
     idle: Idle,
     sound: Sound,
@@ -1365,6 +1368,7 @@ impl Shell {
         if !matches!(
             command,
             Command::Layout(_)
+                | Command::Suggest(..)
                 | Command::ShowPalette
                 | Command::Palette
                 | Command::DarkMode(_)
@@ -1588,6 +1592,7 @@ impl Shell {
                             self.proxy.clone(),
                         )?;
                         self.model.remove_workspace(id);
+                        self.history.forget(profile);
                         self.sync()?;
                     }
                 }
@@ -1715,11 +1720,30 @@ impl Shell {
                     }
                 }
             }
+            Command::Suggest(request, workspace, active, floating, query) => {
+                let ws = self.model.current();
+                if ws.id != workspace || ws.active != active {
+                    return Ok(());
+                }
+                let view = if floating {
+                    let Some(palette) = self.palette.as_ref().filter(|p| p.shown && p.ready) else {
+                        return Ok(());
+                    };
+                    &palette.view
+                } else {
+                    &self.chrome
+                };
+                let hits = serde_json::to_string(&self.history.suggest(ws, &query))?;
+                view.evaluate_script(&format!("window.receiveSuggestions({request},{hits})"))?;
+            }
             Command::Go(text) => {
-                let Some(url) = address::resolve(&text, self.prefs.search) else {
+                let Some((url, terms)) = address::resolve_input(&text, self.prefs.search) else {
                     self.chrome.evaluate_script("window.invalidAddress()")?;
                     return Ok(());
                 };
+                if let Some(terms) = terms {
+                    self.history.search(self.model.current().profile, terms);
+                }
                 // Replaying the setup must not take over the page that was open.
                 let active = if self.setup && self.model.tab(active).is_some_and(|t| t.url != BLANK)
                 {
@@ -2022,6 +2046,9 @@ impl Shell {
             }
             Event::Title(_, title) if page.ready && !title.is_empty() => {
                 tab.title = title;
+                if !page.loading {
+                    self.history.page(&self.model, id, false);
+                }
                 self.persist()?;
                 if listed {
                     self.render()?;
@@ -2064,6 +2091,7 @@ impl Shell {
                     }
                 }
                 if finished {
+                    self.history.page(&self.model, id, true);
                     self.persist()?;
                 }
                 if listed {
@@ -2204,6 +2232,7 @@ fn new_shell(
         chrome,
         window,
         proxy,
+        history: history::History::load(&model),
         model,
         auto_load_pins,
         filter: Rc::new(Filter::default()),

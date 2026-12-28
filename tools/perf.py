@@ -804,6 +804,160 @@ def icons(exe, url):
     print("PASS own icon, globe without one, and both after a restart")
 
 
+@contextlib.contextmanager
+def search_palette(app):
+    app.js('send("palette")')
+
+    def palette():
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{app.port}/json/list"
+        ) as response:
+            return next(
+                (
+                    x["webSocketDebuggerUrl"]
+                    for x in json.load(response)
+                    if x["title"] == "floe" and x["webSocketDebuggerUrl"] != app.link
+                ),
+                None,
+            )
+
+    link = wait_for(palette)
+    primary = app.ws
+    app.ws = websocket.create_connection(link, suppress_origin=True, timeout=5)
+    app.check(
+        "typeof mode!=='undefined' && mode==='commands' && address===document.activeElement"
+    )
+    try:
+        yield
+    finally:
+        app.ws.shutdown()
+        app.ws = primary
+
+
+def autocomplete(exe, url):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        root = Path(folder)
+        history = root / "floe" / "history.json"
+        history.parent.mkdir()
+        # No remote engine is contacted. Use a saved search and an actual
+        # HTTP visit so the same query exercises both paths.
+        term = "fixture search"
+
+        def entry(value):
+            return {"value": value, "title": "", "last": 1, "visits": 1}
+
+        history.write_text(
+            json.dumps(
+                {
+                    "pages": [entry(f"https://example.test/{i}") for i in range(1499)],
+                    "searches": [entry(term)]
+                    + [entry(f"query {i}") for i in range(249)],
+                }
+            )
+        )
+        app = App(exe, root, url)
+        try:
+            app.attach()
+            j = app.js
+            app.check("active().title==='Local fixture' && !active().loading")
+            wait_for(
+                lambda: any(
+                    p["value"] == url for p in json.loads(history.read_text())["pages"]
+                )
+            )
+            j('send("closeAll")')
+            app.check("state.tabs.length===1 && active().url==='about:blank'")
+            j("focusStart()")
+            app.check(
+                "document.activeElement.matches('.start input') && floeCurve.resting"
+            )
+            j("""(() => {
+                window.lookupTimes = [];
+                let start;
+                document.activeElement.addEventListener("input", () => {
+                    start = performance.now();
+                }, true);
+                const observer = new MutationObserver(() => {
+                    lookupTimes.push(performance.now() - start);
+                    if (lookupTimes.length === 4) observer.disconnect();
+                });
+                observer.observe($("results"), {childList:true});
+            })()""")
+            for n, letter in enumerate("fixt", 1):
+                app.rpc("Input.insertText", text=letter)
+                app.check(f"lookupTimes.length==={n}")
+            print(
+                "Input to list update in ms, 1500 URLs and 250 searches",
+                j("lookupTimes"),
+            )
+            app.check("editor?.ariaExpanded==='true' && rows.length===3")
+            assert j("rows[0][3]") == url
+            assert j("rows[1][3]") == term
+            app.check("getComputedStyle($('results')).opacity==='1'")
+            app.snap("target/autocomplete-start")
+            key(app, "ArrowDown", 40)
+            key(app, "ArrowDown", 40)
+            assert j("editor.getAttribute('aria-activedescendant')==='result-1'")
+            key(app, "Tab", 9)
+            assert j("editor.value") == term
+            key(app, "Escape", 27)
+            assert j(
+                "$('menu').inert && document.activeElement.matches('.start input')"
+            )
+            j("document.activeElement.select()")
+            app.rpc("Input.insertText", text="loc")
+            app.check("rows[0]?.[0]==='Local fixture'")
+            key(app, "ArrowDown", 40)
+            key(app, "ArrowDown", 40)
+            key(app, "ArrowUp", 38)
+            key(app, "Enter", 13, "\r")
+            app.check("active().title==='Local fixture' && !active().loading")
+            assert j("active().url") == url
+            print("PASS New Tab history, saved search, Tab, Escape, arrows and Enter")
+
+            page = j("state.active")
+            j('send({pin:state.active});send("new")')
+            app.check("active().url==='about:blank' && floeCurve.resting")
+            click(app, "#address")
+            app.rpc("Input.insertText", text="fixt")
+            app.check("rows[0]?.[2]==='Switch to tab' && editor===address")
+            app.check("getComputedStyle($('results')).opacity==='1'")
+            app.snap("target/autocomplete-sidebar")
+            click(app, "#result-0")
+            app.check(f"state.active==={page} && active().pinned && $('menu').inert")
+            print("PASS sidebar click switched to the existing pinned tab")
+
+            j('send("new")')
+            app.check("active().url==='about:blank'")
+            with search_palette(app):
+                app.rpc("Input.insertText", text="fixt")
+                app.check("rows[0]?.[2]==='Switch to tab' && index===0")
+                app.check("getComputedStyle(document.body).opacity==='1'")
+                app.snap("target/autocomplete-palette")
+                key(app, "Tab", 9)
+                assert j("address.value") == url
+                key(app, "Enter", 13, "\r")
+            app.check(f"state.active==={page}")
+            print("PASS palette Tab and Enter switch tabs")
+
+            click(app, "#address")
+            j("address.select()")
+            app.rpc("Input.insertText", text="fixt")
+            app.check("rows.length===3")
+            j('send({addWorkspace:["Test",null]})')
+            app.check("state.spaces.length===2 && active().url==='about:blank' && $('menu').inert")
+            assert j("!$('results').childElementCount")
+            j("focusStart()")
+            app.rpc("Input.insertText", text="fixt")
+            app.check("editor?.ariaExpanded==='true' && rows.length===1")
+            assert j("rows[0][1].go==='fixt'")
+            assert not app.errors, app.errors[:1]
+            print("PASS workspace switch hides previous URLs, searches and tabs")
+            app.close()
+        finally:
+            app.cleanup()
+
+
 def ui(exe, url):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app = App(exe, Path(folder), None, setup=True)
@@ -910,36 +1064,13 @@ def ui(exe, url):
             print(
                 "PASS settings glass, 3 pinned tiles, 480 ms CSS fade, real edge hover and page reclaim"
             )
-            j('send("palette")')
-
-            def palette():
-                with urllib.request.urlopen(
-                    f"http://127.0.0.1:{app.port}/json/list"
-                ) as response:
-                    return next(
-                        (
-                            x["webSocketDebuggerUrl"]
-                            for x in json.load(response)
-                            if x["title"] == "floe"
-                            and x["webSocketDebuggerUrl"] != app.link
-                        ),
-                        None,
-                    )
-
-            link = wait_for(palette)
-            primary = app.ws
-            app.ws = websocket.create_connection(link, suppress_origin=True, timeout=5)
-            app.check(
-                "typeof mode!=='undefined' && mode==='commands' && address===document.activeElement"
-            )
-            time.sleep(0.4)
-            app.snap("target/palette")
-            assert j(
-                "innerWidth<=680 && innerHeight<=292 && getComputedStyle(address).fontSize==='16px'"
-            )
-            j("finish()")
-            app.ws.shutdown()
-            app.ws = primary
+            with search_palette(app):
+                time.sleep(0.4)
+                app.snap("target/palette")
+                assert j(
+                    "innerWidth<=680 && innerHeight<=292 && getComputedStyle(address).fontSize==='16px'"
+                )
+                j("finish()")
             assert not app.errors, app.errors[:1]
             print("PASS compact focused search palette")
             time.sleep(0.35)
@@ -3499,6 +3630,7 @@ def main():
     parser.add_argument("--stress", action="store_true")
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--soak", type=int, default=130)
+    parser.add_argument("--autocomplete", action="store_true")
     parser.add_argument("--ui", action="store_true")
     parser.add_argument("--lifecycle", action="store_true")
     parser.add_argument("--setup", action="store_true")
@@ -3528,7 +3660,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, tiles, folders, arrival, passkeys, swipe, sound, downloads)
+        for f in (autocomplete, ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, tiles, folders, arrival, passkeys, swipe, sound, downloads)
         if getattr(args, f.__name__)
     ]
     if chosen:
