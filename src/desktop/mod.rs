@@ -678,17 +678,16 @@ impl Shell {
         let ears = platform::Ears::new(&view, route.clone(), id);
         let watch = downloads::listen(&view, &self.desk, route.clone(), from)?;
         platform::install(&view, self.filter.clone(), route, id)?;
-        Ok(Page {
-            opener,
-            restore: self.snapshots.get(&id).copied(),
-            ..Page::new(
-                view,
-                ears,
-                watch,
-                #[cfg(target_os = "macos")]
-                host,
-            )?
-        })
+        let mut page = Page::new(
+            view,
+            ears,
+            watch,
+            #[cfg(target_os = "macos")]
+            host,
+        )?;
+        page.opener = opener;
+        page.restore = self.snapshots.get(&id).copied();
+        Ok(page)
     }
 
     fn on_screen(&self, id: TabId) -> bool {
