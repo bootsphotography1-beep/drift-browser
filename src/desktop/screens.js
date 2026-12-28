@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const send = (value) => window.ipc.postMessage(JSON.stringify(value));
+const send = (value) => window.ipc.postMessage("__FLOE_CHANNEL__:" + JSON.stringify(value));
 const floating = document.body.classList.contains("palette");
 const primary = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
 let state, prefs = {};

@@ -99,6 +99,22 @@ impl Filter {
                 }));
             }
         }
+        // Append the transport policy after domain exceptions. Only exact
+        // loopback hosts can cancel the cleartext block.
+        // WebKit content blockers support a subset of regex syntax without
+        // alternation. Emit separate expressions for the schemes and hosts.
+        for scheme in ["http", "ws"] {
+            output.push(json!({
+                "trigger": {"url-filter": format!("^{scheme}://")},
+                "action": {"type": "block"}
+            }));
+            for host in ["localhost", r"127\.0\.0\.1", r"\[::1\]"] {
+                output.push(json!({
+                    "trigger": {"url-filter": format!("^{scheme}://{host}(:[0-9]+)?/")},
+                    "action": {"type": "ignore-previous-rules"}
+                }));
+            }
+        }
         serde_json::Value::Array(output).to_string()
     }
 }
@@ -217,7 +233,7 @@ mod tests {
         ));
         assert!(filter.rules.is_empty(), "{:?}", filter.rules);
         assert!(!filter.blocks("https://example.com/"));
-        assert_eq!(filter.webkit_rules(), "[]");
+        assert_eq!(filter.webkit_rules(), Filter::parse("").webkit_rules());
 
         let long_label = format!("||{}^", "a".repeat(64));
         assert!(Filter::parse(&long_label).rules.is_empty());
@@ -284,7 +300,18 @@ mod tests {
         let ads_pattern = webkit_pattern("ads.example.net");
         let allowed_pattern = webkit_pattern("allowed.example.com");
 
-        assert_eq!(rules.len(), 3);
+        assert_eq!(rules.len(), 11);
+        assert_eq!(rules[7]["trigger"]["url-filter"], "^ws://");
+        assert!(rules
+            .iter()
+            .all(|r| !r["trigger"]["url-filter"].as_str().unwrap().contains('|')));
+        assert_eq!(rules[3]["action"]["type"], "block");
+        assert_eq!(rules[3]["trigger"]["url-filter"], "^http://");
+        assert_eq!(rules[4]["action"]["type"], "ignore-previous-rules");
+        assert!(rules[4]["trigger"]["url-filter"]
+            .as_str()
+            .unwrap()
+            .ends_with("(:[0-9]+)?/"));
         assert_eq!(rules[0]["action"]["type"].as_str(), Some("block"));
         assert_eq!(rules[1]["action"]["type"].as_str(), Some("block"));
         assert_eq!(

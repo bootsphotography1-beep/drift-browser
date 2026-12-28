@@ -56,6 +56,7 @@ fn page_url(value: &str) -> bool {
     // A submitted search already has its own entry. Don't rank its results
     // page above the original terms or offer a stale engine-specific link.
     address::permitted(&url)
+        && !address::sensitive(&url)
         && !([
             Search::Google,
             Search::Bing,
@@ -102,7 +103,7 @@ impl History {
             let Some(path) = history.path(ws.profile) else {
                 continue;
             };
-            let Some(mut book) = fs::read(path)
+            let Some(mut book) = floe::storage::read(&path, 32 * 1024 * 1024)
                 .ok()
                 .and_then(|data| serde_json::from_slice::<Book>(&data).ok())
             else {
@@ -131,8 +132,8 @@ impl History {
         if let Some(path) = self.path(profile) {
             let write =
                 || session::write_atomic(&path, &serde_json::to_vec(&self.books[&profile])?);
-            if let Err(err) = write() {
-                eprintln!("floe: history save failed: {err}");
+            if write().is_err() {
+                eprintln!("floe: history save failed");
             }
         }
     }
@@ -142,7 +143,7 @@ impl History {
         if let Some(path) = self.path(Some(profile)) {
             if let Err(err) = fs::remove_file(path) {
                 if err.kind() != io::ErrorKind::NotFound {
-                    eprintln!("floe: history removal failed: {err}");
+                    eprintln!("floe: history removal failed");
                 }
             }
         }
@@ -346,6 +347,7 @@ mod tests {
     #[test]
     fn only_explicit_terms_and_permitted_documents() {
         for url in [
+            "https://example.org/callback?code=private",
             "file:///secret",
             "https://user:pass@host.test",
             "about:blank",

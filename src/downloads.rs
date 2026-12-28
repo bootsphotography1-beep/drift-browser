@@ -1,13 +1,14 @@
 //! What was downloaded, where it went and how far it got. Native code moves the
 //! bytes and reports here. Nothing in this module touches a web view.
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+#[cfg(test)]
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 /// How many entries the history keeps. Running downloads never fall off.
 const KEEP: usize = 50;
+/// Upper bound on persisted download history read from disk.
+const MAX_HISTORY_BYTES: u64 = 1024 * 1024;
 /// File systems stop at 255 bytes. Leave room for a number and `.crdownload`.
 const LONGEST: usize = 200;
 
@@ -114,12 +115,31 @@ impl Downloads {
 
     /// The saved history. What was still running when floe went away has failed.
     pub fn from_json(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() as u64 > MAX_HISTORY_BYTES {
+            return None;
+        }
         let mut items: Vec<Download> = serde_json::from_slice(bytes).ok()?;
         let mut seen = std::collections::HashSet::new();
-        items.retain(|d| seen.insert(d.id) && d.id < 1 << 53 && d.path.is_absolute());
+        items.retain(|d| {
+            seen.insert(d.id)
+                && d.id > 0
+                && d.id < 1 << 53
+                && d.path.is_absolute()
+                && !d
+                    .path
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir))
+                && d.path.file_name().is_some_and(|n| !n.is_empty())
+        });
         for d in &mut items {
+            d.name = safe_name(&d.path.file_name().unwrap_or_default().to_string_lossy());
             if d.state == State::InProgress {
                 d.state = State::Failed;
+            }
+            if d.state == State::Completed {
+                d.total = Some(d.received);
+            } else if d.total.is_some_and(|t| t < d.received) {
+                d.total = None;
             }
         }
         let mut list = Self { items };
@@ -132,7 +152,8 @@ impl Downloads {
     }
 
     pub fn load(file: &Path) -> Self {
-        (fs::read(file).ok())
+        crate::storage::read(file, MAX_HISTORY_BYTES)
+            .ok()
             .and_then(|bytes| Self::from_json(&bytes))
             .unwrap_or_default()
     }
@@ -143,9 +164,22 @@ fn same(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
-/// Characters that reorder a line can make `exe.pdf` out of `fdp.exe`.
+/// Characters that reorder or hide parts of a name (e.g. turning `fdp.exe` into `exe.pdf`).
 fn deceptive(c: char) -> bool {
-    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{061c}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+    )
 }
 
 /// A site suggests this name, so it may only ever name a plain visible file.
@@ -165,10 +199,25 @@ pub fn safe_name(suggested: &str) -> String {
     }
     let device = name.split('.').next().unwrap_or_default().trim_end();
     let numbered = |prefix: &str| {
-        let rest = device.get(..3).filter(|p| p.eq_ignore_ascii_case(prefix));
-        rest.is_some() && matches!(device.as_bytes()[3..], [b'1'..=b'9'])
+        let Some(_) = device.get(..3).filter(|p| p.eq_ignore_ascii_case(prefix)) else {
+            return false;
+        };
+        matches!(
+            &device[3..],
+            "1" | "2"
+                | "3"
+                | "4"
+                | "5"
+                | "6"
+                | "7"
+                | "8"
+                | "9"
+                | "\u{00b9}"
+                | "\u{00b2}"
+                | "\u{00b3}"
+        )
     };
-    let reserved = ["con", "prn", "aux", "nul"]
+    let reserved = ["con", "prn", "aux", "nul", "conin$", "conout$"]
         .iter()
         .any(|r| device.eq_ignore_ascii_case(r))
         || numbered("com")
@@ -183,7 +232,16 @@ pub fn safe_name(suggested: &str) -> String {
     while !stem.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}{ext}", &stem[..end])
+    let truncated = if ext.is_empty() {
+        stem[..end].trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+    } else {
+        &stem[..end]
+    };
+    if truncated.is_empty() && ext.is_empty() {
+        "download".into()
+    } else {
+        format!("{truncated}{ext}")
+    }
 }
 
 /// The name and its extension with the dot. `.tar.gz` counts as one.
@@ -381,5 +439,72 @@ mod tests {
         }
         assert_eq!(list.items().len(), KEEP + 1);
         assert_eq!(list.get(first).unwrap().state, State::InProgress);
+    }
+
+    #[test]
+    fn deceptive_invisible_and_windows_device_names_are_neutralized() {
+        for (from, to) in [
+            ("report\u{200b}.exe", "report.exe"),
+            ("\u{061c}notes.txt", "notes.txt"),
+            ("\u{feff}plan.pdf", "plan.pdf"),
+            ("soft\u{00ad}hyphen.txt", "softhyphen.txt"),
+            ("line\u{2028}break\u{2029}.txt", "linebreak.txt"),
+            ("word\u{2060}joiner.txt", "wordjoiner.txt"),
+            ("CONIN$", "_CONIN$"),
+            ("conout$.log", "_conout$.log"),
+            ("COM\u{00b9}.txt", "_COM\u{00b9}.txt"),
+            ("lpt\u{00b2}", "_lpt\u{00b2}"),
+            ("LPT\u{00b3}.bin", "_LPT\u{00b3}.bin"),
+        ] {
+            assert_eq!(safe_name(from), to, "{from:?}");
+        }
+        let trailing = format!("{} .", "a".repeat(LONGEST - 1));
+        assert_eq!(safe_name(&trailing), "a".repeat(LONGEST - 1));
+    }
+
+    #[test]
+    fn tampered_history_metadata_is_rejected_or_sanitized() {
+        let dir = Folder::new();
+        let good_path = dir.0.join("ok.pdf").to_string_lossy().into_owned();
+        let traversal = dir
+            .0
+            .join("..")
+            .join("escape.pdf")
+            .to_string_lossy()
+            .into_owned();
+        let payload = serde_json::json!([
+            { "id": 0, "name": "zero.pdf", "path": good_path, "state": "completed", "received": 1, "total": 1 },
+            { "id": 1, "name": "esc.pdf", "path": traversal, "state": "completed", "received": 1, "total": 1 },
+            { "id": 2, "name": "../../evil\u{202e}fdp.exe", "path": good_path, "state": "completed", "received": 42, "total": 10 },
+            { "id": 3, "name": "bad.bin", "path": good_path, "state": "failed", "received": 50, "total": 10 }
+        ]);
+        let back = Downloads::from_json(&serde_json::to_vec(&payload).unwrap()).unwrap();
+        assert_eq!(back.items().len(), 2);
+        let done = back.get(2).unwrap();
+        assert_eq!(done.name, "ok.pdf");
+        assert_eq!((done.received, done.total), (42, Some(42)));
+        let failed = back.get(3).unwrap();
+        assert_eq!((failed.received, failed.total), (50, None));
+
+        let huge = vec![b' '; MAX_HISTORY_BYTES as usize + 1];
+        assert!(Downloads::from_json(&huge).is_none());
+
+        let file = dir.0.join("downloads.json");
+        fs::write(&file, huge).unwrap();
+        assert!(Downloads::load(&file).items().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_load_refuses_symlinks() {
+        let dir = Folder::new();
+        let target = dir.0.join("real.json");
+        let mut list = Downloads::default();
+        let id = list.start(&dir.0, "a.pdf", Some(5)).id;
+        list.finish(id, State::Completed, Some(5));
+        fs::write(&target, list.to_json().unwrap()).unwrap();
+        let link = dir.0.join("downloads.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(Downloads::load(&link).items().is_empty());
     }
 }

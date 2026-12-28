@@ -5,7 +5,7 @@ mod desktop;
 
 #[cfg(any(windows, target_os = "macos"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    desktop::run()
+    desktop::run().map_err(|_| "floe startup failed".into())
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]

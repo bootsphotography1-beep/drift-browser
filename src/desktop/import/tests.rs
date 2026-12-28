@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 
 #[test]
 fn merge_pins_once_in_original_container_without_changing_focus() {
@@ -54,4 +55,65 @@ fn history_is_durable_searchable_and_deduplicated_by_container() {
     assert_eq!(personal.search("SITE").unwrap().len(), 1);
     assert_eq!(personal.search("example").unwrap()[0].title, "Site");
     assert!(personal.search("%").unwrap().is_empty());
+}
+
+#[test]
+fn bounded_reader_rejects_oversized_and_non_regular_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("data.txt");
+    fs::write(&file, b"123456").unwrap();
+    assert_eq!(read_bounded(&file, 6).unwrap(), b"123456");
+    assert!(read_bounded(&file, 5).is_err());
+    assert!(read_bounded(temp.path(), 1024).is_err());
+}
+
+#[test]
+fn store_remove_cleans_sidecars_and_search_bounds_query() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::for_profile(None).unwrap();
+    store.path = temp.path().join("imports-test.sqlite");
+    store
+        .save_history(vec![Link::new("https://example.org/", "Example").unwrap()])
+        .unwrap();
+    let long_query = "a".repeat(MAX_URL_BYTES + 1);
+    assert!(store.search(&long_query).unwrap().is_empty());
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut p = store.path.as_os_str().to_owned();
+        p.push(suffix);
+        fs::write(p, b"sidecar").unwrap();
+    }
+    store.remove().unwrap();
+    assert!(!store.exists());
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut p = store.path.as_os_str().to_owned();
+        p.push(suffix);
+        assert!(!std::path::PathBuf::from(p).exists());
+    }
+}
+
+#[test]
+fn open_regular_file_rejects_symlink_when_supported() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("target.txt");
+    let link = temp.path().join("link.txt");
+    fs::write(&target, b"hello").unwrap();
+    #[cfg(unix)]
+    let created = std::os::unix::fs::symlink(&target, &link).is_ok();
+    #[cfg(windows)]
+    let created = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let created = false;
+    if created {
+        assert!(open_regular_file(&link, 1024).is_err());
+        assert!(read_bounded(&link, 1024).is_err());
+    }
+}
+
+#[test]
+fn imported_destinations_exclude_auth_returns_and_upgrade_http() {
+    assert!(Link::new("https://example.test/#access_token=fixture", "auth").is_none());
+    assert_eq!(
+        Link::new("http://example.test/", "example").unwrap().url,
+        "https://example.test/"
+    );
 }

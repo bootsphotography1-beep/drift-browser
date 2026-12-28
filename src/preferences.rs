@@ -13,6 +13,7 @@
 //! untouched.
 
 use std::ffi::OsString;
+#[cfg(test)]
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -275,7 +276,7 @@ fn legacy_path(path: &Path) -> Option<PathBuf> {
 /// `sidebar_mode` is read once, saved to `path`, and the `Drift` folder is
 /// left untouched.
 pub fn load_current(path: &Path) -> Preferences {
-    if let Ok(bytes) = fs::read(path) {
+    if let Ok(bytes) = crate::storage::read(path, 1024 * 1024) {
         if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
             return preferences_from_value(&value);
         }
@@ -284,7 +285,7 @@ pub fn load_current(path: &Path) -> Preferences {
         return Preferences::default();
     }
     if let Some(legacy) = legacy_path(path) {
-        if let Ok(bytes) = fs::read(&legacy) {
+        if let Ok(bytes) = crate::storage::read(&legacy, 1024 * 1024) {
             if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                 let prefs = Preferences {
                     sidebar_mode: field(&value, "sidebar_mode", SidebarMode::Overlay),
@@ -304,15 +305,7 @@ pub fn load_current(path: &Path) -> Preferences {
 /// failure.
 pub fn save(path: &Path, prefs: Preferences) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(&prefs).map_err(io::Error::other)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, &bytes)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    crate::storage::write_atomic(path, &bytes)
 }
 
 /// Returns the per-user preferences file location.
@@ -551,7 +544,7 @@ mod tests {
 
         // Legacy folder is untouched.
         assert!(legacy.exists());
-        let legacy_bytes = fs::read(&legacy).unwrap();
+        let legacy_bytes = crate::storage::read(&legacy, 1024 * 1024).unwrap();
         assert_eq!(legacy_bytes, br#"{"sidebar_mode": "push"}"#);
     }
 

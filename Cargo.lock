@@ -618,6 +618,7 @@ dependencies = [
  "csv",
  "embed-resource",
  "keyring",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
@@ -639,6 +640,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "wry",
+ "zeroize",
 ]
 
 [[package]]

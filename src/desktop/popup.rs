@@ -211,6 +211,7 @@ fn caption(url: &str, title: &str) -> String {
 fn dress<'a>(builder: WebViewBuilder<'a>, id: u32, proxy: &Proxy) -> WebViewBuilder<'a> {
     let (title, load) = (proxy.clone(), proxy.clone());
     builder
+        .with_initialization_script_for_main_only(include_str!("referrer.js"), false)
         .with_navigation_handler(|url| allowed(&url))
         .with_document_title_changed_handler(move |text| {
             let _ = title.send_event(Event::Popup(id, News::Title(text)));
@@ -362,8 +363,8 @@ mod native {
                 features: &WKWindowFeatures,
             ) -> Option<Retained<WKWebView>> {
                 self.open(view, config, action, features)
-                    .unwrap_or_else(|error| {
-                        eprintln!("floe: popup refused: {error}");
+                    .unwrap_or_else(|_| {
+                        eprintln!("floe: popup refused");
                         None
                     })
             }
@@ -894,7 +895,7 @@ mod tests {
     fn a_popup_names_its_site_first() {
         assert_eq!(caption(GOOGLE, "Sign in"), "accounts.google.com · Sign in");
         assert_eq!(caption(GOOGLE, " \n"), "accounts.google.com");
-        assert_eq!(caption("http://example.org/", ""), "http://example.org");
+        assert_eq!(caption("http://localhost/", ""), "http://localhost");
         assert_eq!(caption(BLANK, "accounts.google.com"), "floe");
         let long = format!(
             "https://accounts.google.com.{}.evil.example/",
@@ -989,6 +990,7 @@ mod tests {
             assert!(allowed(url), "{url}");
         }
         for url in [
+            "http://example.org/",
             "file:///etc/passwd",
             "javascript:alert(1)",
             "data:text/html,x",

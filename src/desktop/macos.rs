@@ -74,7 +74,11 @@ pub fn migrate_webkit() -> std::io::Result<()> {
 }
 
 fn import_profile(library: &std::path::Path, name: &str, prior: &[&str]) -> std::io::Result<()> {
-    use std::{fs, io, process::Command};
+    use std::{
+        fs, io,
+        os::unix::fs::PermissionsExt,
+        process::{Command, Stdio},
+    };
     let webkit = library.join("WebKit");
     let destination = webkit.join(name).join("WebsiteData");
     if destination.try_exists()? {
@@ -92,24 +96,39 @@ fn import_profile(library: &std::path::Path, name: &str, prior: &[&str]) -> std:
         if !from.try_exists()? || to.try_exists()? {
             return Ok(());
         }
-        let mut tmp_name = to.as_os_str().to_owned();
-        tmp_name.push(format!(".{}.tmp", std::process::id()));
-        let tmp = std::path::PathBuf::from(tmp_name);
-        if tmp.try_exists()? {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "profile import already in progress",
-            ));
+        let parent = to
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing profile directory"))?;
+        if from.symlink_metadata()?.is_symlink()
+            || parent.symlink_metadata()?.is_symlink()
+            || from
+                .parent()
+                .is_none_or(|p| !p.symlink_metadata().is_ok_and(|m| m.is_dir()))
+        {
+            return Err(io::Error::other("Refusing a linked profile"));
         }
+        let stage = tempfile::Builder::new()
+            .prefix(".floe-migration-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(parent)?;
+        let tmp = stage.path().join("store");
         let status = Command::new("/usr/bin/ditto")
             .arg(from)
             .arg(&tmp)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status()?;
         if !status.success() {
             return Err(io::Error::other(
                 "could not import the existing WebKit profile",
             ));
         }
+        let meta = tmp.symlink_metadata()?;
+        if !meta.is_file() && !meta.is_dir() {
+            return Err(io::Error::other("Unexpected profile entry"));
+        }
+        let mode = if meta.is_dir() { 0o700 } else { 0o600 };
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
         fs::rename(tmp, to)
     };
     let storage = library.join("HTTPStorages");
@@ -119,7 +138,7 @@ fn import_profile(library: &std::path::Path, name: &str, prior: &[&str]) -> std:
             &storage.join(format!("{name}{suffix}")),
         )?;
     }
-    fs::create_dir_all(webkit.join(name))?;
+    floe::storage::directory(&webkit.join(name))?;
     copy(&webkit.join(old).join("WebsiteData"), &destination)
 }
 
@@ -147,7 +166,34 @@ fn imports_one_profile_without_replacing_user_data() {
         fs::read_to_string(from.join("fixture")).unwrap(),
         "original"
     );
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(root.join("HTTPStorages/current.binarycookies"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(&to).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(fs::read_dir(to.parent().unwrap()).unwrap().count(), 1);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn profile_migration_refuses_linked_cookies() {
+    let root = tempfile::tempdir().unwrap();
+    let library = root.path();
+    std::fs::create_dir_all(library.join("WebKit/prior/WebsiteData")).unwrap();
+    std::fs::create_dir(library.join("HTTPStorages")).unwrap();
+    let target = library.join("fixture");
+    std::fs::write(&target, "private").unwrap();
+    std::os::unix::fs::symlink(target, library.join("HTTPStorages/prior.binarycookies")).unwrap();
+    assert!(import_profile(library, "current", &["prior"]).is_err());
+    assert!(!library.join("HTTPStorages/current.binarycookies").exists());
 }
 
 /// WebKit has no public word for a page that can be heard, or for muting it.
@@ -803,81 +849,42 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
     Ok(())
 }
 
-/// WebKit has no icon API. Read what the page declares, best first, and
-/// download it outside the page, where its content policy does not apply.
+/// WKWebView has no icon API. Use the native view URL only, never a URL
+/// supplied by page script. An overloaded fetcher falls back to the globe.
 pub fn icon(view: &WebView, proxy: &Proxy, id: TabId) -> Result<()> {
-    const FIND: &str = r#"(() => {
-        const size = l => /svg/.test(l.type + l.href) ? 64 : Math.max(0, ...(l.sizes?.value || "").split(/\s/).map(s => parseInt(s) || 0)) || 16;
-        const near = l => { const s = size(l); return s < 32 ? 1000 - s : s; };
-        const all = [...document.querySelectorAll("link[rel][href]")];
-        const plain = all.filter(l => l.relList.contains("icon")).sort((a, b) => near(a) - near(b));
-        const touch = all.filter(l => /^apple-touch-icon/i.test(l.rel));
-        const found = [...plain.slice(0, 3), ...touch.slice(0, 1)].map(l => l.href);
-        return [location.href, ...found, new URL("/favicon.ico", location.href).href];
-    })()"#;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    let page = view.url()?;
+    let Some(url) = super::icons::favicon(&page) else {
+        return Ok(());
+    };
+    if ACTIVE
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n < 6).then_some(n + 1)
+        })
+        .is_err()
+    {
+        return Ok(());
+    }
     let sender = proxy.sender.clone();
     let target = proxy.target.get();
-    view.evaluate_script_with_callback(FIND, move |found| {
-        let Ok(mut urls) = serde_json::from_str::<Vec<String>>(&found) else {
-            return;
-        };
-        if urls.is_empty() {
-            return;
-        }
-        let page = urls.remove(0);
-        urls.reverse();
-        let sender = sender.clone();
-        download(
-            urls,
-            std::sync::Arc::new(move |bytes| {
-                let _ = sender.send_event((target, Event::Icon(id, page.clone(), bytes)));
-            }),
-        );
-    })?;
+    std::thread::spawn(move || {
+        let bytes = super::canvas::build_agent()
+            .get(url.as_str())
+            .call()
+            .ok()
+            .filter(|r| r.status().as_u16() == 200)
+            .and_then(|mut r| {
+                r.body_mut()
+                    .with_config()
+                    .limit(super::icons::LIMIT as u64)
+                    .read_to_vec()
+                    .ok()
+            });
+        ACTIVE.fetch_sub(1, Ordering::Relaxed);
+        let _ = sender.send_event((target, Event::Icon(id, page, bytes)));
+    });
     Ok(())
-}
-
-type Found = std::sync::Arc<dyn Fn(Option<Vec<u8>>) + Send + Sync>;
-
-/// Try each address from the back until one of them is a picture.
-fn download(mut urls: Vec<String>, done: Found) {
-    use base64::prelude::*;
-    use objc2_foundation::{NSData, NSURLResponse, NSURLSession, NSURLSessionConfiguration, NSURL};
-    let Some(next) = urls.pop() else {
-        return done(None);
-    };
-    if let Some((_, data)) = next
-        .strip_prefix("data:image/")
-        .and_then(|rest| rest.split_once(";base64,"))
-    {
-        return match BASE64_STANDARD.decode(data) {
-            Ok(bytes) if super::icons::usable(&bytes) => done(Some(bytes)),
-            _ => download(urls, done),
-        };
-    }
-    let allowed = super::Url::parse(&next).is_ok_and(|url| floe::address::permitted(&url));
-    let url = allowed
-        .then(|| NSURL::URLWithString(&NSString::from_str(&next)))
-        .flatten();
-    let Some(url) = url else {
-        return download(urls, done);
-    };
-    // No cookies are read or stored, so containers stay apart.
-    let session = NSURLSession::sessionWithConfiguration(
-        &NSURLSessionConfiguration::ephemeralSessionConfiguration(),
-    );
-    let finished = RcBlock::new(
-        move |data: *mut NSData, _: *mut NSURLResponse, _: *mut NSError| {
-            // The session owns the data for the duration of the callback.
-            let bytes = unsafe { data.as_ref() }.map(NSData::to_vec);
-            match bytes.filter(|bytes| super::icons::usable(bytes)) {
-                Some(bytes) => done(Some(bytes)),
-                None => download(urls.clone(), done.clone()),
-            }
-        },
-    );
-    unsafe { session.dataTaskWithURL_completionHandler(&url, &finished) }.resume();
-    session.finishTasksAndInvalidate();
 }
 
 use objc2::{rc::Retained, MainThreadOnly};

@@ -8,3 +8,4 @@ pub mod layout;
 pub mod model;
 pub mod preferences;
 pub mod sound;
+pub mod storage;

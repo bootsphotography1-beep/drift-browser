@@ -3,10 +3,69 @@ use crate::preferences::Search;
 use url::Url;
 
 pub fn permitted(url: &Url) -> bool {
-    matches!(url.scheme(), "https" | "http")
+    (url.scheme() == "https" || (url.scheme() == "http" && loopback(url)))
         && url.has_host()
         && url.username().is_empty()
         && url.password().is_none()
+}
+
+fn loopback(url: &Url) -> bool {
+    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+}
+
+/// Upgrade only destinations supplied directly to floe. Engine requests (including
+/// POSTs and redirects) are refused in place, never replayed by the host.
+pub fn destination(mut url: Url) -> Option<Url> {
+    if url.scheme() == "http" && !loopback(&url) {
+        url.set_scheme("https").ok()?;
+    }
+    permitted(&url).then_some(url)
+}
+
+pub fn plaintext_remote(value: &str) -> bool {
+    Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "http" | "ws") && !loopback(&url))
+}
+
+/// Don't save OAuth returns, password recovery links or signed requests as
+/// reusable destinations. Check decoded names in queries and hash routes.
+pub fn sensitive(url: &Url) -> bool {
+    let sensitive_key = |key: &str| {
+        let key = key.to_ascii_lowercase().replace('-', "_");
+        matches!(
+            key.as_str(),
+            "code"
+                | "state"
+                | "token"
+                | "auth"
+                | "authorization"
+                | "password"
+                | "passwd"
+                | "secret"
+                | "session"
+                | "sessionid"
+                | "session_id"
+                | "key"
+                | "api_key"
+                | "apikey"
+                | "ticket"
+                | "sig"
+                | "signature"
+                | "samlresponse"
+                | "samlrequest"
+                | "assertion"
+                | "jwt"
+                | "credential"
+                | "x_amz_credential"
+                | "x_goog_credential"
+        ) || key.ends_with("_token")
+            || key.ends_with("_signature")
+            || key.ends_with("_secret")
+    };
+    url.query_pairs().any(|(k, _)| sensitive_key(&k))
+        || url.fragment().is_some_and(|frag| {
+            let fields = frag.split_once('?').map_or(frag, |(_, fields)| fields);
+            url::form_urlencoded::parse(fields.as_bytes()).any(|(k, _)| sensitive_key(&k))
+        })
 }
 
 /// Only explicit submission sends search terms off the device.
@@ -18,6 +77,25 @@ pub fn resolve(input: &str, engine: Search) -> Option<Url> {
 pub fn resolve_input(input: &str, engine: Search) -> Option<(Url, Option<&str>)> {
     let text = input.trim();
     if text.is_empty() || text.chars().any(char::is_control) || text.len() > 8192 {
+        return None;
+    }
+    // An incomplete URL or a pasted request header must not accidentally
+    // become a search (and a durable entry in search history).
+    if text.starts_with(['/', '\\'])
+        || text.starts_with("~/")
+        || [
+            "bearer ",
+            "authorization:",
+            "cookie:",
+            "set-cookie:",
+            "proxy-authorization:",
+        ]
+        .iter()
+        .any(|prefix| {
+            text.get(..prefix.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        })
+    {
         return None;
     }
     let first = text.split(['/', '?', '#']).next()?;
@@ -43,7 +121,7 @@ pub fn resolve_input(input: &str, engine: Search) -> Option<(Url, Option<&str>)>
         }
         search
     };
-    permitted(&url).then_some((url, terms))
+    Some((destination(url)?, terms))
 }
 
 #[cfg(test)]
@@ -68,6 +146,48 @@ mod tests {
             resolve("http://[::1]:80").unwrap().as_str(),
             "http://[::1]/"
         );
+    }
+
+    #[test]
+    fn remote_navigation_upgrades_input_and_rejects_downgrades() {
+        let raw = "http://example.test/path?q=private";
+        assert!(!permitted(&Url::parse(raw).unwrap()));
+        assert_eq!(
+            resolve(raw).unwrap().as_str(),
+            "https://example.test/path?q=private"
+        );
+        for bad in [
+            "http://localhost.test/",
+            "ws://example.org/",
+            "http://192.168.0.1/",
+        ] {
+            assert!(plaintext_remote(bad));
+        }
+        for ok in [
+            "http://127.0.0.1:4000/",
+            "ws://[::1]/",
+            "https://example.org/",
+        ] {
+            assert!(!plaintext_remote(ok));
+        }
+    }
+
+    #[test]
+    fn sensitive_return_parameters_are_detected_after_decoding() {
+        for suffix in [
+            "?%63ode=private",
+            "#access_token=private",
+            "#/finish?id_token=x",
+            "?X-Amz-Signature=x",
+            "?PASSWORD=x",
+        ] {
+            assert!(sensitive(
+                &Url::parse(&format!("https://site.test/{suffix}")).unwrap()
+            ));
+        }
+        assert!(!sensitive(
+            &resolve("site.test/?q=penguin#heading").unwrap()
+        ));
     }
 
     #[test]
@@ -103,6 +223,21 @@ mod tests {
                 .as_str(),
             "https://example.org/"
         );
+    }
+
+    #[test]
+    fn pasted_paths_and_credentials_do_not_fall_back_to_search() {
+        for input in [
+            "//internal/reset?token=x",
+            r"\\server\share\private",
+            "/Users/name/note",
+            "~/private",
+            "Bearer fixture",
+            "AUTHORIZATION: Bearer fixture",
+            "Cookie: id=fixture",
+        ] {
+            assert!(resolve(input).is_none());
+        }
     }
 
     #[test]

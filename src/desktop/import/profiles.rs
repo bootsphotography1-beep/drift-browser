@@ -1,10 +1,14 @@
 //! Discovery exposes labels and capabilities, never paths, to the webview.
-use super::{Link, Result};
+use super::{
+    is_link, open_regular_file, read_bounded, Link, Result, MAX_DEPTH, MAX_JSON_BYTES, MAX_LINKS,
+    MAX_PLIST_BYTES, MAX_SQLITE_BYTES, MAX_SQLITE_WAL_BYTES,
+};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -28,16 +32,30 @@ pub(super) struct Profile {
 }
 
 fn present(path: &Path) -> bool {
-    // A protected Safari file should remain selectable so we can explain access.
-    path.try_exists().unwrap_or(true)
+    match fs::symlink_metadata(path) {
+        Ok(meta) => !is_link(&meta) && (meta.is_file() || meta.is_dir()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        // A protected Safari file should remain selectable so we can explain access.
+        Err(_) => true,
+    }
+}
+
+fn regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| !is_link(&meta) && meta.is_file())
 }
 
 fn directories(base: &Path) -> Vec<PathBuf> {
+    if !fs::symlink_metadata(base).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
+        return Vec::new();
+    }
     let mut dirs: Vec<_> = fs::read_dir(base)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|t| t.is_dir())
+                && fs::symlink_metadata(entry.path()).is_ok_and(|m| !is_link(&m) && m.is_dir())
+        })
         .map(|entry| entry.path())
         .collect();
     dirs.sort();
@@ -51,7 +69,7 @@ fn scan(data: &Path, roaming: &Path, mac: bool) -> Vec<Profile> {
         // Keep it a distinct choice so a single profile never pulls in others.
         if name == "Arc" {
             let root = base.parent().unwrap().join("StorableSidebar.json");
-            if root.is_file() {
+            if regular_file(&root) {
                 profiles.push(Profile {
                     label: "Arc · Saved sidebar".into(),
                     format: Format::ArcSidebar,
@@ -149,27 +167,71 @@ pub(super) fn detect() -> Vec<Profile> {
     vec![]
 }
 
+fn copy_bounded(source: &Path, dest: &Path, max_bytes: u64) -> Result<()> {
+    let src = open_regular_file(source, max_bytes)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut dst = opts.open(dest)?;
+    let copied = io::copy(&mut src.take(max_bytes.saturating_add(1)), &mut dst)?;
+    if copied > max_bytes {
+        return Err("Import file exceeds size limit".into());
+    }
+    Ok(())
+}
+
 // SQLite must never open the source, even in read-only mode (it can create
-// shared memory beside a WAL). Rebuild the index in a private temporary dir.
+// shared memory beside a WAL). Rebuild the index in a private temporary dir
+// using bounded copies that reject symlinks and Windows reparse points.
 fn snapshot<T>(source: &Path, read: impl Fn(&Connection) -> Result<T>) -> Result<T> {
     let attempt = || {
-        let temp = tempfile::tempdir()?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("floe-import-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let temp = builder.tempdir()?;
         let copy = temp.path().join("snapshot");
         let mut wal = source.as_os_str().to_owned();
         wal.push("-wal");
-        let stamp = || -> io::Result<_> {
-            let metadata = fs::metadata(source)?;
-            let log = match fs::metadata(&wal) {
-                Ok(m) => Some((m.len(), m.modified()?)),
+        let wal = PathBuf::from(wal);
+        let stamp = || -> Result<_> {
+            let metadata = fs::symlink_metadata(source)?;
+            if is_link(&metadata) || !metadata.is_file() {
+                return Err("Refusing to snapshot non-regular or linked file".into());
+            }
+            if metadata.len() > MAX_SQLITE_BYTES {
+                return Err("SQLite source exceeds size limit".into());
+            }
+            let log = match fs::symlink_metadata(&wal) {
+                Ok(m) => {
+                    if is_link(&m) || !m.is_file() {
+                        return Err("Refusing to snapshot non-regular or linked WAL".into());
+                    }
+                    if m.len() > MAX_SQLITE_WAL_BYTES {
+                        return Err("SQLite WAL exceeds size limit".into());
+                    }
+                    Some((m.len(), m.modified()?))
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e),
+                Err(e) => return Err(e.into()),
             };
             Ok((metadata.len(), metadata.modified()?, log))
         };
         let before = stamp()?;
-        fs::copy(source, &copy)?;
+        copy_bounded(source, &copy, MAX_SQLITE_BYTES)?;
         if before.2.is_some() {
-            fs::copy(&wal, temp.path().join("snapshot-wal"))?;
+            copy_bounded(
+                &wal,
+                &temp.path().join("snapshot-wal"),
+                MAX_SQLITE_WAL_BYTES,
+            )?;
         }
         if stamp()? != before {
             return Err("The browser is writing. Retry the copy.".into());
@@ -178,7 +240,10 @@ fn snapshot<T>(source: &Path, read: impl Fn(&Connection) -> Result<T>) -> Result
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;",
         )?;
-        read(&db)
+        let result = read(&db);
+        // Drop handle explicitly before temp directory cleanup (required on Windows).
+        drop(db);
+        result
     };
     for delay in [40, 120] {
         if let Ok(value) = attempt() {
@@ -194,6 +259,9 @@ fn query(db: &Connection, sql: &str) -> Result<Vec<Link>> {
     let mut rows = stmt.query([])?;
     let mut links = Vec::new();
     while let Some(row) = rows.next()? {
+        if links.len() >= MAX_LINKS {
+            break;
+        }
         if let Ok(url) = row.get::<_, String>(0) {
             if let Some(link) = Link::new(&url, &row.get::<_, String>(1).unwrap_or_default()) {
                 links.push(link);
@@ -203,22 +271,34 @@ fn query(db: &Connection, sql: &str) -> Result<Vec<Link>> {
     Ok(links)
 }
 
-fn collect(node: &Value, links: &mut Vec<Link>) {
+fn collect(node: &Value, links: &mut Vec<Link>, depth: usize) {
+    if depth > MAX_DEPTH || links.len() >= MAX_LINKS {
+        return;
+    }
     if let Some(url) = node["url"].as_str() {
         links.extend(Link::new(url, node["name"].as_str().unwrap_or_default()));
     }
     if let Some(children) = node["children"].as_array() {
         for child in children {
-            collect(child, links);
+            if links.len() >= MAX_LINKS {
+                break;
+            }
+            collect(child, links, depth + 1);
         }
     }
 }
 
-fn arc_sidebar(node: &Value, links: &mut Vec<Link>) {
+fn arc_sidebar(node: &Value, links: &mut Vec<Link>, depth: usize) {
+    if depth > MAX_DEPTH || links.len() >= MAX_LINKS {
+        return;
+    }
     match node {
         Value::Array(items) => {
             for item in items {
-                arc_sidebar(item, links);
+                if links.len() >= MAX_LINKS {
+                    break;
+                }
+                arc_sidebar(item, links, depth + 1);
             }
         }
         Value::Object(fields) => {
@@ -234,8 +314,11 @@ fn arc_sidebar(node: &Value, links: &mut Vec<Link>) {
                 links.extend(Link::new(url, title.unwrap_or_default()));
             }
             for (key, child) in fields {
+                if links.len() >= MAX_LINKS {
+                    break;
+                }
                 if !key.to_ascii_lowercase().contains("archive") {
-                    arc_sidebar(child, links);
+                    arc_sidebar(child, links, depth + 1);
                 }
             }
         }
@@ -243,7 +326,10 @@ fn arc_sidebar(node: &Value, links: &mut Vec<Link>) {
     }
 }
 
-fn safari(node: &plist::Value, links: &mut Vec<Link>) {
+fn safari(node: &plist::Value, links: &mut Vec<Link>, depth: usize) {
+    if depth > MAX_DEPTH || links.len() >= MAX_LINKS {
+        return;
+    }
     let Some(dict) = node.as_dictionary() else {
         return;
     };
@@ -261,7 +347,10 @@ fn safari(node: &plist::Value, links: &mut Vec<Link>) {
     }
     if let Some(children) = dict.get("Children").and_then(plist::Value::as_array) {
         for child in children {
-            safari(child, links);
+            if links.len() >= MAX_LINKS {
+                break;
+            }
+            safari(child, links, depth + 1);
         }
     }
 }
@@ -271,25 +360,25 @@ impl Profile {
         let mut links = Vec::new();
         match self.format {
             Format::ArcSidebar => {
-                let reader = io::BufReader::new(fs::File::open(&self.root)?);
-                arc_sidebar(&serde_json::from_reader(reader)?, &mut links);
+                let bytes = read_bounded(&self.root, MAX_JSON_BYTES)?;
+                arc_sidebar(&serde_json::from_slice(&bytes)?, &mut links, 0);
             }
             Format::Chromium => {
-                let data: Value = serde_json::from_reader(io::BufReader::new(fs::File::open(
-                    self.root.join("Bookmarks"),
-                )?))?;
+                let bytes = read_bounded(&self.root.join("Bookmarks"), MAX_JSON_BYTES)?;
+                let data: Value = serde_json::from_slice(&bytes)?;
                 for node in data["roots"]
                     .as_object()
                     .ok_or("Missing bookmark roots")?
                     .values()
                 {
-                    collect(node, &mut links);
+                    collect(node, &mut links, 0);
                 }
             }
-            Format::Safari => safari(
-                &plist::Value::from_file(self.root.join("Bookmarks.plist"))?,
-                &mut links,
-            ),
+            Format::Safari => {
+                let bytes = read_bounded(&self.root.join("Bookmarks.plist"), MAX_PLIST_BYTES)?;
+                let data: plist::Value = plist::from_bytes(&bytes)?;
+                safari(&data, &mut links, 0);
+            }
             Format::Firefox => {
                 return snapshot(&self.root.join("places.sqlite"), |db| {
                     query(
@@ -315,7 +404,8 @@ impl Profile {
                 "SELECT url,title FROM moz_places WHERE last_visit_date>0 ORDER BY last_visit_date",
             ),
             Format::Safari if !present(&self.root.join("History.db")) => {
-                let data = plist::Value::from_file(self.root.join("History.plist"))?;
+                let bytes = read_bounded(&self.root.join("History.plist"), MAX_PLIST_BYTES)?;
+                let data: plist::Value = plist::from_bytes(&bytes)?;
                 let items = data
                     .as_dictionary()
                     .and_then(|d| d.get("WebHistoryDates"))
@@ -329,6 +419,7 @@ impl Profile {
                         let title = d.get("title").and_then(plist::Value::as_string);
                         Link::new(d.get("")?.as_string()?, title.unwrap_or_default())
                     })
+                    .take(MAX_LINKS)
                     .collect());
             }
             Format::Safari => (

@@ -349,8 +349,10 @@ pub fn block(view: &WebView, filter: Rc<Filter>) -> Result<()> {
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut uri = PWSTR::null();
-                args.Request()?.Uri(&mut uri)?;
-                if filter.blocks(&take_pwstr(uri)) {
+                let request = args.Request()?;
+                request.Uri(&mut uri)?;
+                let uri = take_pwstr(uri);
+                if floe::address::plaintext_remote(&uri) || filter.blocks(&uri) {
                     let response = environment.CreateWebResourceResponse(
                         None,
                         403,
@@ -358,6 +360,9 @@ pub fn block(view: &WebView, filter: Rc<Filter>) -> Result<()> {
                         w!("Cache-Control: no-store"),
                     )?;
                     args.SetResponse(&response)?;
+                } else {
+                    // An empty value also covers preloads issued before a document has a head.
+                    request.Headers()?.SetHeader(w!("Referer"), w!(""))?;
                 }
                 Ok(())
             })),

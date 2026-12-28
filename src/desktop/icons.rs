@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    fs,
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::PathBuf,
@@ -46,10 +45,13 @@ fn mime(bytes: &[u8]) -> Option<&'static str> {
     })
 }
 
-/// Whether a download can be shown as an icon at all.
-#[cfg(target_os = "macos")]
-pub fn usable(bytes: &[u8]) -> bool {
-    bytes.len() <= LIMIT && mime(bytes).is_some()
+#[cfg(any(target_os = "macos", test))]
+pub fn favicon(page: &str) -> Option<Url> {
+    let page = Url::parse(page).ok()?;
+    if page.scheme() != "https" || !floe::address::permitted(&page) {
+        return None;
+    }
+    page.join("/favicon.ico").ok()
 }
 
 fn encode(bytes: &[u8]) -> Option<String> {
@@ -99,7 +101,7 @@ impl Icons {
     /// Icons can always be fetched again, so an unreadable file is just empty.
     pub fn load() -> Self {
         let tabs = path()
-            .and_then(|p| fs::read(p).ok())
+            .and_then(|p| floe::storage::read(&p, 64 * 1024 * 1024).ok())
             .map(|bytes| Self::decode(&bytes))
             .unwrap_or_default();
         Self {
@@ -116,12 +118,7 @@ impl Icons {
 
     pub fn save(&self) -> io::Result<()> {
         let Some(path) = path() else { return Ok(()) };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, serde_json::to_vec(&self.tabs)?)?;
-        fs::rename(tmp, path)
+        floe::storage::write_atomic(&path, &serde_json::to_vec(&self.tabs)?)
     }
 
     /// Records what the page at `url` uses. `None` means it has no icon.
@@ -148,17 +145,12 @@ impl Icons {
         before != self.tabs.len()
     }
 
-    /// The tab's own icon while it is still on that site, then one another tab
-    /// already has for the same site.
+    /// Never borrow a site icon from another profile.
     fn find(&self, id: TabId, url: &str) -> Option<&str> {
         let host = host(url)?;
         self.tabs
             .get(&id)
             .filter(|icon| icon.host == host)
-            .or_else(|| {
-                let same = self.tabs.iter().filter(|(_, icon)| icon.host == host);
-                same.min_by_key(|(id, _)| **id).map(|(_, icon)| icon)
-            })
             .map(|icon| icon.data.as_str())
             .or_else(|| starter(&host))
     }
@@ -213,8 +205,8 @@ mod tests {
         assert!(has(&icons, 4, "https://a.test/three"));
         assert!(!has(&icons, 4, "https://b.test/"), "left that site");
         assert!(
-            has(&icons, 9, "https://a.test/"),
-            "same site, not loaded yet"
+            !has(&icons, 9, "https://a.test/"),
+            "another tab may belong to a different profile"
         );
         // Two pages of one site may use different icons.
         assert!(icons.set(9, "https://a.test/mail", Some(ICO)));
@@ -225,6 +217,24 @@ mod tests {
         assert!(icons.set(4, "https://a.test/", None));
         assert!(icons.keep(|id| id != 9));
         assert!(!has(&icons, 4, "https://a.test/"));
+    }
+
+    #[test]
+    fn favicon_never_copies_page_secrets_or_accepts_plaintext() {
+        assert_eq!(
+            favicon("https://site.test:8443/private?code=secret#token")
+                .unwrap()
+                .as_str(),
+            "https://site.test:8443/favicon.ico"
+        );
+        for page in [
+            "http://site.test",
+            "https://u:p@site.test",
+            "file:///tmp/a",
+            "data:,x",
+        ] {
+            assert!(favicon(page).is_none());
+        }
     }
 
     #[test]

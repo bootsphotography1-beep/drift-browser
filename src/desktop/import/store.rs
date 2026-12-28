@@ -1,8 +1,11 @@
-use super::{Link, Result, Url};
+use super::{
+    is_link, read_bounded, Link, Result, Url, MAX_CREDENTIALS, MAX_CSV_BYTES, MAX_LINKS,
+    MAX_PASSWORD_BYTES, MAX_SQLITE_BYTES, MAX_URL_BYTES, MAX_USERNAME_BYTES,
+};
 use floe::{address, preferences};
 use rusqlite::{params, Connection, OpenFlags};
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -26,14 +29,46 @@ impl Store {
     }
 
     pub fn exists(&self) -> bool {
-        self.path.is_file()
+        fs::symlink_metadata(&self.path).is_ok_and(|m| !is_link(&m) && m.is_file())
+    }
+
+    fn ensure_regular_or_missing(&self) -> Result<bool> {
+        match fs::symlink_metadata(&self.path) {
+            Ok(meta) => {
+                if is_link(&meta) || !meta.is_file() {
+                    return Err("Refusing to use non-regular or linked store file".into());
+                }
+                Ok(true)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn open(&self) -> Result<Connection> {
-        fs::create_dir_all(self.path.parent().unwrap())?;
-        let db = Connection::open(&self.path)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS history(url TEXT UNIQUE, title TEXT);
-            CREATE TABLE IF NOT EXISTS accounts(origin TEXT, username TEXT, UNIQUE(origin,username));")?;
+        let existed = self.ensure_regular_or_missing()?;
+        if !existed {
+            if let Some(parent) = self.path.parent() {
+                floe::storage::directory(parent)?;
+            }
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let _ = opts.open(&self.path)?;
+        }
+        let db = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.execute_batch(
+            "PRAGMA trusted_schema=OFF;
+             CREATE TABLE IF NOT EXISTS history(url TEXT UNIQUE, title TEXT);
+             CREATE TABLE IF NOT EXISTS accounts(origin TEXT, username TEXT, UNIQUE(origin,username));",
+        )?;
         Ok(db)
     }
 
@@ -43,7 +78,7 @@ impl Store {
         let mut count = 0;
         {
             let mut save = tx.prepare("INSERT OR IGNORE INTO history VALUES(?1,?2)")?;
-            for link in links {
+            for link in links.into_iter().take(MAX_LINKS) {
                 count += save.execute(params![link.url, link.title])?;
             }
         }
@@ -52,7 +87,18 @@ impl Store {
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<Link>> {
-        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if query.is_empty() || query.len() > MAX_URL_BYTES {
+            return Ok(Vec::new());
+        }
+        let meta = fs::symlink_metadata(&self.path)?;
+        if is_link(&meta) || !meta.is_file() || meta.len() > MAX_SQLITE_BYTES {
+            return Err("Refusing to read invalid store file".into());
+        }
+        let db = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
         let mut stmt = db.prepare(
             "SELECT url,title FROM history
              WHERE instr(lower(url),lower(?1)) OR instr(lower(title),lower(?1))
@@ -81,13 +127,14 @@ impl Store {
     }
 
     // The account index is for deduplication and container removal. Passwords
-    // never appear in SQLite, logs, session state or webview messages.
+    // never appear in SQLite, logs, error messages, session state or webview messages.
     fn import_csv(
         &self,
         path: &Path,
-        save: impl Fn(&str, &str, &str) -> Result<()>,
+        mut save: impl FnMut(&str, &str, &str) -> Result<()>,
     ) -> Result<(usize, bool)> {
-        let mut csv = csv::Reader::from_path(path)?;
+        let bytes = zeroize::Zeroizing::new(read_bounded(path, MAX_CSV_BYTES)?);
+        let mut csv = csv::Reader::from_reader(io::Cursor::new(bytes.as_slice()));
         let headers = csv.headers()?;
         let column = |name: &str| {
             headers
@@ -99,21 +146,35 @@ impl Store {
         let db = self.open()?;
         let mut count = 0;
         let mut skipped = false;
-        for row in csv.records() {
+        for (seen_rows, row) in csv.records().enumerate() {
+            if seen_rows >= MAX_CREDENTIALS {
+                skipped = true;
+                break;
+            }
             let Ok(row) = row else {
                 skipped = true;
                 continue;
             };
-            let Some(url) = Url::parse(&row[site]).ok().filter(address::permitted) else {
+            let (Some(raw_url), Some(username), Some(password)) =
+                (row.get(site), row.get(user), row.get(secret))
+            else {
+                skipped = true;
+                continue;
+            };
+            if raw_url.len() > MAX_URL_BYTES || raw_url.chars().any(char::is_control) {
+                skipped = true;
+                continue;
+            }
+            let Some(url) = Url::parse(raw_url).ok().filter(address::permitted) else {
                 skipped = true;
                 continue;
             };
             let origin = url.origin().ascii_serialization();
-            let username = &row[user];
-            let password = &row[secret];
             if username.is_empty()
-                || username.contains('\0')
+                || username.len() > MAX_USERNAME_BYTES
+                || username.chars().any(char::is_control)
                 || password.is_empty()
+                || password.len() > MAX_PASSWORD_BYTES
                 || password.contains('\0')
             {
                 skipped = true;
@@ -140,7 +201,7 @@ impl Store {
     }
 
     pub fn remove(&self) -> Result<()> {
-        if !self.path.try_exists()? {
+        if !self.ensure_regular_or_missing()? {
             return Ok(());
         }
         {
@@ -156,6 +217,14 @@ impl Store {
             }
         }
         fs::remove_file(&self.path)?;
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = self.path.as_os_str().to_owned();
+            sidecar.push(suffix);
+            let sidecar = PathBuf::from(sidecar);
+            if fs::symlink_metadata(&sidecar).is_ok_and(|m| !is_link(&m) && m.is_file()) {
+                let _ = fs::remove_file(sidecar);
+            }
+        }
         Ok(())
     }
 }
@@ -179,4 +248,43 @@ fn csv_handles_quoted_fields_skips_duplicates_and_keeps_secrets_out_of_storage()
         .unwrap();
     assert_eq!(result, (1, true));
     assert!(!String::from_utf8_lossy(&fs::read(store.path).unwrap()).contains("p,a\"ssword"));
+}
+
+#[cfg(test)]
+#[test]
+fn csv_rejects_control_usernames_and_oversized_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("passwords.csv");
+    let long_user = "u".repeat(MAX_USERNAME_BYTES + 1);
+    let long_pass = "p".repeat(MAX_PASSWORD_BYTES + 1);
+    let content = format!(
+        "URL,Username,Password\n\
+         https://example.org/,\"bad\nuser\",secret1\n\
+         https://example.org/,{long_user},secret2\n\
+         https://example.org/,gooduser,{long_pass}\n\
+         https://example.org/,validuser,validpass\n"
+    );
+    fs::write(&path, content).unwrap();
+    let mut store = Store::for_profile(None).unwrap();
+    store.path = temp.path().join("test.db");
+    let mut saved = Vec::new();
+    let result = store
+        .import_csv(&path, |site, user, pw| {
+            saved.push((site.to_owned(), user.to_owned(), pw.to_owned()));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(result, (1, true));
+    assert_eq!(
+        saved,
+        vec![(
+            "https://example.org".into(),
+            "validuser".into(),
+            "validpass".into()
+        )]
+    );
+    let raw = String::from_utf8_lossy(&fs::read(store.path).unwrap()).into_owned();
+    assert!(!raw.contains("validpass"));
+    assert!(!raw.contains("secret1"));
+    assert!(!raw.contains("secret2"));
 }

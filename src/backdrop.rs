@@ -15,7 +15,7 @@ pub const LIMIT: usize = 16 * 1024 * 1024;
 /// The bytes decide what a file is, not its name.
 fn mime(bytes: &[u8]) -> Option<&'static str> {
     Some(match bytes {
-        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => "image/png",
         [0xff, 0xd8, 0xff, ..] => "image/jpeg",
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
         _ => return None,
@@ -25,28 +25,25 @@ fn mime(bytes: &[u8]) -> Option<&'static str> {
 /// Keeps a picture, given in base64, in place of the one before.
 pub fn save(folder: &Path, data: &str) -> io::Result<()> {
     let refuse = |why| Err(io::Error::new(io::ErrorKind::InvalidData, why));
-    if data.len() / 4 * 3 > LIMIT {
+    if data.is_empty() || data.len() > LIMIT.div_ceil(3) * 4 {
         return refuse("The picture is too large");
     }
     let Ok(bytes) = BASE64_STANDARD.decode(data) else {
         return refuse("The picture did not arrive in one piece");
     };
+    if bytes.len() > LIMIT {
+        return refuse("The picture is too large");
+    }
     if mime(&bytes).is_none() {
         return refuse("This is not a picture");
     }
-    fs::create_dir_all(folder)?;
-    let tmp = folder.join(format!("{FILE_NAME}.tmp"));
-    fs::write(&tmp, &bytes)?;
-    fs::rename(&tmp, folder.join(FILE_NAME))
+    crate::storage::write_atomic(&folder.join(FILE_NAME), &bytes)
 }
 
 /// The picture as a `data:` URL, if there is one that can be shown.
 pub fn load(folder: &Path) -> Option<String> {
     let path = folder.join(FILE_NAME);
-    if fs::metadata(&path).ok()?.len() > LIMIT as u64 {
-        return None;
-    }
-    let bytes = fs::read(path).ok()?;
+    let bytes = crate::storage::read(&path, LIMIT as u64).ok()?;
     let mime = mime(&bytes)?;
     Some(format!(
         "data:{mime};base64,{}",
@@ -56,7 +53,11 @@ pub fn load(folder: &Path) -> Option<String> {
 
 /// When it was saved, in milliseconds. A new picture has a new number.
 pub fn stamp(folder: &Path) -> Option<u64> {
-    let at = fs::metadata(folder.join(FILE_NAME)).ok()?.modified().ok()?;
+    let meta = fs::symlink_metadata(folder.join(FILE_NAME)).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let at = meta.modified().ok()?;
     let since: Duration = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     Some(since.as_millis() as u64)
 }
@@ -113,9 +114,58 @@ mod tests {
         let before = load(&dir.0);
         let page = BASE64_STANDARD.encode("<svg onload=alert(1)>");
         let huge = "A".repeat(LIMIT / 3 * 4 + 8);
-        for bad in ["", "not base64!", page.as_str(), huge.as_str()] {
+        let short_png = BASE64_STANDARD.encode(b"\x89PNG");
+        for bad in [
+            "",
+            "not base64!",
+            page.as_str(),
+            huge.as_str(),
+            short_png.as_str(),
+        ] {
             assert!(save(&dir.0, bad).is_err());
         }
         assert_eq!(load(&dir.0), before);
+    }
+
+    #[test]
+    fn jpeg_and_webp_are_accepted_and_directory_is_ignored() {
+        let dir = Folder::new("formats");
+        let jpeg = BASE64_STANDARD.encode(b"\xff\xd8\xff\xe0test");
+        save(&dir.0, &jpeg).unwrap();
+        assert_eq!(
+            load(&dir.0).unwrap(),
+            format!("data:image/jpeg;base64,{jpeg}")
+        );
+        let webp = BASE64_STANDARD.encode(b"RIFF\x00\x00\x00\x00WEBPvp8 ");
+        save(&dir.0, &webp).unwrap();
+        assert_eq!(
+            load(&dir.0).unwrap(),
+            format!("data:image/webp;base64,{webp}")
+        );
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(dir.0.join(FILE_NAME))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let dir_only = Folder::new("dir");
+        fs::create_dir_all(dir_only.0.join(FILE_NAME)).unwrap();
+        assert_eq!((load(&dir_only.0), stamp(&dir_only.0)), (None, None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_and_stamp_refuse_symlinks() {
+        let dir = Folder::new("symlink");
+        let real = dir.0.join("real.png");
+        fs::write(&real, b"\x89PNG\r\n\x1a\ndata").unwrap();
+        std::os::unix::fs::symlink(&real, dir.0.join(FILE_NAME)).unwrap();
+        assert_eq!((load(&dir.0), stamp(&dir.0)), (None, None));
     }
 }

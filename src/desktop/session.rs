@@ -14,31 +14,45 @@ fn path() -> Option<PathBuf> {
     preferences::path().map(|p| p.with_file_name("session.json"))
 }
 
-fn allowed_url(url: &str) -> bool {
-    url == BLANK || url == SETTINGS || Url::parse(url).is_ok_and(|u| address::permitted(&u))
+// Keep live navigation intact. A recognized credential-bearing URL and
+// its possibly reflective title must not be replayed after a restart.
+fn durable(url: &mut String, title: &mut String) -> Option<()> {
+    if url == BLANK || url == SETTINGS {
+        return Some(());
+    }
+    let parsed = address::destination(Url::parse(url).ok()?)?;
+    if address::sensitive(&parsed) {
+        *url = BLANK.into();
+        title.clear();
+    } else {
+        *url = parsed.into();
+    }
+    Some(())
+}
+
+fn prepare(model: &mut Browser) -> Option<()> {
+    for tab in model.workspaces.iter_mut().flat_map(|ws| &mut ws.tabs) {
+        durable(&mut tab.url, &mut tab.title)?;
+    }
+    Some(())
 }
 
 fn decode(bytes: &[u8]) -> Option<Browser> {
     let mut model: Browser = serde_json::from_slice(bytes).ok()?;
     model.upgrade();
-    if !model.valid()
-        || model
-            .workspaces
-            .iter()
-            .flat_map(|w| &w.tabs)
-            .any(|tab| !allowed_url(&tab.url))
-    {
+    if !model.valid() {
         return None;
     }
+    prepare(&mut model)?;
     model.rest_pins();
     Some(model)
 }
 
 fn decode_pins(bytes: &[u8]) -> Option<Vec<ContainerPins>> {
-    let entries: Vec<ContainerPins> = serde_json::from_slice(bytes).ok()?;
+    let mut entries: Vec<ContainerPins> = serde_json::from_slice(bytes).ok()?;
     let mut personal = 0usize;
     let mut profiles = HashSet::new();
-    for entry in &entries {
+    for entry in &mut entries {
         if !COLORS.contains(&entry.color.as_str()) {
             return None;
         }
@@ -55,25 +69,17 @@ fn decode_pins(bytes: &[u8]) -> Option<Vec<ContainerPins>> {
                 }
             }
         }
-        if entry.pins.iter().any(|pin| !allowed_url(&pin.url)) {
-            return None;
+        for pin in &mut entry.pins {
+            durable(&mut pin.url, &mut pin.title)?;
         }
     }
     Some(entries)
 }
 
-pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&tmp, bytes)?;
-    fs::rename(tmp, path)?;
-    Ok(())
-}
+pub(super) use floe::storage::write_atomic;
 
 fn load_pins_from(path: &Path) -> io::Result<Vec<ContainerPins>> {
-    match fs::read(path) {
+    match floe::storage::read(path, 128 * 1024 * 1024) {
         Ok(bytes) => {
             if let Some(pins) = decode_pins(&bytes) {
                 return Ok(pins);
@@ -90,7 +96,7 @@ fn load_pins_from(path: &Path) -> io::Result<Vec<ContainerPins>> {
 }
 
 fn load_from(session_path: &Path, pins_path: &Path, restore_session: bool) -> io::Result<Browser> {
-    match fs::read(session_path) {
+    match floe::storage::read(session_path, 128 * 1024 * 1024) {
         Ok(bytes) => {
             if let Some(model) = decode(&bytes) {
                 // A crash after committing the session can leave an older pin
@@ -119,7 +125,9 @@ fn load_from(session_path: &Path, pins_path: &Path, restore_session: bool) -> io
 }
 
 fn save_to(session_path: &Path, pins_path: &Path, model: &Browser) -> io::Result<()> {
-    write_atomic(session_path, &serde_json::to_vec(model)?)?;
+    let mut model = model.clone();
+    prepare(&mut model).ok_or_else(|| io::Error::other("Invalid session destination"))?;
+    write_atomic(session_path, &serde_json::to_vec(&model)?)?;
     write_atomic(pins_path, &serde_json::to_vec(&model.saved_pins())?)?;
     Ok(())
 }
@@ -365,4 +373,26 @@ fn palettes_cover_every_persisted_theme_and_both_appearances() {
             )));
         }
     }
+}
+
+#[test]
+fn saved_credentials_are_not_replayed_or_written_to_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = dir.path().join("session.json");
+    let pins = dir.path().join("pins.json");
+    let mut model = Browser::default();
+    let id = model.new_tab("https://school.example/callback?code=private-fixture".into());
+    model.tab_mut(id).unwrap().title = "private-fixture".into();
+    model.toggle_pin(id);
+    let old = model.new_tab("http://site.test/".into());
+    let restored = decode(&serde_json::to_vec(&model).unwrap()).unwrap();
+    assert_eq!(restored.tab(id).unwrap().url, BLANK);
+    assert_eq!(restored.tab(old).unwrap().url, "https://site.test/");
+    save_to(&session, &pins, &model).unwrap();
+    for file in [session, pins] {
+        assert!(!fs::read_to_string(file)
+            .unwrap()
+            .contains("private-fixture"));
+    }
+    assert!(model.tab(id).unwrap().url.contains("private-fixture"));
 }

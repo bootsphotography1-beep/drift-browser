@@ -3,7 +3,7 @@
 //! The desk decides where a file goes and holds the native download until it
 //! ends. A page that is closed meanwhile is parked, because its download ends
 //! with it on Windows. Pages never learn where a file went.
-use super::{session, Event, Proxy, Result, TabId};
+use super::{Event, Proxy, Result, TabId};
 use floe::{
     downloads::{Downloads, State},
     preferences,
@@ -48,6 +48,7 @@ pub struct Desk {
     /// Ended without a file. They are let go outside of their own callbacks.
     spent: RefCell<Vec<native::Transfer>>,
     file: Option<PathBuf>,
+    folder: Option<PathBuf>,
 }
 
 impl Desk {
@@ -57,6 +58,7 @@ impl Desk {
         Self {
             list: RefCell::new(list),
             file,
+            folder: native::folder(),
             ..Default::default()
         }
     }
@@ -86,11 +88,14 @@ impl Desk {
         if live.iter().filter(|l| l.from.tab == from.tab).count() >= CROWD {
             return Err("Too many downloads from one page".into());
         }
-        let folder = native::folder().ok_or("No Downloads folder")?;
-        std::fs::create_dir_all(&folder)?;
+        let folder = self.folder.as_deref().ok_or("No Downloads folder")?;
+        if !folder.is_absolute() {
+            return Err("Downloads folder must be absolute".into());
+        }
+        floe::storage::directory(folder)?;
         let (id, path) = {
             let mut list = self.list.borrow_mut();
-            let new = list.start(&folder, suggested, total);
+            let new = list.start(folder, suggested, total);
             (new.id, new.path.clone())
         };
         live.push(Live {
@@ -109,14 +114,21 @@ impl Desk {
     #[cfg(windows)]
     fn again(
         &self,
+        from: Origin,
         broke: impl Fn(&native::Transfer) -> bool,
         native: &native::Transfer,
     ) -> Option<(u64, PathBuf)> {
         let mut live = self.live.borrow_mut();
-        let old = live.iter_mut().find(|l| broke(&l.native))?;
+        let old = live
+            .iter_mut()
+            .find(|l| l.from.tab == from.tab && l.from.popup == from.popup && broke(&l.native))?;
+        let path = self.path(old.id)?;
+        if path.symlink_metadata().is_ok() {
+            return None;
+        }
         let broken = std::mem::replace(&mut old.native, native.clone());
         old.broken.push(broken);
-        Some((old.id, self.path(old.id)?))
+        Some((old.id, path))
     }
 
     fn take(&self, id: u64) -> Option<Live> {
@@ -130,7 +142,10 @@ impl Desk {
             return;
         };
         let path = self.path(id);
-        let size = path.as_deref().and_then(|p| p.metadata().ok());
+        let size = path
+            .as_deref()
+            .and_then(|p| p.symlink_metadata().ok())
+            .filter(|m| m.file_type().is_file());
         self.list
             .borrow_mut()
             .finish(id, state, size.map(|m| m.len()));
@@ -149,9 +164,9 @@ impl Desk {
             return;
         };
         let saved = (self.list.borrow().to_json().map_err(std::io::Error::from))
-            .and_then(|bytes| session::write_atomic(file, &bytes));
-        if let Err(error) = saved {
-            eprintln!("floe: downloads were not saved: {error}");
+            .and_then(|bytes| write_private(file, &bytes));
+        if saved.is_err() {
+            eprintln!("floe: downloads were not saved");
         }
     }
 
@@ -203,11 +218,28 @@ impl Desk {
         self.save();
     }
 
-    /// The file of a finished download, if it is still there.
+    // Persisted paths are untrusted. Validate the parent and the displayed
+    // basename before even looking up a file (including a possible UNC path).
+    fn available(&self, d: &floe::downloads::Download) -> bool {
+        let Some(root) = self.folder.as_deref() else {
+            return false;
+        };
+        root.is_absolute()
+            && d.path.parent() == Some(root)
+            && d.path.file_name() == Some(d.name.as_ref())
+            && root
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && !floe::storage::linked(&m))
+            && d.path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && !floe::storage::linked(&m))
+    }
+
+    /// The file of a finished download, if it is still a regular file at a safe path.
     fn finished(&self, id: u64) -> Option<PathBuf> {
         let list = self.list.borrow();
         let d = list.get(id).filter(|d| d.state == State::Completed)?;
-        d.path.exists().then(|| d.path.clone())
+        self.available(d).then(|| d.path.clone())
     }
 
     /// Returns whether there was a file to open.
@@ -229,12 +261,15 @@ impl Desk {
                 json!({
                     "id": d.id, "name": d.name, "state": d.state,
                     "received": d.received, "total": d.total,
-                    "gone": d.state == State::Completed && !d.path.exists(),
+                    "gone": d.state == State::Completed
+                        && !self.available(d),
                 })
             })
             .collect()
     }
 }
+
+use floe::storage::write_atomic as write_private;
 
 /// Tests must not write into anybody's real folder.
 fn chosen_folder() -> Option<PathBuf> {
@@ -336,7 +371,7 @@ mod native {
                 let begun = begun.and_then(|desk| {
                     let native = Transfer(operation.clone());
                     let address = native.address();
-                    match desk.again(|old| old.broke() && old.address() == address, &native) {
+                    match desk.again(from, |old| old.broke() && old.address() == address, &native) {
                         Some(same) => Ok(same),
                         None => desk.begin(from, &name, known(total), native),
                     }
@@ -346,8 +381,8 @@ mod native {
                         args.SetResultFilePath(&HSTRING::from(path.as_path()))?;
                         watch(&operation, id, desk.clone(), proxy.clone(), from)?;
                     }
-                    Err(error) => {
-                        eprintln!("floe: download refused: {error}");
+                    Err(_) => {
+                        eprintln!("floe: download refused");
                         args.SetCancel(true)?;
                     }
                 }
@@ -418,8 +453,8 @@ mod native {
             }
             let item = ILCreateFromPathW(&file);
             if !item.is_null() {
-                if let Err(error) = SHOpenFolderAndSelectItems(item, None, 0) {
-                    eprintln!("floe: Explorer did not select the file: {error}");
+                if SHOpenFolderAndSelectItems(item, None, 0).is_err() {
+                    eprintln!("floe: Explorer did not select the file");
                 }
                 ILFree(Some(item));
             }
@@ -615,8 +650,8 @@ mod native {
                     me.id.set(Some(id));
                     Some(url(&path))
                 }
-                Err(error) => {
-                    eprintln!("floe: download refused: {error}");
+                Err(_) => {
+                    eprintln!("floe: download refused");
                     None
                 }
             }
@@ -663,8 +698,8 @@ mod native {
             url(path)
                 .setResourceValue_forKey_error(Some(&mark), &text("NSURLQuarantinePropertiesKey"))
         };
-        if let Err(error) = marked {
-            eprintln!("floe: a download could not be quarantined: {error}");
+        if marked.is_err() {
+            eprintln!("floe: a download could not be quarantined");
         }
     }
 
@@ -700,5 +735,113 @@ mod native {
         let files = NSArray::from_retained_slice(&[url(path)]);
         NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&files);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("floe-desk-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn desk_with(list: Downloads, folder: &Path) -> Desk {
+        Desk {
+            list: RefCell::new(list),
+            folder: Some(folder.to_owned()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn state_omits_paths_and_finished_requires_regular_files() {
+        let dir = Folder::new();
+        let mut list = Downloads::default();
+        let file_id = list.start(&dir.0, "ok.txt", Some(3)).id;
+        let dir_id = list.start(&dir.0, "folder.txt", Some(0)).id;
+        let missing_id = list.start(&dir.0, "missing.txt", Some(0)).id;
+        let running_id = list.start(&dir.0, "running.txt", None).id;
+        list.finish(file_id, State::Completed, Some(3));
+        list.finish(dir_id, State::Completed, Some(0));
+        list.finish(missing_id, State::Completed, Some(0));
+        std::fs::write(dir.0.join("ok.txt"), b"abc").unwrap();
+        std::fs::create_dir(dir.0.join("folder.txt")).unwrap();
+
+        let desk = desk_with(list, &dir.0);
+        assert_eq!(desk.finished(file_id), Some(dir.0.join("ok.txt")));
+        assert_eq!(desk.finished(dir_id), None);
+        assert_eq!(desk.finished(missing_id), None);
+        assert_eq!(desk.finished(running_id), None);
+
+        let mut desk = desk;
+        let other = Folder::new();
+        desk.folder = Some(other.0.clone());
+        assert!(desk.finished(file_id).is_none());
+        desk.folder = Some(dir.0.clone());
+        let items = desk.state();
+        for entry in items.as_array().unwrap() {
+            assert!(entry.get("path").is_none());
+        }
+        let gone_for = |id: u64| {
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["id"] == id)
+                .unwrap()["gone"]
+                .as_bool()
+                .unwrap()
+        };
+        assert!(!gone_for(file_id));
+        assert!(gone_for(dir_id));
+        assert!(gone_for(missing_id));
+        assert!(!gone_for(running_id));
+    }
+
+    #[test]
+    fn write_private_replaces_file_without_leaving_temp_files() {
+        let dir = Folder::new();
+        let path = dir.0.join("downloads.json");
+        write_private(&path, b"first").unwrap();
+        write_private(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::symlink_metadata(&path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finished_and_state_reject_symlinks() {
+        let dir = Folder::new();
+        let target = dir.0.join("target.txt");
+        std::fs::write(&target, b"secret").unwrap();
+        let mut list = Downloads::default();
+        let id = list.start(&dir.0, "link.txt", Some(6)).id;
+        list.finish(id, State::Completed, Some(6));
+        std::os::unix::fs::symlink(&target, dir.0.join("link.txt")).unwrap();
+
+        let desk = desk_with(list, &dir.0);
+        assert_eq!(desk.finished(id), None);
+        assert_eq!(desk.state()[0]["gone"], true);
     }
 }

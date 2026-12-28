@@ -606,6 +606,7 @@ fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBui
                     load.send_event(Event::Loaded(id, matches!(phase, PageLoadEvent::Finished)));
             }
         })
+        .with_initialization_script_for_main_only(include_str!("referrer.js"), false)
         .with_initialization_script(include_str!("observe.js"))
         .with_ipc_handler(move |request| {
             let body = request.body();
@@ -900,9 +901,9 @@ impl Shell {
     /// An address from another application, or from a click on a link in one.
     #[cfg(target_os = "macos")]
     fn open(&mut self, url: Url) -> Result<()> {
-        if !address::permitted(&url) {
+        let Some(url) = address::destination(url) else {
             return Ok(());
-        }
+        };
         self.model.new_tab(url.into());
         // Before the chrome is there, its first request shows the new tab too.
         if self.motion.is_some() {
@@ -1051,8 +1052,8 @@ impl Shell {
     }
 
     fn persist(&self) -> Result<()> {
-        if let Err(err) = session::save(&self.model) {
-            eprintln!("floe: session save failed: {err}");
+        if session::save(&self.model).is_err() {
+            eprintln!("floe: session save failed");
             self.chrome
                 .evaluate_script("window.notice('Session changes could not be saved.')")?;
         }
@@ -1186,8 +1187,8 @@ impl Shell {
     }
 
     fn save_icons(&self) {
-        if let Err(err) = self.icons.save() {
-            eprintln!("floe: icons were not saved: {err}");
+        if self.icons.save().is_err() {
+            eprintln!("floe: icons were not saved");
         }
     }
 
@@ -1401,8 +1402,8 @@ impl Shell {
                 }
                 Backdrop::Save(data) => {
                     let saved = backdrop::save(&folder, &data);
-                    if let Err(err) = &saved {
-                        eprintln!("floe: the background was not saved: {err}");
+                    if saved.is_err() {
+                        eprintln!("floe: the background was not saved");
                     }
                     self.render()?;
                     format!("window.backdropSaved({})", saved.is_ok())
@@ -2005,6 +2006,9 @@ impl Shell {
         let id = match event {
             Event::Imported(id, report) => return self.finish_import(id, report),
             Event::History(data) => {
+                if data[0].as_u64() != Some(self.model.current().id) {
+                    return Ok(());
+                }
                 if let Some(palette) = self.palette.as_ref().filter(|p| p.shown) {
                     palette
                         .view
@@ -2097,7 +2101,9 @@ impl Shell {
             #[cfg(windows)]
             Event::Asked => return Ok(()),
             Event::Icon(id, url, bytes) => {
-                if self.model.tab(id).is_some() && self.icons.set(id, &url, bytes.as_deref()) {
+                if self.model.tab(id).is_some_and(|tab| tab.url == url)
+                    && self.icons.set(id, &url, bytes.as_deref())
+                {
                     self.save_icons();
                     let heard = self.sound.now().is_some_and(|now| now.id == id);
                     if heard || self.model.current().tabs.iter().any(|t| t.id == id) {
@@ -2130,7 +2136,9 @@ impl Shell {
                 // The page that opened it has already sent it somewhere.
                 // A prepared startup view can finish installing its rules
                 // before Init assigns the requested URL. Go will load it.
-                if page.opener.is_none() && tab.url != BLANK {
+                if page.opener.is_none()
+                    && Url::parse(&tab.url).is_ok_and(|u| address::permitted(&u))
+                {
                     page.view.load_url(&tab.url)?;
                 }
             }
@@ -2270,17 +2278,36 @@ fn tiles() -> String {
     format!("window.TILES={}", serde_json::Value::Object(table))
 }
 
+// NavigateToString and loadHTMLString have opaque origins. In addition to
+// checking the engine's source, bind commands to the exact bundled document
+// of this view. Never install the capability as a navigation-wide user script.
+fn chrome_document(palette: bool) -> (String, String) {
+    let channel = uuid::Uuid::new_v4().simple().to_string();
+    let source = include_str!(concat!(env!("OUT_DIR"), "/chrome.html"))
+        .replace("__FLOE_NONCE__", &uuid::Uuid::new_v4().simple().to_string())
+        .replace("__FLOE_CHANNEL__", &channel);
+    let html = if palette {
+        source.replacen("<body>", "<body class=palette>", 1)
+    } else {
+        source
+    };
+    (html, channel)
+}
+
+fn chrome_command(source: &str, body: &str, channel: &str) -> Option<Command> {
+    if source != BLANK || body.len() > 24 * 1024 * 1024 {
+        return None;
+    }
+    let payload = body.strip_prefix(channel)?.strip_prefix(':')?;
+    serde_json::from_str(payload).ok()
+}
+
 fn chrome_builder(
     builder: WebViewBuilder<'_>,
     commands: Proxy,
     palette: bool,
 ) -> WebViewBuilder<'_> {
-    let source = include_str!(concat!(env!("OUT_DIR"), "/chrome.html"));
-    let html = if palette {
-        source.replacen("<body>", "<body class=palette>", 1)
-    } else {
-        source.to_owned()
-    };
+    let (html, channel) = chrome_document(palette);
     // WebView2 reports NavigateToString as a data URL during startup.
     // Permit only the initial local document, then seal this command surface.
     let first_document = std::cell::Cell::new(true);
@@ -2294,7 +2321,9 @@ fn chrome_builder(
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_initialization_script(tiles())
         .with_ipc_handler(move |request| {
-            if let Ok(action) = serde_json::from_str::<Command>(request.body()) {
+            if let Some(action) =
+                chrome_command(&request.uri().to_string(), request.body(), &channel)
+            {
                 let _ = commands.send_event(Event::Command(action));
             }
         })
@@ -2402,7 +2431,7 @@ pub fn run() -> Result<()> {
     let startup = std::env::args()
         .nth(1)
         .and_then(|s| Url::parse(&s).ok())
-        .filter(address::permitted)
+        .and_then(address::destination)
         .map(String::from);
     let first = new_shell(&events, events.create_proxy(), session::load()?, startup)?;
     #[cfg(windows)]
@@ -2547,8 +2576,8 @@ pub fn run() -> Result<()> {
                 };
                 if let Some(shell) = id.and_then(|id| shells.get_mut(&id)) {
                     for url in urls {
-                        if let Err(error) = shell.open(url) {
-                            eprintln!("floe: {error}");
+                        if shell.open(url).is_err() {
+                            eprintln!("floe: action failed");
                         }
                     }
                 }
@@ -2588,8 +2617,8 @@ pub fn run() -> Result<()> {
                 };
                 #[cfg(target_os = "macos")]
                 let result = shell.handle(event);
-                if let Err(error) = result {
-                    eprintln!("floe: {error}");
+                if result.is_err() {
+                    eprintln!("floe: action failed");
                     let _ = shell
                         .chrome
                         .evaluate_script("window.notice('This action could not be completed.')");
@@ -2611,6 +2640,49 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn privileged_commands_require_local_source_and_per_view_channel() {
+        let (html, key) = chrome_document(false);
+        let (palette, other) = chrome_document(true);
+        assert_ne!(key, other);
+        assert!(html.contains(&format!(r#"postMessage("{key}:""#)));
+        assert!(palette.contains("<body class=palette>"));
+        assert!(!html.contains("__FLOE_"));
+        let nonce = html
+            .split_once("script-src 'nonce-")
+            .unwrap()
+            .1
+            .split_once('\'')
+            .unwrap()
+            .0;
+        assert!(html.contains(&format!(r#"<script nonce="{nonce}">"#)));
+        assert!(!html.contains("script-src 'unsafe-inline'"));
+        assert!(html.contains(r#"name="referrer" content="no-referrer""#));
+        let source = BLANK.parse::<wry::http::Uri>().unwrap().to_string();
+        for cmd in [
+            r#""settings""#,
+            r#"{"canvas":"refresh"}"#,
+            r#"{"import":[1,"passwords"]}"#,
+            r#""downloadList""#,
+            r#"{"searchHistory":"test"}"#,
+        ] {
+            let body = format!("{key}:{cmd}");
+            assert!(chrome_command(&source, &body, &key).is_some());
+            assert!(chrome_command(&source, &body, &other).is_none());
+            assert!(chrome_command(&source, cmd, &key).is_none());
+            for untrusted in [
+                "https://example.org/",
+                "about:blank#x",
+                "data:text/html,hello",
+                "file:///a",
+                "",
+            ] {
+                assert!(chrome_command(untrusted, &body, &key).is_none());
+            }
+            assert!(serde_json::from_str::<Observation>(cmd).is_err());
+        }
+    }
 
     #[test]
     fn location_observations_cannot_supply_an_address() {

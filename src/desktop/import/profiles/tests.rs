@@ -152,6 +152,15 @@ fn sqlite_reads_committed_wal_on_private_copy_and_cleans_up() {
     let copy = snapshot(&path, |copy| {
         let dest = PathBuf::from(copy.path().unwrap());
         assert_ne!(path, dest);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&dest)?.permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(dest.parent().unwrap())?.permissions().mode() & 0o777,
+                0o700
+            );
+        }
         assert!(copy.is_readonly("main")?);
         assert_eq!(
             copy.query_row("SELECT sum(v) FROM t", [], |r| r.get::<_, i32>(0))?,
@@ -189,4 +198,47 @@ fn safari_binary_plist_and_history_visits() {
     assert_eq!(p.history().unwrap()[0].title, "Last");
     fs::remove_file(root.join("Bookmarks.plist")).unwrap();
     assert!(p.bookmarks().is_err());
+}
+
+#[test]
+fn recursive_parsers_enforce_depth_limit() {
+    let mut node = serde_json::json!({"url": "https://deep.test/", "name": "Too deep"});
+    for _ in 0..=MAX_DEPTH + 5 {
+        node = serde_json::json!({"children": [node]});
+    }
+    let mut links = Vec::new();
+    collect(&node, &mut links, 0);
+    assert!(links.is_empty());
+
+    let mut arc = serde_json::json!({"data": {"tab": {"savedURL": "https://deep.test/"}}});
+    for _ in 0..=MAX_DEPTH + 5 {
+        arc = serde_json::json!({"items": [arc]});
+    }
+    let mut arc_links = Vec::new();
+    arc_sidebar(&arc, &mut arc_links, 0);
+    assert!(arc_links.is_empty());
+
+    let mut plist_node = plist::Value::Dictionary(plist::Dictionary::from_iter([(
+        "URLString",
+        plist::Value::String("https://deep.test/".into()),
+    )]));
+    for _ in 0..=MAX_DEPTH + 5 {
+        plist_node = plist::Value::Dictionary(plist::Dictionary::from_iter([(
+            "Children",
+            plist::Value::Array(vec![plist_node]),
+        )]));
+    }
+    let mut safari_links = Vec::new();
+    safari(&plist_node, &mut safari_links, 0);
+    assert!(safari_links.is_empty());
+}
+
+#[test]
+fn copy_bounded_and_snapshot_reject_oversized_or_directory_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let src = temp.path().join("src.bin");
+    let dst = temp.path().join("dst.bin");
+    fs::write(&src, b"abcdef").unwrap();
+    assert!(copy_bounded(&src, &dst, 5).is_err());
+    assert!(snapshot(temp.path(), |_| Ok(())).is_err());
 }

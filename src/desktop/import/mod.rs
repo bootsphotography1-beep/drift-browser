@@ -1,5 +1,6 @@
 //! Browser data enters only through bundled Settings. Read and parse off the
 //! event loop, then merge into the workspace that initiated the import.
+//!
 mod profiles;
 mod store;
 
@@ -7,8 +8,30 @@ use super::{address, Browser, Event, Result, Shell, Url, SETTINGS};
 use floe::model::{ContainerPins, SavedFolder, SavedPin};
 use profiles::Profile;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fs, path::Path};
+use std::{collections::HashSet, io, path::Path};
 use store::Store;
+
+pub(super) const MAX_HTML_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_JSON_BYTES: u64 = 32 * 1024 * 1024;
+pub(super) const MAX_PLIST_BYTES: u64 = 32 * 1024 * 1024;
+pub(super) const MAX_CSV_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_SQLITE_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const MAX_SQLITE_WAL_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_LINKS: usize = 50_000;
+pub(super) const MAX_DEPTH: usize = 64;
+pub(super) const MAX_URL_BYTES: usize = 8192;
+pub(super) const MAX_TITLE_CHARS: usize = 512;
+pub(super) const MAX_CREDENTIALS: usize = 10_000;
+pub(super) const MAX_USERNAME_BYTES: usize = 1024;
+pub(super) const MAX_PASSWORD_BYTES: usize = 4096;
+
+use floe::storage::{linked as is_link, open_regular as open_regular_file, read as read_bounded};
+
+fn read_bounded_to_string(path: &Path, max_bytes: u64) -> Result<String> {
+    let bytes = read_bounded(path, max_bytes)?;
+    String::from_utf8(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid UTF-8").into())
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,18 +53,18 @@ struct Link {
 
 impl Link {
     fn new(url: &str, title: &str) -> Option<Self> {
-        if url.len() > 8192 || url.chars().any(char::is_control) {
+        if url.len() > MAX_URL_BYTES || url.chars().any(char::is_control) {
             return None;
         }
-        let parsed = Url::parse(url).ok()?;
-        if !address::permitted(&parsed) {
+        let parsed = address::destination(Url::parse(url).ok()?)?;
+        if address::sensitive(&parsed) {
             return None;
         }
         let title = title
             .trim()
             .chars()
             .filter(|c| !c.is_control())
-            .take(512)
+            .take(MAX_TITLE_CHARS)
             .collect();
         Some(Self {
             url: parsed.into(),
@@ -67,11 +90,13 @@ pub(super) struct Report {
 }
 
 fn html(path: &Path) -> Result<Vec<Link>> {
-    let doc = scraper::Html::parse_document(&fs::read_to_string(path)?);
+    let contents = read_bounded_to_string(path, MAX_HTML_BYTES)?;
+    let doc = scraper::Html::parse_document(&contents);
     let anchors = scraper::Selector::parse("a[href]").unwrap();
     let links: Vec<_> = doc
         .select(&anchors)
         .filter_map(|node| Link::new(node.attr("href")?, &node.text().collect::<String>()))
+        .take(MAX_LINKS)
         .collect();
     if links.is_empty() {
         return Err("No bookmarks found".into());
@@ -246,7 +271,7 @@ impl Shell {
     pub(super) fn search_history(&self, query: String) -> Result<()> {
         let ws = self.model.current();
         let store = Store::for_profile(ws.profile)?;
-        if !store.exists() || query.is_empty() || query.len() > 8192 {
+        if !store.exists() || query.is_empty() || query.len() > MAX_URL_BYTES {
             return Ok(());
         }
         let tx = self.proxy.sender.clone();
