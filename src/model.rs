@@ -482,15 +482,44 @@ impl Browser {
         ws.focus(id);
     }
 
-    /// Close a tab. The rest of its split keeps the window, and the last one of it
-    /// fills it alone. Pinned tabs are protected and remain in the saved section
-    /// until unpinned. In a pinned folder it is the folder that stays, so a tab
-    /// may leave it. The last tab of a workspace is replaced with a blank one.
+    /// Focus a standalone New Tab, reusing one across repeated pin visits.
+    fn focus_blank(&mut self, wi: usize) {
+        let ws = &self.workspaces[wi];
+        let blank = ws.tabs.iter().find(|t| {
+            !t.pinned && t.folder.is_none() && t.url == "about:blank" && ws.split_of(t.id).is_none()
+        });
+        let id = if let Some(tab) = blank {
+            tab.id
+        } else {
+            let tab = self.fresh_blank_tab();
+            let id = tab.id;
+            self.workspaces[wi].tabs.push(tab);
+            id
+        };
+        self.workspaces[wi].focus(id);
+    }
+
+    /// On restart no visible pane should wake a pin. Keep saved splits intact
+    /// so selecting a member later still brings back the whole split.
+    pub fn rest_pins(&mut self) {
+        for wi in 0..self.workspaces.len() {
+            let ws = &self.workspaces[wi];
+            if ws.tabs.iter().any(|t| t.pinned && ws.panes.contains(&t.id)) {
+                self.focus_blank(wi);
+            }
+        }
+    }
+
+    /// Closing an individual pin leaves it in the grid and shows New Tab.
+    /// In a pinned folder the folder itself stays and its tabs can be closed.
+    /// The last tab of a workspace is replaced with a blank one.
     pub fn close(&mut self, id: TabId) {
         let Some(wi) = self.workspaces.iter().position(|w| w.has(id)) else {
             return;
         };
         if (self.workspaces[wi].tabs.iter()).any(|t| t.id == id && t.pinned && t.folder.is_none()) {
+            self.workspaces[wi].part(id);
+            self.focus_blank(wi);
             return;
         }
         self.workspaces[wi].remove(id);
@@ -690,21 +719,10 @@ impl Browser {
         }
     }
 
-    /// Build a fresh browser containing only the persisted pinned tabs per
-    /// container (used when session restore is disabled). Containers with
-    /// pins activate their first pin so it auto-loads; Personal always
-    /// exists and gets a blank tab when it has no pins.
+    /// Restore pins alongside each container's initial New Tab.
     pub fn from_saved_pins(saved: &[ContainerPins]) -> Self {
         let mut browser = Self::default();
         browser.merge_pins(saved);
-        for ws in &mut browser.workspaces {
-            let first_pin = ws.tabs.iter().find(|t| t.pinned).map(|t| t.id);
-            if let Some(pin_id) = first_pin {
-                ws.tabs.retain(|t| t.pinned || t.url != "about:blank");
-                ws.active = pin_id;
-                ws.settle();
-            }
-        }
         browser
     }
 
@@ -1439,19 +1457,19 @@ mod tests {
             assert_invariants(&next);
             assert!(next.workspaces[0].folders.is_empty());
             let ws = &next.workspaces[1];
-            assert_eq!((ws.folders.len(), ws.tabs.len()), (1, 1));
+            assert_eq!((ws.folders.len(), ws.tabs.len()), (1, 2));
             assert_eq!(
                 (ws.folders[0].name.as_str(), ws.folders[0].open),
                 ("Team", false)
             );
-            assert_eq!(ws.tabs[0].folder, Some(ws.folders[0].id));
+            assert_eq!(ws.tabs[1].folder, Some(ws.folders[0].id));
             next.merge_pins(&saved);
         }
         // Files from before folders still read.
         let old = r#"[{"name":"Personal","color":"indigo","profile":null,
             "pins":[{"title":"A","url":"https://a.example/"}]}]"#;
         let pins: Vec<ContainerPins> = serde_json::from_str(old).unwrap();
-        assert!(Browser::from_saved_pins(&pins).current().tabs[0].pinned);
+        assert!(Browser::from_saved_pins(&pins).current().tabs[1].pinned);
     }
 
     #[test]
@@ -2013,29 +2031,55 @@ mod tests {
     }
 
     #[test]
-    fn close_protects_pinned_tabs_until_unpinned() {
+    fn closing_a_pin_shows_new_tab_and_selecting_it_reuses_the_pin() {
         let mut b = Browser::default();
         let start = b.current().active;
-        let pin = b.new_tab("https://pinned.example/".to_string());
+        let pin = b.new_tab("https://pinned.example/".into());
         b.toggle_pin(pin);
-        let reg = b.new_tab("https://regular.example/".to_string());
+        let saved = b.saved_pins();
+        let reg = b.new_tab("https://regular.example/".into());
 
-        let before = b.clone();
-        b.close(pin);
-        assert_eq!(b, before, "closing a pinned tab must be a no-op");
-
-        b.close(reg);
+        // A background close and a foreground close both land on New Tab.
+        for _ in 0..2 {
+            b.close(pin);
+            assert_eq!(b.panes(), [start]);
+            assert_eq!(tab_ids(b.current()), [start, pin, reg]);
+            assert_eq!(b.saved_pins(), saved);
+            b.select(pin);
+            assert_eq!(b.panes(), [pin]);
+        }
         b.close(start);
-        assert_eq!(tab_ids(b.current()), vec![pin]);
-        assert_eq!(b.current().active, pin);
-        assert!(b.tab(pin).unwrap().pinned);
-
+        b.close(reg);
         b.close(pin);
-        assert_eq!(tab_ids(b.current()), vec![pin]);
+        let blank = b.current().active;
+        assert_eq!(b.tab(blank).unwrap().url, "about:blank");
+        assert_eq!(tab_ids(b.current()), [pin, blank]);
         b.toggle_pin(pin);
+        assert!(b.saved_pins().is_empty());
         b.close(pin);
-        assert_ne!(b.current().active, pin);
-        assert_eq!(b.current().tabs[0].url, "about:blank");
+        assert_eq!(tab_ids(b.current()), [blank]);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn restoring_a_split_with_a_pin_keeps_it_dormant_until_selection() {
+        let mut b = Browser::default();
+        let pin = b.new_tab("https://pin.example/".into());
+        b.toggle_pin(pin);
+        b.select(1);
+        assert!(b.split_tab(pin));
+        b.select(1);
+        let split = b.panes().to_vec();
+        b.rest_pins();
+        let blank = b.current().active;
+        assert_ne!(blank, 1, "the blank pane belongs to a split");
+        assert_eq!(b.panes(), [blank]);
+        b.select(pin);
+        assert_eq!(b.panes(), split);
+        b.close(pin);
+        assert_eq!(b.current().splits().len(), 0);
+        assert_eq!(b.panes(), [1]);
+        assert!(b.tab(pin).unwrap().pinned);
         assert_invariants(&b);
     }
 
@@ -2116,17 +2160,19 @@ mod tests {
                 .map(|t| (t.url.as_str(), t.pinned))
                 .collect::<Vec<_>>(),
             vec![
+                ("about:blank", false),
                 ("https://www.google.com/", true),
                 ("https://docs.rs/", true),
             ]
         );
-        assert_eq!(p_ws.active, p_ws.tabs[0].id, "first pin auto-loads");
+        assert_eq!(p_ws.active, p_ws.tabs[0].id);
         let w_ws = &fresh.workspaces[1];
         assert_eq!(w_ws.name, "Work");
         assert_eq!(w_ws.profile, work_profile);
-        assert_eq!(w_ws.tabs.len(), 1);
-        assert_eq!(w_ws.tabs[0].url, "https://linear.app/");
-        assert!(w_ws.tabs[0].pinned);
+        assert_eq!(w_ws.tabs.len(), 2);
+        assert_eq!(w_ws.active, w_ws.tabs[0].id);
+        assert_eq!(w_ws.tabs[1].url, "https://linear.app/");
+        assert!(w_ws.tabs[1].pinned);
 
         // Merging into first_run promotes matching starter tab instead of duplicating.
         let mut fallback = Browser::first_run();

@@ -30,6 +30,7 @@ fn decode(bytes: &[u8]) -> Option<Browser> {
     {
         return None;
     }
+    model.rest_pins();
     Some(model)
 }
 
@@ -198,32 +199,32 @@ fn pins_survive_close_all_and_restart_even_when_restore_disabled() {
 
     save_to(&session_path, &pins_path, &model).unwrap();
 
-    // Restart with session restore disabled: only pinned tabs per container return.
-    let restored = load_from(&session_path, &pins_path, false).unwrap();
-    assert!(restored.valid());
-    assert_eq!(restored.workspaces.len(), 2);
-    assert_eq!(restored.workspaces[0].profile, None);
-    assert_eq!(restored.workspaces[0].tabs.len(), 1);
-    assert_eq!(restored.workspaces[0].tabs[0].url, "https://docs.rs/");
-    assert!(restored.workspaces[0].tabs[0].pinned);
-    assert_eq!(
-        restored.workspaces[0].active,
-        restored.workspaces[0].tabs[0].id
-    );
-
-    assert_eq!(restored.workspaces[1].name, "Work");
-    assert_eq!(restored.workspaces[1].profile, work_profile);
-    assert_eq!(restored.workspaces[1].tabs.len(), 1);
-    assert_eq!(restored.workspaces[1].tabs[0].url, "https://github.com/");
-    assert!(restored.workspaces[1].tabs[0].pinned);
-    assert_eq!(
-        restored.workspaces[1].active,
-        restored.workspaces[1].tabs[0].id
-    );
+    // A normal restart restores ordinary pages. If a pin was on screen
+    // in either container it starts behind New Tab instead.
+    assert_eq!(load_from(&session_path, &pins_path, true).unwrap(), model);
+    model.select(personal_pin);
+    model.select(work_pin);
+    save_to(&session_path, &pins_path, &model).unwrap();
+    for restore in [true, false] {
+        let back = load_from(&session_path, &pins_path, restore).unwrap();
+        assert!(back.valid());
+        assert_eq!(back.saved_pins(), model.saved_pins());
+        assert_eq!(back.workspaces.len(), 2);
+        assert_eq!(back.workspaces[0].profile, None);
+        assert_eq!(back.workspaces[1].profile, work_profile);
+        for ws in &back.workspaces {
+            let active = back.tab(ws.active).unwrap();
+            assert_eq!(active.url, BLANK);
+            assert!(!active.pinned);
+            if !restore {
+                assert_eq!(ws.tabs.len(), 2);
+            }
+        }
+    }
 
     // Unpinning removes it from pins.json on next save.
-    let mut updated = restored;
-    let p_id = updated.workspaces[0].tabs[0].id;
+    let mut updated = load_from(&session_path, &pins_path, true).unwrap();
+    let p_id = personal_pin;
     updated.toggle_pin(p_id);
     write_atomic(&session_path, &serde_json::to_vec(&updated).unwrap()).unwrap();
     assert!(
@@ -236,8 +237,8 @@ fn pins_survive_close_all_and_restart_even_when_restore_disabled() {
     save_to(&session_path, &pins_path, &updated).unwrap();
     let after_unpin = load_from(&session_path, &pins_path, false).unwrap();
     assert!(!after_unpin.workspaces[0].tabs.iter().any(|t| t.pinned));
-    assert_eq!(after_unpin.workspaces[1].tabs.len(), 1);
-    assert!(after_unpin.workspaces[1].tabs[0].pinned);
+    assert_eq!(after_unpin.workspaces[1].tabs.len(), 2);
+    assert!(after_unpin.workspaces[1].tabs[1].pinned);
 }
 
 #[test]
@@ -314,9 +315,9 @@ fn pins_recover_when_session_is_missing_or_corrupt_and_reject_bad_urls() {
     fs::remove_file(&pins_path).unwrap();
     save_to(&session_path, &dir.0.join("unused-pins.json"), &model).unwrap();
     let upgraded = load_from(&session_path, &pins_path, false).unwrap();
-    assert_eq!(upgraded.workspaces[0].tabs.len(), 1);
-    assert_eq!(upgraded.workspaces[0].tabs[0].url, "https://example.org/");
-    assert!(upgraded.workspaces[0].tabs[0].pinned);
+    assert_eq!(upgraded.workspaces[0].tabs.len(), 2);
+    assert_eq!(upgraded.workspaces[0].tabs[1].url, "https://example.org/");
+    assert!(upgraded.workspaces[0].tabs[1].pinned);
 
     // Reject file:// URLs, unknown colors, and duplicate Personal entries in pins.json.
     let bad_url = serde_json::json!([{

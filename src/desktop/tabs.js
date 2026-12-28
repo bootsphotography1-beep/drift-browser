@@ -402,8 +402,8 @@ function fillCell(c, tab, active = state.active, ws = state) {
   say(c.select, title + (tab.asleep ? ", sleeping" : ""));
   say(c.pin, tab.pinned ? "Unpin this tab" : "Pin this tab");
   say(c.tile, split ? "Take out of Split View" : "Open in Split View");
-  say(c.close, "Close " + title);
-  c.close.hidden = tab.pinned && !folder;
+  c.pin.hidden = c.grid;
+  say(c.close, tab.pinned && !folder ? "Close " + title + " and keep pinned" : "Close " + title);
   c.zz.style.display = tab.asleep ? "" : "none";
   if (c.label.textContent !== title) c.label.textContent = title;
   if (named) sharpen(c.label, 1);
