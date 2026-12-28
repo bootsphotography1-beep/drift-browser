@@ -360,6 +360,7 @@ fn shortcut(c: char) -> Option<Command> {
 #[serde(rename_all = "camelCase")]
 enum Observation {
     Focus,
+    Location,
     Interactive,
     /// The page has drawn itself for the first time.
     #[cfg_attr(windows, allow(dead_code))]
@@ -677,6 +678,25 @@ struct Shell {
 }
 
 impl Shell {
+    // History changes need not load a document. Read the native view on
+    // selection too, including engines without the Navigation API.
+    fn refresh_url(&mut self, id: TabId) -> bool {
+        let (Some(page), Some(tab)) = (self.pages.get(&id), self.model.tab_mut(id)) else {
+            return false;
+        };
+        if !page.committed || page.loading {
+            return false;
+        }
+        let Ok(url) = page.view.url() else {
+            return false;
+        };
+        if url == tab.url || !Url::parse(&url).is_ok_and(|u| address::permitted(&u)) {
+            return false;
+        }
+        tab.url = url;
+        true
+    }
+
     fn visible(&self) -> &[TabId] {
         self.model.panes()
     }
@@ -1349,9 +1369,9 @@ impl Shell {
         if self.pages.contains_key(&self.model.current().active) {
             self.model.new_tab(BLANK.into());
         }
-        self.sync()?;
         self.chrome.focus()?;
-        self.chrome.evaluate_script("focusStart()")?;
+        // The render that creates the new field also focuses it.
+        self.sync()?;
         Ok(())
     }
 
@@ -1942,6 +1962,7 @@ impl Shell {
                 })?;
             }
             Command::Select(id) => {
+                self.refresh_url(id);
                 self.model.select(id);
                 self.sync()?;
             }
@@ -2119,9 +2140,19 @@ impl Shell {
                 )?;
             }
             Event::Page(_, Observation::Focus) if visible && !focused => {
+                self.refresh_url(id);
                 self.model.select(id);
                 self.persist()?;
                 self.render()?;
+            }
+            Event::Page(_, Observation::Location) => {
+                // The page can signal a change but cannot supply the address.
+                if self.refresh_url(id) {
+                    self.persist()?;
+                    if listed {
+                        self.render()?;
+                    }
+                }
             }
             Event::Page(_, Observation::Interactive) if page.ready => {
                 if page.reveal(on_screen)? {
@@ -2562,6 +2593,17 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn location_observations_cannot_supply_an_address() {
+        assert!(matches!(
+            serde_json::from_str(r#""location""#),
+            Ok(Observation::Location)
+        ));
+        assert!(
+            serde_json::from_str::<Observation>(r#"{"location":"https://example.org"}"#).is_err()
+        );
+    }
 
     #[test]
     fn web_content_cannot_request_commands() {

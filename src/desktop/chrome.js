@@ -386,7 +386,7 @@ window.openBar = (kind) => {
   const commands = mode === "commands";
   address.value = commands ? "" : locationText();
   address.placeholder = commands ? "Search tabs, commands or the web" : "Search or enter address";
-  address.focus();
+  if (document.activeElement !== address) address.focus();
   address.select();
   if (commands) suggest(address);
 };
@@ -401,6 +401,7 @@ function autocomplete(input) {
   input.oninput = () => suggest(input);
   input.onblur = () => {
     if (editor === input && !floating) closeSuggestions();
+    if (input === address && mode === "url") dismiss();
   };
   input.onkeydown = e => {
     if (e.isComposing) return;
@@ -588,7 +589,9 @@ window.render = (next) => {
   state.slots = placesIn(state.shape, state.panes.length);
   maximized(state.maximized);
   if (prev?.setup !== state.setup) setup(state.setup);
-  if ((!mode && !editor) || prev?.active !== state.active || prev?.current !== state.current) dismiss();
+  const switched = prev?.active !== state.active || prev?.current !== state.current;
+  if (switched) dismiss();
+  else if (!mode && !editor && address.value !== locationText()) address.value = locationText();
   // A split keeps its dividers for as long as it lives, also out of sight.
   const kin = prev?.current === state.current && prev.panes.some((id) => state.panes.includes(id));
   if (!kin || prev.panes.length !== state.panes.length) {
@@ -613,7 +616,9 @@ window.render = (next) => {
   $("split").title = says;
   $("split").setAttribute("aria-label", says);
   if (state.setup) letterUI.arrived();
-  // Arrow keys in the switcher keep the keyboard there.
-  if (!dock.querySelector(":focus-visible") && !state.setup && active().url === "about:blank" && (prev?.active !== state.active || prev?.setup))
-    focusStart();
+  if (!state.setup && active().url === "about:blank" && (switched || prev?.setup)) {
+    // Keep arrow navigation in the switcher, but let Cmd+T take focus.
+    const created = prev?.current === state.current && !prev.tabs.some((t) => t.id === state.active);
+    if (created || !dock.querySelector(":focus-visible")) focusStart();
+  }
 };
