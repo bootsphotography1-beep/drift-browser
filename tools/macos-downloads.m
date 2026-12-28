@@ -34,8 +34,9 @@ static WKWebView *visit(WKWebView *chrome) {
     return page;
 }
 static void get(WKWebView *page, NSString *link) {
-    NSArray *all = @[@"attached", @"named", @"blob", @"data", @"slow", @"endless", @"broken", @"tab", @"popup", @"sly"];
-    press(page, 20, 20 + 40 * [all indexOfObject:link]);
+    js(page, format(@"document.getElementById('%@').scrollIntoView();0", link));
+    double y = [js(page, format(@"document.getElementById('%@').getBoundingClientRect().y+20", link)) doubleValue];
+    press(page, 20, y);
 }
 static void newest(WKWebView *chrome, NSString *name, NSString *state) {
     check(chrome, format(@"downloads.list[0]?.name==='%@' && downloads.list[0].state==='%@'", name, state));

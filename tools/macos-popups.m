@@ -372,7 +372,7 @@ static void live(WKWebView *chrome) {
 }
 
 /* ---------- panes and folders ---------- */
-static void mouse(WKWebView *view, NSEventType type, double x, double y) {
+static void stepMouse(WKWebView *view, NSEventType type, double x, double y) {
     onMain(^{
         NSPoint at = [view convertPoint:NSMakePoint(x, view.flipped ? y : view.bounds.size.height - y) toView:nil];
         NSEvent *event = [NSEvent mouseEventWithType:type location:at modifierFlags:0
@@ -442,11 +442,11 @@ static void panes(WKWebView *chrome) {
     NSPoint from = middle(chrome, knob);
     NSArray *area = js(chrome, @"[main.x,main.y,main.w,main.h]");
     double x = [area[0] doubleValue] + [area[2] doubleValue] / 2, y = [area[1] doubleValue] + [area[3] doubleValue] * .85;
-    mouse(chrome, NSEventTypeLeftMouseDown, from.x, from.y);
-    for (int i = 1; i <= 14; i++) mouse(chrome, NSEventTypeLeftMouseDragged, from.x + (x - from.x) * i / 14, from.y + (y - from.y) * i / 14);
+    stepMouse(chrome, NSEventTypeLeftMouseDown, from.x, from.y);
+    for (int i = 1; i <= 14; i++) stepMouse(chrome, NSEventTypeLeftMouseDragged, from.x + (x - from.x) * i / 14, from.y + (y - from.y) * i / 14);
     check(chrome, [NSString stringWithFormat:@"tiling?.shape==='top' && tiling.panes[1]===%ld", a]);
     expect(@"nothing is marked", [js(chrome, @"String(getSelection())") length] == 0);
-    mouse(chrome, NSEventTypeLeftMouseUp, x, y);
+    stepMouse(chrome, NSEventTypeLeftMouseUp, x, y);
     check(chrome, [@"state.shape==='top' && " stringByAppendingString:REST]);
     usleep(400000);
     measure();
