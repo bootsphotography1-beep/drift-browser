@@ -60,7 +60,7 @@ function boxForm(item, close) {
   erase.onclick = () => {
     erasing = true;
     form.classList.add("erasing");
-    note.textContent = `Delete “${name}”? This closes its tabs and erases its sign-ins and site data.`;
+    note.textContent = `Delete “${name}”? This closes its tabs and erases its sign-ins, site data, imported history and saved passwords.`;
     save.textContent = "Delete container";
     save.disabled = false;
     sharpen(note);
@@ -365,6 +365,7 @@ function openTopMenu(create = false) {
 window.editContainer = () => {
   if (!state.containers) return;
   if (views.some((v) => v.kind === "settings" && !v.leaving)) {
+    settingsPart("boxes");
     const row = settings.querySelector('[data-box=""]');
     openRow(row, true);
   } else if (TOP()) openTopMenu(true);

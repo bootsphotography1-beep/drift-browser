@@ -172,8 +172,16 @@ function highlight(n, jump) {
   selected.scrollIntoView({ block: "nearest" });
 }
 
-function suggestions() {
+let historyTimer;
+window.historyMatches = (id, query, matches) => {
+  if (state.current === id && mode === "commands" && address.value.trim() === query && matches.length)
+    suggestions(matches);
+};
+function suggestions(history) {
   const query = address.value.trim();
+  clearTimeout(historyTimer);
+  if (floating && query && !history)
+    historyTimer = setTimeout(() => send({ searchHistory: query }), 100);
   const normalize = (s) =>
     s
       .normalize("NFD")
@@ -198,7 +206,7 @@ function suggestions() {
     ...(state.tabs.some((t) => !t.pinned) ? [["Close all unpinned tabs", "closeAll"]] : []),
     ["Create Folder", { addFolder: [false, null] }],
     ["Pin Folder", { addFolder: [true, null] }],
-    ["Downloads", "downloads"],
+    ["Downloads", "downloads", primary + "J"],
     ["Settings", "settings", primary + ","],
     ["Replay setup", "replay"],
     ...(state.containers ? [["New container", "createContainer"]] : []),
@@ -237,7 +245,11 @@ function suggestions() {
   rows = actions.filter(([label, , hint]) =>
     normalize(label + " " + (hint || "")).includes(normalize(query)),
   );
+  // Late local results must never change what pressing Enter will do.
+  const selected = history ? index : 0;
   if (query) rows.push(["Go to or search for “" + query + "”", { go: query }]);
+  for (const { title, url } of history || [])
+    rows.push([title ? title + " · " + url : url, { go: url }, "History"]);
   $("results").replaceChildren(
     pointer.n,
     ...rows.map(([label, action, key], i) => {
@@ -264,7 +276,7 @@ function suggestions() {
       return b;
     }),
   );
-  highlight(0, true);
+  highlight(selected, true);
 }
 window.openBar = (kind) => {
   if (!floating && !TOP() && railMode !== "wide") {

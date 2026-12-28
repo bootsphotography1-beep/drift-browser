@@ -27,6 +27,8 @@ const SECTIONS = [
   ["browsing", "Browsing", ["tabs", "side", "search"]],
   ["boxes", "Containers", []],
   ["setup", "Setup", ["heard"]],
+  ["commands", "Commands", []],
+  ["import", "Import", []],
 ];
 const lineOf = (icon, name, value = "", opens = true) =>
   `<button type="button" class="line"${opens ? ' aria-expanded="false"' : ""}><span class="ic">${icon}</span><span class="name">${name}</span><span class="value">${value}</span></button>`;
@@ -46,7 +48,7 @@ const settings = el(`<div class="set"><div class="in">
   ([id, name]) => `<button type="button" data-to="${id}">${name}</button>`,
 ).join("")}</div></nav>
 <div class="body">${SECTIONS.map(
-  ([id, name, keys]) => `<section data-section="${id}" aria-labelledby="set-${id}"><h2 id="set-${id}">${name}</h2>${keys
+  ([id, name, keys]) => `<section data-section="${id}" aria-labelledby="set-${id}"${["commands","import"].includes(id) ? " hidden" : ""}><h2 id="set-${id}">${name}</h2>${keys
     .map((k) => {
       const [icon, label, list] = PICKS[k];
       return rowOf(
@@ -95,16 +97,31 @@ function openRow(row, open = !row.classList.contains("open")) {
     });
   }
 }
+function settingsPart(id) {
+  const separate = id === "commands" || id === "import";
+  for (const section of settings.querySelectorAll("section")) {
+    const key = section.dataset.section;
+    section.hidden = separate ? key !== id : key === "commands" || key === "import" || (key === "boxes" && !state.containers);
+  }
+  settings.classList.toggle("separate", separate);
+  here(id);
+  chosenPart = performance.now();
+  const part = settings.querySelector(`[data-section=${id}]`);
+  if (separate) {
+    settings.scrollTop = 0;
+    if (id === "commands") {
+      commandReference(part);
+      part.querySelector("input").focus({ preventScroll: true });
+    } else importPanel.detect();
+  } else {
+    settings.scrollTo({ top: part.offsetTop - settings.querySelector("section").offsetTop, behavior: reduced() ? "auto" : "smooth" });
+  }
+}
 settings.addEventListener("click", (e) => {
   const line = e.target.closest(".line[aria-expanded]");
   if (line) openRow(line.parentNode);
   const to = e.target.closest("[data-to]");
-  if (to) {
-    const part = settings.querySelector(`[data-section=${to.dataset.to}]`);
-    here(to.dataset.to);
-    chosenPart = performance.now();
-    settings.scrollTo({ top: part.offsetTop - settings.querySelector("section").offsetTop, behavior: reduced() ? "auto" : "smooth" });
-  }
+  if (to) settingsPart(to.dataset.to);
 });
 settings.addEventListener("keydown", (e) => {
   const row = e.target.closest(".row.open");
@@ -122,7 +139,7 @@ settings.addEventListener("keydown", (e) => {
    window to the bottom, so the last short section gets its turn too. */
 let chosenPart = -1e4;
 function here(id) {
-  const tabs = [...settings.querySelectorAll(".toc button")],
+  const tabs = [...settings.querySelectorAll(".toc button:not([hidden])")],
     i = Math.max(0, tabs.findIndex((b) => b.dataset.to === id));
   tabs.forEach((b, k) => b.setAttribute("aria-current", k === i));
   settings.querySelector(".toc").style.setProperty("--i", i);
@@ -130,7 +147,7 @@ function here(id) {
 function follow() {
   const far = settings.scrollHeight - settings.clientHeight,
     at = settings.scrollTop + (settings.clientHeight * settings.scrollTop) / Math.max(1, far),
-    parts = [...settings.querySelectorAll("section")];
+    parts = [...settings.querySelectorAll("section:not([hidden])")];
   here(parts.findLast((s) => s.offsetTop - parts[0].offsetTop - 16 <= at).dataset.section);
 }
 settings.addEventListener("scroll", () => performance.now() - chosenPart < 900 || follow(), { passive: true });
@@ -177,9 +194,11 @@ function showValues(selected) {
   settings.querySelector("[data-row=side]").classList.toggle("shut", TOP());
 }
 function showBoxes() {
+  importPanel.destination();
   const part = settings.querySelector("[data-section=boxes]");
-  part.hidden = settings.querySelector("[data-to=boxes]").hidden = !state.containers;
-  if (part.hidden) return;
+  settings.querySelector("[data-to=boxes]").hidden = !state.containers;
+  part.hidden = !state.containers || settings.classList.contains("separate");
+  if (!state.containers) return;
   const rows = new Map([...part.querySelectorAll("[data-box]")].map((r) => [r.dataset.box, r]));
   const make = (id, line) => {
     const row = el(rowOf("box", line, ""));

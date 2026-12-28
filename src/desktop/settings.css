@@ -60,6 +60,48 @@
 .set section + section { margin-top: 30px }
 .set h2 { margin: 0 0 4px; font: 600 13px/18px var(--fu); color: var(--muted) }
 .set section:first-child h2 { padding-top: 6px }
+.set.separate section { margin: 0; padding-top: 6px }
+.set.separate h2 { margin-bottom: 16px; color: var(--ink); font: 600 18px/24px var(--fu); letter-spacing: -.01em }
+.set.separate h3 { margin: 24px 0 4px; color: var(--muted); font: 600 13px/18px var(--fu) }
+.set.separate p, .migration .notice { margin: 10px 0; color: var(--muted); font: var(--fw) 13px/19px var(--fu) }
+.set.separate [hidden], .migration :is(p, .notice):empty { display: none }
+.command-search {
+  display: flex; align-items: center; gap: 10px; padding: 0 12px; height: 40px;
+  background: var(--hover); border-radius: 11px; color: var(--muted);
+  box-shadow: inset 0 0 0 var(--hair) var(--stroke-slab), 0 1px var(--lift-low);
+}
+.command-search:focus-within { outline: 2px solid var(--focus) }
+.command-search input { flex: 1; height: 100%; outline: none; color: var(--ink); -webkit-user-select: text; user-select: text }
+.command-search input::placeholder { color: var(--muted); opacity: 1 }
+.reference {
+  display: grid; grid-template-columns: var(--ic) minmax(0, 1fr) auto; align-items: center;
+  gap: var(--gap); width: 100%; min-height: 44px; padding: 7px 0;
+  text-align: left; color: var(--ink); font: var(--fw) 14px/20px var(--fu);
+}
+.reference .ic { display: grid; place-items: center; color: var(--muted) }
+.reference .ic svg { stroke-width: 1.75 }
+.reference:last-child { border-bottom: 0 }
+.binding { display: flex; gap: 4px; align-items: center; color: var(--muted); font: 500 12px/18px var(--sys) }
+.binding kbd {
+  min-width: 24px; padding: 2px 6px; margin: 0; text-align: center; font: 500 12px/18px var(--sys);
+  border-radius: 6px; color: var(--ink); background: linear-gradient(light-dark(#ffffffc9, #ffffff23), light-dark(#ffffff73, #ffffff0f));
+  box-shadow: inset 0 1px var(--stroke-top), inset 0 0 0 var(--hair) var(--stroke-slab), 0 1px 1px var(--shadow);
+}
+.migration .reference { font-size: 15px; min-height: 46px }
+.migration .destination, .migration select { font-weight: var(--fw); color: var(--muted); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; max-width: min(260px, 41cqi) }
+.migration select { background: var(--hover); border: 1px solid var(--stroke); padding: 5px; border-radius: 8px; font: inherit; color: var(--ink) }
+.migration select option { color: CanvasText; background: Canvas }
+.migration input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent) }
+.migration .notice { color: var(--ink); padding: 10px 12px; border-radius: 10px; background: var(--hover) }
+.migration button span:last-child { color: var(--accent); font-size: 14px }
+.import-actions { display: flex; justify-content: flex-end; gap: 6px; margin: 16px 0 }
+.import-actions button { padding: 7px 12px; border-radius: 9px; font-weight: 500; color: var(--muted) }
+.import-actions .commit { background: var(--accent); color: var(--on-accent) }
+.migration :disabled { opacity: .55 }
+@media (hover: hover) and (pointer: fine) {
+  .migration button:not(:disabled):hover { background: var(--hover); color: var(--ink) }
+  .import-actions .commit:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); color: var(--on-accent) }
+}
 /* A row that opens sinks into the sheet: a tray, a little wider than its line. */
 .row { position: relative; border-bottom: 1px solid color-mix(in srgb, var(--line), var(--stroke-solid) calc(var(--drag, var(--solid)) * 100%)); transition: border-color .28s var(--s) }
 .row[style*="--drag"] { transition: none }
@@ -169,7 +211,9 @@
   .mac .set nav { padding-top: 56px }
   .mac .set :is(.row, button, input) { scroll-margin-top: 152px }
   .set h1 { margin-bottom: 8px; padding: 0 }
-  .toc { grid-auto-flow: column; justify-content: start; gap: clamp(6px, 2.6cqi, 18px) }
+  .toc { grid-auto-flow: column; justify-content: start; gap: clamp(10px, 2.6cqi, 18px); overflow-x: auto; scrollbar-width: none }
+  .reference { gap: 8px; overflow-wrap: anywhere }
+  .binding { max-width: 40cqi; justify-content: end; flex-wrap: wrap }
   .toc button { padding: 0; font-size: 13px }
   /* When it gets tight the value is cut, never the name. */
   .line { grid-template-columns: var(--ic) auto minmax(0, 1fr) }

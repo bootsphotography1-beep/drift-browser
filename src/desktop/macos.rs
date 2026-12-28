@@ -294,13 +294,12 @@ pub fn shortcuts(chrome: &WebView, proxy: Proxy) -> Result<()> {
         if OFFERED.get() {
             return std::ptr::null_mut();
         }
-        if flags.contains(Flags::Command)
-            && !flags.intersects(Flags::Option | Flags::Shift | Flags::Control)
-        {
+        if flags.contains(Flags::Command) && !flags.intersects(Flags::Option | Flags::Control) {
             let popup = super::popup::owner(e);
             if let Some(action) = e
                 .charactersIgnoringModifiers()
                 .and_then(|s| s.to_string().chars().next())
+                .filter(|&c| !flags.contains(Flags::Shift) || c == '+')
                 .and_then(super::shortcut)
             {
                 // The other shortcuts belong to the main window.
