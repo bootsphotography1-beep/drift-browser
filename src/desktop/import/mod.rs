@@ -46,7 +46,7 @@ pub(super) enum Source {
 }
 
 #[derive(Debug, Serialize)]
-struct Link {
+pub(super) struct Link {
     url: String,
     title: String,
 }
@@ -299,24 +299,6 @@ impl Shell {
             return Err("Import in progress".into());
         }
         Store::for_profile(Some(profile))?.remove()
-    }
-
-    pub(super) fn search_history(&self, query: String) -> Result<()> {
-        let ws = self.model.current();
-        let store = Store::for_profile(ws.profile)?;
-        if !store.exists() || query.is_empty() || query.len() > MAX_URL_BYTES {
-            return Ok(());
-        }
-        let tx = self.proxy.sender.clone();
-        let window = self.window.id();
-        let id = ws.id;
-        std::thread::spawn(move || {
-            if let Ok(matches) = store.search(&query) {
-                let data = serde_json::json!([id, query, matches]);
-                let _ = tx.send_event((window, Event::History(data)));
-            }
-        });
-        Ok(())
     }
 }
 

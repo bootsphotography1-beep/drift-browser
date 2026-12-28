@@ -19,6 +19,7 @@ mod passwords;
 #[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
 mod petals;
 mod popup;
+mod search;
 mod session;
 mod shield;
 
@@ -221,7 +222,7 @@ enum Command {
     Password(passwords::Action),
     DetectBrowsers,
     Import(u64, import::Source),
-    SearchHistory(String),
+    CancelSuggestions,
     Zoom(i8),
     Canvas(canvas::Request),
     /// Open the list of downloads, wherever the tabs are.
@@ -389,7 +390,9 @@ enum Event {
     Login(TabId, Box<passwords::Form>),
     Verified(uuid::Uuid, bool),
     Imported(u64, import::Report),
-    History(serde_json::Value),
+    Suggestions(search::Request, String),
+    History(search::Request, String),
+    SaveFailed,
     Canvas(canvas::Reply),
     /// A download began, or it ended.
     Download(downloads::Origin, bool),
@@ -689,7 +692,7 @@ struct Shell {
     window: Window,
     proxy: Proxy,
     model: Browser,
-    history: history::History,
+    search: search::Worker,
     idle: Idle,
     sound: Sound,
     icons: icons::Icons,
@@ -843,6 +846,7 @@ impl Shell {
         }
         let page = self.create(id, self.likely(), None)?;
         self.pages.insert(id, page);
+        self.persist();
         trace("page view created");
         Ok(())
     }
@@ -1158,18 +1162,13 @@ impl Shell {
             .min()
     }
 
-    fn persist(&self) -> Result<()> {
-        if session::save(&self.model).is_err() {
-            eprintln!("floe: session save failed");
-            self.chrome
-                .evaluate_script("window.notice('Session changes could not be saved.')")?;
-        }
-        Ok(())
+    fn persist(&self) {
+        self.search.update(&self.model, None);
     }
 
     fn sync(&mut self) -> Result<()> {
         self.expire_passwords(None);
-        self.persist()?;
+        self.persist();
         let placed = &self.placed;
         let gone: Vec<TabId> = (self.pages.keys().copied())
             .filter(|id| self.model.tab(*id).is_none() && !placed.iter().any(|p| p.id == *id))
@@ -1221,29 +1220,48 @@ impl Shell {
         (self.model.workspaces.iter()).filter(move |w| swipes && w.id != here)
     }
 
+    fn tab_state(&self, t: &floe::model::Tab) -> serde_json::Value {
+        let page = self.pages.get(&t.id);
+        let web = t.url != BLANK && t.url != SETTINGS;
+        // A page that was opened without an address is no start page.
+        let url = match page {
+            Some(p) if p.blank && t.url == BLANK => "about:blank#page",
+            _ => &t.url,
+        };
+        json!({
+            "id": t.id, "title": t.title, "url": url, "pinned": t.pinned,
+            "folder": t.folder,
+            "icon": self.icons.key(t.id, &t.url),
+            "loading": page.is_some_and(|p| p.loading),
+            "fresh": page.is_some_and(|p| !p.settled),
+            "asleep": page.is_none() && web
+        })
+    }
+
+    // The tab list is unchanged during a document load. Send only the
+    // trusted view's metadata. Shared player and new icon data still take
+    // the normal render path.
+    fn render_page(&self, id: TabId) -> Result<()> {
+        if !self.heard || self.setup || self.sound.now().is_some() {
+            return self.render();
+        }
+        let ws = self.model.current();
+        if let Some(tab) = ws.tabs.iter().find(|t| t.id == id) {
+            let data = self.tab_state(tab);
+            let shield = self.shield_state();
+            self.chrome
+                .evaluate_script(&format!("window.pageChanged({},{data},{shield})", ws.id))?;
+        }
+        Ok(())
+    }
+
     fn state(&self) -> serde_json::Value {
         let ws = self.model.current();
         let supported = platform::containers(&self.chrome);
         let tabs = |ws: &floe::model::Workspace| {
             ws.tabs
                 .iter()
-                .map(|t| {
-                    let page = self.pages.get(&t.id);
-                    let web = t.url != BLANK && t.url != SETTINGS;
-                    // A page that was opened without an address is no start page.
-                    let url = match page {
-                        Some(p) if p.blank && t.url == BLANK => "about:blank#page",
-                        _ => &t.url,
-                    };
-                    json!({
-                        "id": t.id, "title": t.title, "url": url, "pinned": t.pinned,
-                        "folder": t.folder,
-                        "icon": self.icons.key(t.id, &t.url),
-                        "loading": page.is_some_and(|p| p.loading),
-                        "fresh": page.is_some_and(|p| !p.settled),
-                        "asleep": page.is_none() && web
-                    })
-                })
+                .map(|t| self.tab_state(t))
                 .collect::<Vec<_>>()
         };
         let menu = self.menu.map(|menu| Menu {
@@ -1455,6 +1473,7 @@ impl Shell {
         self.vault.clear_offer();
         self.menu = None;
         if let Some(palette) = self.palette.as_mut().filter(|p| p.shown) {
+            self.search.cancel();
             palette.shown = false;
             palette.view.set_visible(false)?;
             #[cfg(target_os = "macos")]
@@ -1478,7 +1497,7 @@ impl Shell {
         if self.transition.as_ref().is_some_and(|t| t.closing) {
             return true;
         }
-        // Model changes are persisted synchronously. Never await a web process
+        // The writer drains on drop. Never await a web process
         // here. A stalled renderer must not keep the window alive.
         self.desk.close();
         self.popups.retain(|_| false);
@@ -1621,7 +1640,7 @@ impl Shell {
                 | Command::Hold(_)
                 | Command::Warm
                 | Command::DownloadList
-                | Command::SearchHistory(_)
+                | Command::CancelSuggestions
                 | Command::Download(..)
                 | Command::ClearDownloads
         ) {
@@ -1632,7 +1651,7 @@ impl Shell {
             Command::Import(id, import::Source::Passwords) => return self.verify_import(id),
             Command::DetectBrowsers => self.detect_browsers()?,
             Command::Import(id, source) => self.start_import(id, source, None)?,
-            Command::SearchHistory(query) => self.search_history(query)?,
+            Command::CancelSuggestions => self.search.cancel(),
             Command::Zoom(step) => {
                 if let Some(page) = self.pages.get_mut(&active) {
                     let zoom = if step == 0 {
@@ -1883,7 +1902,8 @@ impl Shell {
                             self.proxy.clone(),
                         )?;
                         self.model.remove_workspace(id);
-                        self.history.forget(profile);
+                        self.persist();
+                        self.search.forget(profile);
                         self.sync()?;
                     }
                 }
@@ -2022,16 +2042,13 @@ impl Shell {
                 if ws.id != workspace || ws.active != active {
                     return Ok(());
                 }
-                let view = if floating {
-                    let Some(palette) = self.palette.as_ref().filter(|p| p.shown && p.ready) else {
-                        return Ok(());
-                    };
-                    &palette.view
-                } else {
-                    &self.chrome
-                };
-                let hits = serde_json::to_string(&self.history.suggest(ws, &query))?;
-                view.evaluate_script(&format!("window.receiveSuggestions({request},{hits})"))?;
+                if floating && !self.palette.as_ref().is_some_and(|p| p.shown && p.ready) {
+                    return Ok(());
+                }
+                if query.len() <= import::MAX_URL_BYTES && !query.is_empty() {
+                    self.search
+                        .suggest(request, workspace, active, floating, query);
+                }
             }
             Command::Go(text) => {
                 let Some((url, terms)) = address::resolve_input(&text, self.prefs.search) else {
@@ -2039,7 +2056,7 @@ impl Shell {
                     return Ok(());
                 };
                 if let Some(terms) = terms {
-                    self.history.search(self.model.current().profile, terms);
+                    self.search.search(self.model.current().profile, terms);
                 }
                 // Replaying the setup must not take over the page that was open.
                 let active = if self.setup && self.model.tab(active).is_some_and(|t| t.url != BLANK)
@@ -2144,7 +2161,7 @@ impl Shell {
             }
             Command::Pin(id) => {
                 self.model.toggle_pin(id);
-                self.persist()?;
+                self.persist();
                 self.render()?;
             }
             Command::Split => {
@@ -2210,15 +2227,34 @@ impl Shell {
                 return Ok(());
             }
             Event::Imported(id, report) => return self.finish_import(id, report),
-            Event::History(data) => {
-                if data[0].as_u64() != Some(self.model.current().id) {
+            Event::SaveFailed => {
+                eprintln!("floe: session save failed");
+                self.chrome
+                    .evaluate_script("window.notice('Session changes could not be saved.')")?;
+                return Ok(());
+            }
+            Event::History(request, ref data) | Event::Suggestions(request, ref data) => {
+                let ws = self.model.current();
+                if !self.search.current(request)
+                    || ws.id != request.workspace
+                    || ws.active != request.active
+                {
                     return Ok(());
                 }
-                if let Some(palette) = self.palette.as_ref().filter(|p| p.shown) {
-                    palette
-                        .view
-                        .evaluate_script(&format!("window.historyMatches(...{data})"))?;
-                }
+                let view = if request.floating {
+                    let Some(palette) = self.palette.as_ref().filter(|p| p.shown && p.ready) else {
+                        return Ok(());
+                    };
+                    &palette.view
+                } else {
+                    &self.chrome
+                };
+                let callback = if matches!(event, Event::History(..)) {
+                    "historyMatches"
+                } else {
+                    "receiveSuggestions"
+                };
+                view.evaluate_script(&format!("window.{callback}(...{data})"))?;
                 return Ok(());
             }
             Event::Canvas(reply) => {
@@ -2320,8 +2356,8 @@ impl Shell {
         let visible = self.visible().contains(&id);
         let on_screen = self.on_screen(id);
         // Its row in the list shows the title, the icon and whether it loads.
-        let listed = self.model.current().tabs.iter().any(|t| t.id == id)
-            || self.sound.now().is_some_and(|now| now.id == id);
+        let playing = self.sound.now().is_some_and(|now| now.id == id);
+        let listed = playing || self.model.current().tabs.iter().any(|t| t.id == id);
         let focused = self.model.current().active == id;
         let carried = self.opening();
         let Some(page) = self.pages.get_mut(&id) else {
@@ -2352,15 +2388,15 @@ impl Shell {
                 self.refresh_url(id);
                 self.model.select(id);
                 self.expire_passwords(None);
-                self.persist()?;
+                self.persist();
                 self.render()?;
             }
             Event::Page(_, Observation::Location) => {
                 // The page can signal a change but cannot supply the address.
                 if self.refresh_url(id) {
-                    self.persist()?;
+                    self.persist();
                     if listed {
-                        self.render()?;
+                        self.render_page(id)?;
                     }
                 }
             }
@@ -2376,7 +2412,7 @@ impl Shell {
             Event::Page(_, Observation::Painted) => page.frame.rise(&page.view),
             Event::Page(_, Observation::Settled) => {
                 if page.settle()? && listed {
-                    self.render()?;
+                    self.render_page(id)?;
                 }
             }
             Event::Page(_, Observation::Dirty) => page.dirty = true,
@@ -2406,13 +2442,14 @@ impl Shell {
                 }
             }
             Event::Title(_, title) if page.ready && !title.is_empty() => {
-                tab.title = title;
-                if !page.loading {
-                    self.history.page(&self.model, id, false);
+                if tab.title == title {
+                    return Ok(());
                 }
-                self.persist()?;
+                tab.title = title;
+                self.search
+                    .update(&self.model, (!page.loading).then_some((id, false)));
                 if listed {
-                    self.render()?;
+                    self.render_page(id)?;
                 }
             }
             Event::Loaded(_, finished) if page.ready => {
@@ -2454,11 +2491,12 @@ impl Shell {
                     }
                 }
                 if finished {
-                    self.history.page(&self.model, id, true);
-                    self.persist()?;
+                    self.search.update(&self.model, Some((id, true)));
                 }
-                if listed {
+                if playing {
                     self.render()?;
+                } else if listed {
+                    self.render_page(id)?;
                 }
             }
             _ => {}
@@ -2622,8 +2660,8 @@ fn new_shell(
         snapshots: HashMap::new(),
         chrome,
         window,
+        search: search::Worker::start(&model, &proxy),
         proxy,
-        history: history::History::load(&model),
         model,
         icons: icons::Icons::load(),
         sound: Sound::default(),
@@ -2906,7 +2944,7 @@ mod tests {
             r#"{"password":"unlock"}"#,
             r#"{"password":{"fill":["nonce",0]}}"#,
             r#""downloadList""#,
-            r#"{"searchHistory":"test"}"#,
+            r#"{"suggest":[1,1,1,true,"test"]}"#,
         ] {
             let body = format!("{key}:{cmd}");
             assert!(chrome_command(&source, &body, &key).is_some());
@@ -2960,7 +2998,7 @@ mod tests {
             r#""detectBrowsers""#,
             r#"{"import":[1,{"browser":{"index":0,"bookmarks":true,"history":false}}]}"#,
             r#"{"import":[1,"passwords"]}"#,
-            r#"{"searchHistory":"example"}"#,
+            r#"{"suggest":[1,1,1,true,"example"]}"#,
             r#"{"download":["open",3]}"#,
             r#"{"download":["show",3]}"#,
             r#"{"download":["cancel",3]}"#,

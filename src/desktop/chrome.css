@@ -732,6 +732,10 @@ body:not(.palette) #results {
   scrollbar-width: none;
   height: 100%;
 }
+.palette #results { overflow-anchor: none }
+.palette #results::before, .palette #results::after { content: ""; display: block }
+.palette #results::before { height: var(--above, 0px) }
+.palette #results::after { height: var(--below, 0px) }
 #results button {
   position: relative;
   display: flex;
