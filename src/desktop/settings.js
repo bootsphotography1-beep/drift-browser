@@ -143,12 +143,15 @@ function showPlaces() {
   }
 }
 function frame(k, img) {
-  const n = backdrops.querySelector(`[data-v=${k}] canvas`);
-  if (!n) return;
-  n.width = 320;
-  n.height = 200;
-  own.cover(n.getContext("2d"), img, 0, 0, 320, 200);
-  n.classList.add("there");
+  // The setup asks for the same small views.
+  for (const view of [backdrops, letterUI.node]) {
+    const n = view?.querySelector(`[data-v=${k}] canvas`);
+    if (!n) continue;
+    n.width = 320;
+    n.height = 200;
+    own.cover(n.getContext("2d"), img, 0, 0, 320, 200);
+    n.classList.add("there");
+  }
 }
 async function receiveSmall(name, data) {
   const img = new Image();

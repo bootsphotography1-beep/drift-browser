@@ -1,29 +1,15 @@
-/* The setup over the film's evening: three pages on one sheet of glass, and a
-   last page with the search field of a new tab. Sheet, pages and buttons share
-   one box, so nothing but the words changes place when a page turns. */
-.preparing-tab > .pane {
-  width: 80%;
-  height: 90%;
-  pointer-events: none;
-}
-.preparing-tab #mat-side {
-  display: block;
-  visibility: visible !important;
-  transform: translateX(-2px) !important;
-}
-.preparing-tab #scenery {
-  animation: prepare-evening .8s var(--s);
-}
-@keyframes prepare-evening {
-  from { opacity: .1 }
-  to { opacity: .9 }
-}
+/* The setup: one card of glass at the side, and beside it the country that every
+   answer is seen in. All questions share the same lines. A column of pictures,
+   a column of names, four rows high, so nothing but the words changes from one
+   question to the next. The last page has only the field of a new tab. */
 #letter {
-  --w: min(880px, calc(100vw - 32px));
-  --h: min(520px, calc(100vh - 104px));
-  --row: 92px; /* the buttons below, which never cover a choice */
-  --px: clamp(22px, 5vw, 56px);
-  --py: clamp(20px, 6vh, 48px);
+  --w: min(420px, calc(100vw - 32px));
+  --x: clamp(16px, 5vw, 88px);
+  --row: clamp(52px, calc((100vh - 276px) / 4), 84px);
+  --list: calc(4 * var(--row));
+  --h: calc(var(--list) + 196px);
+  --y: calc(50vh - var(--h) / 2);
+  --pad: 12px; /* 28 px outside, so 16 px for a row and 8 px for its picture */
   position: fixed;
   inset: 0;
   z-index: 60;
@@ -31,25 +17,24 @@
   outline: 0;
   color: var(--ink);
 }
-#letter :is(.sheet, .foot) {
+#letter :is(.sheet, .ask, .foot) {
   position: absolute;
-  left: calc(50% - var(--w) / 2);
+  left: var(--x);
   width: var(--w);
 }
-#letter .sheet {
-  will-change: transform;
-  top: calc(50% - var(--h) / 2);
+#letter :is(.sheet, .ask) {
+  top: var(--y);
   height: var(--h);
-  border-radius: 34px;
+}
+#letter .sheet {
+  border-radius: 28px;
   pointer-events: none;
   isolation: isolate;
 }
-#letter .foot {
-  will-change: opacity;
-}
 #letter .sheet > .ice {
-  --tint: color-mix(in srgb, var(--canvas) calc(72% + var(--tint-shift)), transparent);
-  --fog: 20px;
+  /* The card follows the slider less far than other glass: its words are small. */
+  --tint: light-dark(color-mix(in srgb, var(--canvas) calc(78% + var(--tint-shift) * .45), transparent), color-mix(in srgb, var(--canvas) calc(85% + var(--tint-shift) * .3), transparent));
+  --fog: 24px;
 }
 /* One continuous backdrop keeps the landscape free of colored displacement seams. */
 #letter .sheet .lens { display: none }
@@ -60,65 +45,36 @@
   inset: 0;
   border-radius: inherit;
 }
-#film .tint-wash {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 220ms cubic-bezier(.65, 0, .35, 1);
-}
 #letter .sheet .fall {
-  box-shadow: 0 2px 4px var(--shadow), 0 50px 90px -40px var(--fall), 0 20px 44px -22px var(--fall);
+  box-shadow: 0 1px 2px var(--shadow), 0 40px 80px -40px var(--fall), 0 16px 36px -22px var(--fall);
 }
 
-#letter #say-clarity { font: 600 clamp(26px, 4vw, 38px)/1.2 var(--sys); letter-spacing: -.03em }
-#letter .clarity { color: var(--ink) }
-#letter [data-page=clarity] > .in { justify-content: center; gap: clamp(12px, 5vh, 48px) }
-#letter [data-page=clarity] .pick { margin-top: 0; padding-top: 0 }
-
-/* A page is as wide as the window, so the wind can cross all of it. */
+/* ---------- a question ---------- */
 #letter .pg {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
   visibility: hidden;
-  mask-size: 300% 100%;
-  mask-repeat: no-repeat;
+  will-change: opacity;
+}
+#letter .ask {
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--pad);
 }
 #letter .ready {
   visibility: visible !important;
   opacity: 0.005 !important;
-  --on: 1 !important;
-  mask-image: linear-gradient(90deg, #000 46%, transparent 54%);
-  mask-position: 35% 0;
-  transform: translateX(12px);
 }
 /* Glass under a faint parent sees nothing and is skipped, so it is faint itself. */
 #letter :is(.sheet, .slip).ready {
   opacity: 1 !important;
-  transform: translateY(10px);
   --on: 0.006 !important;
-  mask-image: none;
-}
-#letter .pg > .in {
-  /* Keep the paper grain and text rasterized while the parent mask moves. */
-  will-change: transform;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  width: var(--w);
-  height: calc(var(--h) - var(--row));
-  margin-bottom: var(--row);
-  padding: var(--py) var(--px) 6px;
-  overflow: hidden auto;
-  scrollbar-width: none;
 }
 #letter h1 {
+  height: 112px;
   margin: 0;
-  font-size: clamp(26px, min(5vw, 7.2vh), 50px);
-  line-height: 1.12;
-  text-wrap: pretty;
+  padding: 24px 12px 0;
+  font-size: 34px;
+  line-height: 38px;
+  white-space: nowrap;
   color: var(--ink);
 }
 /* The words that can change are set in italics. A full stop stays with its word. */
@@ -145,15 +101,15 @@
   font-family: var(--fk), var(--fi);
   font-weight: 400;
 }
-#letter .in > p {
-  margin-top: 10px;
-  color: var(--muted);
-}
 #letter .pick {
-  display: grid;
-  gap: 14px;
-  margin-top: auto;
-  padding-top: 20px;
+  height: var(--list);
+}
+/* An ink soaks into the words and the glass instead of jumping there. */
+#letter :is(h1, .w, .says b, .says small, .opt, .k) {
+  transition: color 0.5s var(--s);
+}
+#letter .sheet .frost {
+  transition: background-color 0.5s var(--s);
 }
 
 /* The page puts the keyboard on the choice in use, which already shows it. A
@@ -162,110 +118,122 @@
   outline: 0;
 }
 
-/* ---------- choices ---------- */
+/* ---------- rows ---------- */
+#letter .rows {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: calc(var(--list) / var(--n));
+  gap: 0;
+  height: 100%;
+}
+/* One slab lies under the row in use, and glides to the next one. */
+#letter .rows::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(100% / var(--n));
+  border-radius: 16px;
+  background: light-dark(#ffffff9e, #ffffff17);
+  box-shadow: inset 0 1px var(--stroke-top), inset 0 0 0 var(--hair) var(--stroke-slab), 0 1px 2px color-mix(in srgb, var(--shadow) 40%, transparent);
+  transform: translateY(calc(var(--i) * 100%));
+  transition: transform 0.46s var(--s), opacity 0.32s var(--s);
+}
+#letter .rows[style*="--i: -1"]::before,
+#letter .rows[style*="--i:-1"]::before {
+  opacity: 0;
+  transform: none;
+}
 #letter .opt {
   position: relative;
-  padding: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 16px;
+  min-width: 0;
+  padding: 0 18px 0 var(--pad);
+  border-radius: 16px;
   background: none;
-  color: var(--muted);
-}
-#letter .opt[aria-checked="true"] {
   color: var(--ink);
+  text-align: left;
 }
-/* Six slips of dyed paper on the ice, each with its name written down it. The
-   one in use is pulled up, and throws its color on the ice below. */
-#letter .inks {
-  --rise: 16px;
-  /* Soft dyed-paper pools without heavy SVG feTurbulence rasterization. */
-  --washi: radial-gradient(95% 60% at 22% 18%, #ffffff3d, transparent 62%),
-    radial-gradient(85% 70% at 80% 78%, #00000024, transparent 68%),
-    radial-gradient(120% 80% at 50% 50%, #ffffff18, transparent 74%);
-  grid-template-columns: repeat(6, minmax(0, 104px));
-  justify-content: space-between;
-  gap: 12px;
+#letter.keys .opt:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
-#letter .inks .opt {
-  display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  justify-items: center;
-  height: clamp(104px, 29vh, 212px);
-  border-radius: 5px;
-  transition: transform 0.36s var(--s), scale 0.14s var(--s);
+#letter .opt > .ck {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-left: auto;
+  color: var(--accent);
 }
-#letter .inks .opt > * {
-  grid-area: 1/1;
-}
-#letter .inks .opt:active {
-  scale: 0.985;
-}
+/* The first column: a view, a dyed cloth or a small window, all with one corner. */
+#letter .rows canvas,
 #letter .inks .sw {
-  width: 100%;
-  height: 100%;
-  border-radius: 5px;
+  flex: none;
+  width: 96px;
+  height: calc(100% - 24px);
+  border-radius: 8px;
+}
+#letter .rows canvas {
+  opacity: 0;
+  box-shadow: 0 0 0 var(--hair) var(--stroke);
+  transition: opacity 0.4s var(--s);
+}
+#letter .rows canvas.there {
+  opacity: 1;
+}
+#letter .says {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+#letter .says b {
+  font: var(--fw-on) 15px/20px var(--fu);
+}
+#letter .says small {
+  font: var(--fw) 13px/18px var(--fu);
+  color: var(--glass-muted);
+  text-wrap: pretty;
+}
+/* Six dyes, each a strip of the same cloth, with its name beside it. */
+#letter .inks .sw {
+  height: calc(100% - 20px);
   background: var(--c);
   transform: none;
-  box-shadow: 0 1px 2px var(--shadow), 0 8px 14px -10px var(--fall);
-  transition: box-shadow 0.36s var(--s);
 }
 #letter .inks .sw::before {
-  background: var(--washi);
-  opacity: 0.3;
+  opacity: 0.22;
 }
 #letter .inks .sw::after {
-  background: linear-gradient(#ffffff2e, transparent 34%, transparent 66%, #0000001f);
-  box-shadow: inset 0 1px #ffffff47, inset 0 0 0 0.5px #0000001f;
+  background: none;
+  box-shadow: inset 0 0 0 0.75px color-mix(in srgb, var(--c), light-dark(#000, #fff) 22%);
+}
+/* The mark lies in the last column, as it does on the other pages. */
+#letter .inks .sw .ck {
+  position: absolute;
+  left: calc(var(--w) - 72px);
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
 }
 #letter .inks .k {
-  position: relative;
-  margin-top: clamp(14px, 3vh, 24px);
-  font-size: clamp(20px, 3.3vw, 32px);
-  line-height: 1.2;
-  letter-spacing: 0.14em;
-  writing-mode: vertical-rl;
-  text-orientation: upright;
-  white-space: nowrap;
-  color: light-dark(#fffdf7, #0c1421);
+  font-size: 22px;
+  line-height: 28px;
+  letter-spacing: 0.08em;
 }
-#letter .inks .ck {
-  align-self: end;
-  width: 16px;
-  height: 16px;
-  margin-bottom: var(--ck, 16px);
+#letter .clarity {
+  color: var(--glass-muted);
+  padding: 16px 12px 0;
+  gap: 8px 4px;
 }
-#letter .inks .opt[aria-checked="true"] {
-  transform: translateY(calc(-1 * var(--rise)));
-}
-#letter .inks [aria-checked="true"] .sw {
-  box-shadow: 0 1px 2px var(--shadow), 0 26px 28px -16px color-mix(in srgb, var(--c) 72%, transparent), 0 8px 12px -6px color-mix(in srgb, var(--c) 38%, transparent);
-}
-#letter.keys .inks .opt:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 4px;
-}
-#letter .two {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 28px;
-}
-#letter .two .opt {
-  gap: 14px;
-}
-/* The picture carries the focus ring, outside the mark of the choice. */
-#letter .two .opt:focus-visible {
-  outline: 0;
-}
-#letter.keys .two .opt:focus-visible .shot {
-  outline: 2px solid var(--focus);
-  outline-offset: 4px;
-}
-#letter .name {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 2px;
-  font-size: 15px;
-  font-weight: var(--fw-on);
-  line-height: 20px;
+#letter .pick p {
+  margin: 28px 12px 0;
+  max-width: 30ch;
+  font: var(--fw) 13px/20px var(--fu);
+  color: var(--glass-muted);
 }
 
 /* The window in small, drawn to its own rules: icons in one column, a line for
@@ -273,20 +241,13 @@
 #letter .shot {
   position: relative;
   display: block;
-  width: 100%;
-  height: clamp(72px, 27vh, 200px);
-  border-radius: 13px;
+  flex: none;
+  width: 160px;
+  height: calc(100% - 24px);
+  border-radius: 8px;
   overflow: hidden;
   background: var(--sky, var(--sidebar)) 50% 62% / cover;
-  box-shadow: 0 0 0 var(--hair) var(--stroke), 0 1px 2px var(--shadow), 0 10px 22px -16px var(--fall);
-  transition: transform 0.36s var(--s), box-shadow 0.36s var(--s), opacity 0.36s var(--s);
-}
-#letter .opt:not([aria-checked="true"]) .shot {
-  opacity: 0.66;
-}
-#letter .opt[aria-checked="true"] .shot {
-  transform: translateY(-4px);
-  box-shadow: 0 0 0 1.5px var(--ink), 0 1px 2px var(--shadow), 0 26px 34px -22px var(--fall), 0 8px 14px -8px var(--fall);
+  box-shadow: 0 0 0 var(--hair) var(--stroke);
 }
 #letter .shot i {
   position: absolute;
@@ -294,7 +255,7 @@
 }
 #letter .rail {
   inset: 0;
-  padding: 12px 7px;
+  padding: 8px 5px;
   background: color-mix(in srgb, var(--sidebar) calc(62% + var(--tint-shift)), transparent);
   -webkit-backdrop-filter: blur(calc(8px * var(--fog-scale))) saturate(1.25);
   backdrop-filter: blur(calc(8px * var(--fog-scale))) saturate(1.25);
@@ -304,9 +265,9 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  width: calc(32% - 12px);
+  width: calc(32% - 8px);
   height: 19px;
-  padding: 0 7px;
+  padding: 0 6px;
   border-radius: 5px;
 }
 #letter .rail b::before {
@@ -345,9 +306,9 @@
 }
 #letter .web {
   z-index: 1;
-  inset: 6px 6px 6px 32%;
+  inset: 4px 4px 4px 32%;
   padding: 9% 12%;
-  border-radius: 7px; /* 13 px outside, 6 px of padding */
+  border-radius: 4px; /* 8 px outside, 4 px of padding */
   background: var(--raised);
   box-shadow: 0 0 0 0.5px var(--stroke), 0 6px 14px -10px var(--fall);
 }
@@ -369,12 +330,12 @@
   width: 64%;
 }
 #letter .top .web {
-  inset: 32px 6px 6px;
+  inset: 26px 4px 4px;
 }
 #letter .top .rail {
   display: flex;
   gap: 4px;
-  padding: 6.5px 6px;
+  padding: 3.5px 4px;
 }
 #letter .top .rail b {
   width: 21%;
@@ -382,17 +343,33 @@
 
 /* ---------- the row at the bottom ---------- */
 #letter .foot {
-  bottom: calc(50% - var(--h) / 2);
+  top: calc(var(--y) + var(--h) - 62px);
   display: grid;
   grid-template-columns: 1fr auto 1fr;
+  align-items: center;
   gap: 12px;
-  padding: 0 var(--px) 26px;
+  padding: 0 var(--pad);
+}
+/* On the last page there is no card. The row lies on a strip of paper of its own,
+   under the field, and its corners follow those of the buttons. */
+#letter .foot.last {
+  top: calc(46.5vh + 104px);
+  left: 50%;
+  grid-template-columns: repeat(3, auto);
+  gap: 24px;
+  width: max-content;
+  translate: -50%;
+  padding: 8px;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--canvas) 82%, transparent);
 }
 #letter .back {
   justify-self: start;
-  margin-left: -10px;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 14px;
   color: var(--ink);
-  transition: opacity 0.32s var(--s), visibility 0.32s var(--s);
+  transition: opacity 0.4s var(--s), visibility 0.4s var(--s);
 }
 #letter .next {
   position: relative;
@@ -401,7 +378,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 18px 0 20px;
+  padding: 0 16px 0 18px;
   white-space: nowrap;
 }
 #letter .next kbd {
@@ -414,24 +391,25 @@
 /* One dark action. Everything beside it is only a word. */
 #letter .btn {
   height: 42px;
+  border-radius: 14px;
   background: var(--ink);
-  box-shadow: inset 0 1px #ffffff2e, 0 10px 18px -12px var(--ink);
+  box-shadow: inset 0 1px #ffffff2e;
   color: var(--canvas);
 }
-/* A cherry blossom. One petal turns pink with every page. */
+/* A cherry blossom that stands still. One more petal is colored with every page. */
 #letter .steps {
   display: grid;
   place-items: center;
 }
 #letter .steps svg {
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   overflow: visible;
 }
 #letter .steps path {
   fill: var(--ink);
   opacity: 0.2;
-  transition: fill 0.5s var(--s) 0.2s, opacity 0.5s var(--s) 0.2s;
+  transition: fill 0.6s var(--s) 0.4s, opacity 0.6s var(--s) 0.4s;
 }
 #letter .steps .on {
   fill: light-dark(#dd7d99, #f2a9bd);
@@ -439,9 +417,15 @@
 }
 
 /* ---------- the last page ---------- */
+#letter .go {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  justify-items: center;
+}
 /* The field of a new tab, where a new tab has it. The setup ends and it stays.
    Its glass is a slab of its own under the page, like the sheet: a backdrop sees
-   nothing through a page that is masked while it turns. */
+   nothing through a page that fades. */
 #letter :is(.slip, .go form) {
   --fw62: min(620px, 90vw);
   position: absolute;
@@ -490,66 +474,33 @@
   font-weight: 600;
 }
 
-#leaves {
-  position: fixed;
-  inset: 0;
-  z-index: 61;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
+/* A narrow window has no room beside the card, so the view is above it. */
 @media (max-width: 700px) {
-  #letter .foot {
-    grid-template-columns: auto 1fr auto;
-  }
-  #letter .steps {
-    justify-content: center;
+  #letter {
+    --x: calc(50vw - var(--w) / 2);
+    --y: calc(100vh - var(--h) - 16px);
   }
   #letter .next kbd {
     display: none;
   }
-  #letter .next {
-    padding: 0 20px;
-  }
 }
-@media (max-width: 520px) {
-  #letter .inks {
-    grid-template-columns: repeat(3, 1fr);
+@media (max-width: 400px) {
+  #letter .rows canvas,
+  #letter .inks .sw {
+    width: 72px;
   }
-  #letter .inks {
-    justify-content: center;
-  }
-  #letter .inks .opt {
-    height: 92px;
-  }
-}
-@media (max-height: 560px) {
-  #letter {
-    --h: calc(100vh - 56px);
-    --row: 68px;
-  }
-  #letter .foot {
-    padding-bottom: 16px;
-  }
-  #letter .inks {
-    --rise: 8px;
-    --ck: 8px;
-  }
-  #letter .inks .k {
-    margin-top: 10px;
-    font-size: 20px;
+  #letter .shot {
+    width: 132px;
   }
 }
 @media (hover: hover) and (pointer: fine) {
-  #letter .inks .opt:not([aria-checked="true"]):hover {
-    transform: translateY(calc(var(--rise) * -0.35));
+  #letter .opt:not([aria-checked="true"]):hover {
+    background: var(--hover);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  #letter .steps path,
-  #letter .inks :is(.opt, .sw),
-  #letter .shot {
+  #letter *,
+  #letter .rows::before {
     transition: none;
   }
 }

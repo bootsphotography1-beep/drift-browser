@@ -42,9 +42,9 @@ const PLACES = {
   },
   custom: { name: "Your picture", icon: "none" },
 };
-// The setup takes place under the cherry trees, whatever was chosen before.
+// The setup looks out on it too, so a choice made there is seen at once.
 function placeNow() {
-  if (!state || state.setup) return "sakura";
+  if (!state) return "sakura";
   const chosen = prefs.scene || "sakura";
   return chosen === "custom" && (!state.backdrop || own.broken === state.backdrop) ? "sakura" : chosen;
 }

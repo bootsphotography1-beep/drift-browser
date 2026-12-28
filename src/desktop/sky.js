@@ -2,15 +2,20 @@
    are pictures, one of the land for each light of the day, mixed for the minute
    it is. Everything else is drawn here and never stops: clouds in three depths,
    mist, branches that lean in the wind, petals, leaves, snow or fireflies, birds,
-   and light on the water. One clock at 30 frames a second moves all of it. The
-   type in front never moves, and the picture never changes its size: a new tab
-   fades in at the scale it stays at. */
+   and light on the water. One clock at 30 frames a second moves all of it, and it
+   stands still when nobody looks: hidden, in a window behind another, behind
+   Settings or with reduced motion.
+
+   The pointer is felt, but only a little. Every layer leans by how close it is, a
+   soft light follows, the water glitters more around it, and what falls is pushed
+   aside. The type in front never moves, and the picture never changes its size: a
+   new tab fades in at the scale it stays at. */
 const sky = (() => {
   const n = $("scenery"),
     view = el(
       `<div class="sky-view"><canvas class="sky-stars"></canvas><i class="sky-orb"></i><i class="sky-glow"></i>${scene.CLOUDS.map(
         () => '<canvas class="sky-cloud"></canvas>',
-      ).join("")}<canvas class="sky-land"></canvas><canvas class="sky-fog"></canvas><canvas class="sky-tree"></canvas><canvas class="sky-tree"></canvas></div>`,
+      ).join("")}<canvas class="sky-land"></canvas><canvas class="sky-fog"></canvas><canvas class="sky-rays"></canvas><i class="sky-light"></i><canvas class="sky-tree"></canvas><canvas class="sky-tree"></canvas></div>`,
     ),
     mine = el('<canvas class="sky-own"></canvas>'),
     dim = el('<i class="sky-dim"></i>'),
@@ -21,13 +26,22 @@ const sky = (() => {
     clouds = [...view.querySelectorAll(".sky-cloud")],
     land = view.querySelector(".sky-land"),
     fog = view.querySelector(".sky-fog"),
+    rays = view.querySelector(".sky-rays"),
+    light = view.querySelector(".sky-light"),
     trees = [...view.querySelectorAll(".sky-tree")],
     [WIDE, HIGH] = scene.PICTURE,
     SIDES = ["left", "right"],
     VEIL = "#0b1a3e",
     FRAME_MS = 32, // about 30 a second is enough for a breeze and keeps a laptop cool
-    WATCH_MS = 20000;
-  n.append(view, mine, dim, air, was, el('<i class="sky-veil"></i>'));
+    WATCH_MS = 20000,
+    // How far each layer leans, in pixels, from the sky to the branches in front.
+    // The margin around the window is 28 px wide (glass.css).
+    DEPTHS = [[stars, 1.5], [orb, 1.5], [glow, 1.5], [clouds[0], 3], [clouds[1], 4.5], [clouds[2], 6], [land, 8], [air, 8], [rays, 10], [fog, 13], [trees[0], 21], [trees[1], 19]],
+    LAND = 8;
+  // The last place goes under the same filters, or it would light up as it leaves.
+  const finish = el('<i class="sky-finish"></i>');
+  finish.style.setProperty("--grain", scene.grain());
+  n.append(view, mine, was, el('<i class="sky-ink"></i>'), dim, air, finish, el('<i class="sky-veil"></i>'));
 
   let place = "sakura",
     photo = null, // a picture of one's own
@@ -48,13 +62,17 @@ const sky = (() => {
     baked = "",
     waiting = [];
   const pictures = new Map(), // null while one is on its way
-    lean = [0, 0].map(() => S(0, () => tilt(), "ratio")),
-    wind = S(0, () => {}, "ratio"); // a gust, in windows per second
-  // Set on the element itself and without a transition: one that starts over on
-  // every step of the pointer is what used to zoom the picture out twice.
-  function tilt() {
-    n.style.transform = `translate3d(${(-9 * lean[0].value).toFixed(2)}px,${(-6 * lean[1].value).toFixed(2)}px,0)`;
-  }
+    lean = [0, 0].map(() => S(0, () => tilt(), "ratio")), // where the pointer is, from -1 to 1
+    felt = S(0, () => tilt(), "ratio"), // how much of it is felt
+    pace = S(1, () => {}, "ratio"); // the clock slows down before it stops
+  const tilt = batch(() => {
+    const [x, y] = lean.map((s) => s.value);
+    // Set on the elements themselves and without a transition: one that starts
+    // over on every step of the pointer is what used to zoom the picture twice.
+    for (const [layer, far] of DEPTHS) layer.style.translate = `${(-far * x).toFixed(2)}px ${(-0.6 * far * y).toFixed(2)}px`;
+    light.style.transform = `translate3d(${(((x + 1) / 2) * size[0] - box.x).toFixed(1)}px,${(((y + 1) / 2) * size[1] - box.y).toFixed(1)}px,0)`;
+    light.style.opacity = felt.value.toFixed(3);
+  });
   const PLACE = () => PLACES[place],
     lightNow = () => (daylight.now?.scene === place ? daylight.now : null);
   function measure() {
@@ -114,7 +132,7 @@ const sky = (() => {
     const p = scene.palette(THEMES[prefs.theme], isNight()),
       here = PLACE(),
       fine = fineFor(WIDE),
-      key = [place, fine.toFixed(2), f.lands, f.blend.toFixed(2), f.shade, f.shading.toFixed(2), f.orb.x.toFixed(2), f.orb.y.toFixed(2), f.cloud, prefs.theme].join();
+      key = [place, fine.toFixed(2), f.lands, f.blend.toFixed(2), f.shade, f.shading.toFixed(2), f.orb.x.toFixed(2), f.orb.y.toFixed(2), f.cloud].join();
     if (key !== baked) {
       if (!gather(f)) return;
       baked = key;
@@ -147,28 +165,29 @@ const sky = (() => {
           g.globalAlpha = Math.min(1, f.shading * (here.dark || 1));
           g.fillStyle = here.dark ? f.deep : f.shade;
           g.fillRect(0, 0, img.width, img.height);
+          // A low sun colors even what stands in the shade.
+          const low = f.orb.moon ? 0 : clamp((f.orb.y - 0.4) / 0.16) * f.glowing;
+          if (!low) return;
+          g.globalCompositeOperation = "source-atop";
+          g.globalAlpha = (here.dark ? 0.42 : 0.2) * low;
+          g.fillStyle = f.glow;
+          g.fillRect(0, 0, img.width, img.height);
         });
       });
-      scene.CLOUDS.forEach(({ box: [top, bottom], scale, seed }, i) =>
-        lay(clouds[i], 2 * WIDE, (bottom - top) * HIGH, scale * fine, (g) => {
-          g.translate(0, -top * HIGH);
-          // The same clouds twice, so the strip can start again unseen.
-          for (const x of [0, WIDE]) {
-            g.save();
-            g.beginPath();
-            g.rect(x, 0, WIDE, HIGH);
-            g.clip();
-            g.translate(x, 0);
-            scene.clouds(g, { ...at, rand: scene.dice(seed) }, i, true);
-            g.restore();
-          }
-        }),
-      );
+      scene.CLOUDS.forEach(({ box: [top, bottom], scale }, i) => {
+        const lap = scene.clouds(i, p),
+          high = (bottom - top) * HIGH;
+        // The same clouds twice, so the strip can start again unseen.
+        lay(clouds[i], 2 * WIDE, high, scale * fine, (g) => {
+          g.imageSmoothingQuality = "high";
+          for (const x of [0, WIDE]) g.drawImage(lap, x, 0, WIDE, high);
+        });
+        drop(lap);
+      });
       {
-        const [top, bottom] = here.fog.box;
-        put(fog, { top: top * 100 + "%", height: (bottom - top) * 100 + "%" });
-        // It has no edges anywhere, so a quarter of the pixels is plenty.
-        lay(fog, 2 * WIDE, (bottom - top) * HIGH, 0.25, (g) => scene.fog(g, WIDE, (bottom - top) * HIGH, p, here.fog.much));
+        const beams = scene.rays(p);
+        lay(rays, beams.width, beams.height, 1, (g) => g.drawImage(beams, 0, 0));
+        drop(beams);
       }
       // The host has them. A decoded copy is worth 4 MB each, and minutes pass
       // before they are needed again.
@@ -176,9 +195,22 @@ const sky = (() => {
       if (!f.stars) drop(stars);
       else lay(stars, WIDE, Math.round(HIGH * 0.6), fine, (g) => scene.starlight(g, WIDE, HIGH));
     }
-    ready(f);
+    mist(p);
+    arrived(f);
   }
-  function ready(f) {
+  // Of all the pictures only the mist takes on the ink. Alone it is drawn in no time.
+  let misty = "";
+  function mist(p) {
+    const here = PLACE(),
+      key = baked + p.haze + p.sky[4];
+    if (key === misty) return;
+    misty = key;
+    const [top, bottom] = here.fog.box;
+    put(fog, { top: top * 100 + "%", height: (bottom - top) * 100 + "%" });
+    // It has no edges anywhere, so a quarter of the pixels is plenty.
+    lay(fog, 2 * WIDE, (bottom - top) * HIGH, 0.25, (g) => scene.fog(g, WIDE, (bottom - top) * HIGH, p, here.fog.much));
+  }
+  function arrived(f) {
     n.dataset.phase = f.phase;
     n.dataset.place = place;
     view.classList.add("baked");
@@ -209,7 +241,7 @@ const sky = (() => {
       own.forget();
       if (on) paint();
     }
-    ready(f);
+    arrived(f);
   }
 
   /* ---------- from one place to another ---------- */
@@ -225,13 +257,17 @@ const sky = (() => {
       const g = was.getContext("2d");
       if (place === "custom") own.cover(g, mine, 0, 0, was.width, was.height);
       else picture(g, box.x * k, box.y * k, box.w * k, box.h * k);
+      if (air.width) g.drawImage(air, 0, 0, was.width, was.height);
     }
     going = null;
   }
   function uncover() {
     if (!was.width || going) return;
     if (reduced()) return drop(was);
-    const fade = (going = was.animate({ opacity: [1, 0] }, { duration: 620, easing: floeCurve.CSS }));
+    // In the setup the country is the answer to a question, and is given time.
+    const time = { duration: state.setup ? 1100 : 620, easing: floeCurve.CSS },
+      fade = (going = was.animate({ opacity: [1, 0] }, time));
+    air.animate({ opacity: [0, 1] }, time);
     fade.onfinish = () => {
       drop(was);
       going = null;
@@ -267,11 +303,15 @@ const sky = (() => {
     put(orb, {
       left: f.orb.x * 100 + "%",
       top: f.orb.y * 100 + "%",
-      height: r * 100 + "%",
+      height: r * scene.HALO * 100 + "%",
       backgroundImage:
-        (f.orb.moon ? "radial-gradient(22% 20% at 36% 38%,#8f9cbd40,transparent),radial-gradient(30% 24% at 60% 62%,#8f9cbd38,transparent)," : "") +
-        `linear-gradient(${p.disc})`,
-      boxShadow: `0 0 3vmax .4vmax ${scene.fade(p.sun, f.orb.moon ? 0.3 : 0.6)}`,
+        (f.orb.moon ? "radial-gradient(4.4% 4% at 47.2% 47.6%,#8f9cbd40,transparent),radial-gradient(6% 4.8% at 52% 52.4%,#8f9cbd38,transparent)," : "") +
+        `radial-gradient(closest-side,${scene.disc(p).map(([at, color]) => `${color} ${at * 100}%`).join()})`,
+    });
+    put(light, {
+      backgroundImage: `radial-gradient(closest-side,${[[0.2, 0], [0.13, 30], [0.045, 62], [0, 100]]
+        .map(([k, at]) => `${scene.fade(scene.blend(f.orb.moon ? p.haze : p.glow, "#ffffff", 0.45), k * (f.orb.moon ? 0.7 : 1))} ${at}%`)
+        .join()})`,
     });
     const a = (k) => scene.fade(p.glow, f.glowing * k),
       at = `${f.orb.x * 100}% ${Math.min(f.orb.y, 0.72) * 100}%`;
@@ -368,31 +408,41 @@ const sky = (() => {
       close = kind === "snow" ? 9 : 5;
     flakes = Array.from({ length: count }, (_, i) => {
       const z = i < close ? mix(0.44, 0.68, rand()) : mix(0.85, kind === "snow" ? 4.2 : 2.7, rand());
-      return { x: rand() * 1.2 - 0.1, y: rand() * 1.2 - 0.1, z, kind: (rand() * 3) | 0, a: rand() * 7, b: rand() * 7, spin: mix(0.4, 1.2, rand()) * (rand() < 0.5 ? -1 : 1) };
+      return { x: rand() * 1.2 - 0.1, y: rand() * 1.2 - 0.1, u: 0, v: 0, z, kind: (rand() * 3) | 0, a: rand() * 7, b: rand() * 7, spin: mix(0.4, 1.2, rand()) * (rand() < 0.5 ? -1 : 1) };
     }).sort((a, b) => a.kind - b.kind);
   }
+  const hand = { x: 0.5, y: 0.5, u: 0, v: 0 };
   function blow(dt) {
     const [W, H, dpr] = size,
       breeze = 1 + 0.35 * Math.sin(clock * 0.55) + 0.2 * Math.sin(clock * 1.5 + 1),
-      gust = wind.value,
       kind = PLACE().drift?.[0],
       snow = kind === "snow",
       // How fast it is carried and how fast it falls.
       [carry, fall] = { petal: [0.03, 0.028], leaf: [0.016, 0.036], snow: [0.014, 0.062] }[kind] || [0, 0],
-      many = daylight.now.petals * flakes.length;
+      many = daylight.now.petals * flakes.length,
+      calmer = Math.exp(-1.5 * dt);
     flakes.forEach((q, i) => {
       const near = 1 / q.z,
         there = clamp(many - i); // the last one fades as they get fewer
-      q.a += dt * q.spin * (1 + Math.abs(gust) * 5);
-      q.b += dt * (0.9 + Math.abs(q.spin)) * (1 + Math.abs(gust) * 3);
-      q.x += dt * near * (carry * breeze + 0.01 * Math.sin(q.b * 0.8) + gust);
-      q.y += dt * near * (fall + (snow ? 0.004 : 0.011) * Math.cos(q.b) - 0.1 * Math.abs(gust) * Math.sin(q.b));
+      // The air a hand moves carries what floats close to it, for a moment.
+      const dx = (q.x - hand.x) * W,
+        dy = (q.y - hand.y) * H,
+        by = dt && felt.value * Math.exp(-(dx * dx + dy * dy) / 26000) * Math.min(1, dt * 5);
+      q.u = (q.u + (hand.u * 0.3 - q.u) * by) * calmer;
+      q.v = (q.v + (hand.v * 0.3 - q.v) * by) * calmer;
+      const stir = Math.abs(q.u) + Math.abs(q.v);
+      q.a += dt * q.spin * (1 + stir * 9);
+      q.b += dt * (0.9 + Math.abs(q.spin)) * (1 + stir * 5);
+      q.x += dt * (near * (carry * breeze + 0.01 * Math.sin(q.b * 0.8)) + q.u);
+      q.y += dt * (near * (fall + (snow ? 0.004 : 0.011) * Math.cos(q.b)) + q.v);
       if (q.x > 1.12) q.x -= 1.24;
       else if (q.x < -0.12) q.x += 1.24;
       if (q.y > 1.12) q.y -= 1.24;
+      else if (q.y < -0.12) q.y += 1.24;
       if (!there) return;
-      const X = (q.x * W - 14 * near * lean[0].value) * dpr,
-        Y = (q.y * H - 9 * near * lean[1].value) * dpr,
+      // The canvas leans with the land. What floats nearer leans further.
+      const X = (q.x * W + (LAND - 17 * near) * lean[0].value) * dpr,
+        Y = (q.y * H + 0.6 * (LAND - 17 * near) * lean[1].value) * dpr,
         soft = q.z < 0.8 ? 2 : q.z > 2 ? 1 : 0,
         tall = clamp(H / 780, 0.7, 1.4);
       if (snow) {
@@ -419,7 +469,16 @@ const sky = (() => {
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.globalAlpha = 1;
     c.clearRect(0, 0, air.width, air.height);
-    ambient(c, box, dpr, clock, PLACE());
+    // The hand is where the light is: a little behind the pointer.
+    const x = (lean[0].value + 1) / 2,
+      y = (lean[1].value + 1) / 2;
+    if (dt) {
+      hand.u = clamp((x - hand.x) / dt, -1.2, 1.2);
+      hand.v = clamp((y - hand.y) / dt, -1.2, 1.2);
+    }
+    hand.x = x;
+    hand.y = y;
+    ambient(c, box, dpr, clock, PLACE(), { x: (x * W - box.x) / box.w, y: (y * H - box.y) / box.h, felt: felt.value });
     if (sprites) blow(dt);
     // The big layers only move. Nothing in them is drawn again.
     clouds.forEach((cloud, i) => {
@@ -429,14 +488,17 @@ const sky = (() => {
     fog.style.transform = `translate3d(${(-50 * ((clock / PLACE().fog.lap) % 1)).toFixed(4)}%,0,0)`;
     trees.forEach((tree, i) => {
       const [, deg, s] = PLACE().near[i],
-        turn = Math.sin((clock * 2 * Math.PI) / s) + 0.35 * Math.sin((clock * 2 * Math.PI) / (s * 0.37)) + 3 * wind.value;
+        turn = Math.sin((clock * 2 * Math.PI) / s) + 0.35 * Math.sin((clock * 2 * Math.PI) / (s * 0.37));
       tree.style.transform = `rotate(${(deg * turn).toFixed(4)}deg)`;
     });
     glow.style.opacity = (0.82 + 0.18 * Math.sin(clock * 0.42)).toFixed(3);
+    // Clouds go past the sun, slowly.
+    rays.style.opacity = (0.72 + 0.28 * Math.sin(clock * 0.19 + 1) * Math.sin(clock * 0.071)).toFixed(3);
   }
   const { ambient } = scene;
 
   /* ---------- the clock ---------- */
+  let focused = document.hasFocus();
   const awake = () => on && !calm && !document.hidden && place !== "custom";
   function stop() {
     clearTimeout(timer);
@@ -450,11 +512,12 @@ const sky = (() => {
   }
   function tick(now) {
     timer = raf = 0;
-    if (!awake() || reduced()) return stop();
-    const dt = Math.min(0.08, (now - last) / 1000);
+    // Another window has the keyboard: the wind has died down, and that was it.
+    if (!awake() || reduced() || (!focused && !pace.value)) return stop();
+    const dt = Math.min(0.08, (now - last) / 1000) * pace.value;
     last = now;
     clock += dt;
-    draw(dt);
+    if (!film.shut) draw(dt);
     next();
   }
   function run() {
@@ -472,6 +535,8 @@ const sky = (() => {
       stop();
       return draw(0);
     }
+    pace.to(focused ? 1 : 0, "arrive");
+    if (!focused && !raf && !timer) return draw(0);
     n.classList.add("living");
     if (raf || timer) return;
     draw(0);
@@ -495,6 +560,11 @@ const sky = (() => {
       const ph = (land.height * w) / land.width;
       g.drawImage(land, 0, h - ph, w, ph);
     }
+    if (rays.width) {
+      g.globalAlpha = +rays.style.opacity || 0.72;
+      g.drawImage(rays, 0, 0, w, h);
+      g.globalAlpha = 1;
+    }
     for (const tree of trees)
       if (tree.width) {
         const pw = (tree.width * h) / tree.height;
@@ -509,13 +579,26 @@ const sky = (() => {
     if (reduced()) draw(0);
   });
   document.addEventListener("visibilitychange", run);
+  for (const kind of ["focus", "blur"])
+    addEventListener(kind, () => {
+      focused = kind === "focus";
+      if (!focused) release();
+      if (on) run();
+    });
   matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", run);
   // While the pointer is over the page the picture follows it, not a timer.
   addEventListener("pointermove", (e) => {
-    if (!on || calm || reduced()) return;
-    lean[0].to((e.clientX / innerWidth) * 2 - 1, "shift");
-    lean[1].to((e.clientY / innerHeight) * 2 - 1, "shift");
+    if (!on || calm || !focused || reduced()) return;
+    lean[0].to((e.clientX / innerWidth) * 2 - 1, "arrive");
+    lean[1].to((e.clientY / innerHeight) * 2 - 1, "arrive");
+    felt.to(1, "wash");
   });
+  // Without a pointer everything goes back to where it hangs by itself.
+  function release() {
+    if (!felt.target && !lean[0].target && !lean[1].target) return;
+    for (const s of [...lean, felt]) reduced() ? s.set(0) : s.to(0, "wash");
+  }
+  root.addEventListener("pointerleave", release);
   function hold() {
     held = true;
     if (!size[0]) measure();
@@ -523,16 +606,11 @@ const sky = (() => {
     daylight.ask();
     bake();
   }
+  async function ready() {
+    hold();
+    if (!n.dataset.phase || n.dataset.place !== place) await new Promise((done) => waiting.push(done));
+  }
   return {
-    // Paint the first frame without advancing the wind or starting a clock.
-    prepare() {
-      move();
-      if (!flakes) scatter();
-      measure();
-      press();
-      paint();
-      draw(0);
-    },
     show(yes) {
       on = yes;
       if (yes) {
@@ -558,17 +636,19 @@ const sky = (() => {
       held = false;
       baked = "";
       pictures.clear();
-      waiting = [];
+      for (const done of waiting.splice(0)) done();
+      misty = "";
       photo = null;
       own.forget();
       view.classList.remove("baked");
       delete n.dataset.phase;
-      for (const canvas of [stars, land, fog, mine, ...trees, ...clouds]) drop(canvas);
+      for (const canvas of [stars, land, fog, rays, mine, ...trees, ...clouds]) drop(canvas);
     },
+    // Resolves when the country can be seen.
+    ready,
     // The same evening in small, for the windows drawn in the setup.
     async postcard() {
-      hold();
-      if (!baked) await new Promise((done) => waiting.push(done));
+      await ready();
       const w = 800,
         h = Math.round((w * HIGH) / WIDE),
         card = document.createElement("canvas");
@@ -593,13 +673,6 @@ const sky = (() => {
       paint();
       if (!calm) run();
     },
-    // Something changed place: the petals feel it go by.
-    gust(way) {
-      if (!on || calm || reduced()) return;
-      wind.to(0.42 * way, "menu").then((ok) => ok && wind.to(0, "wash"));
-    },
-    // The film turns its daylight down in the same way.
-    shade: (node) => put(node, { backgroundColor: VEIL, opacity: isNight() ? 0.34 * daylight.now.daylight : 0 }),
     get clash() {
       return clash;
     },

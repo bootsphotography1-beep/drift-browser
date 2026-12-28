@@ -12,7 +12,7 @@ const floeCurve = (() => {
     return at(0, 1, t);
   };
   // milliseconds. Zen shows its hidden sidebar in 250 and hides it in 150, and changes space in 250
-  const MS = { collapse: 320, peek: 250, hide: 200, page: 300, lead: 210, trail: 270, row: 240, scene: 420, quick: 160, out: 400, enter: 420, gust: 1100 };
+  const MS = { collapse: 320, peek: 250, hide: 200, page: 300, lead: 210, trail: 270, row: 240, scene: 420, quick: 160, out: 400, enter: 420 };
   const live = new Set(); let raf = 0, last = 0, rate = 1;
   const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
   function tick(now) {
@@ -25,17 +25,17 @@ const floeCurve = (() => {
     }
     raf = live.size ? requestAnimationFrame(tick) : 0;
   }
-  const value = (s) => s.parts.reduce((v, p) => v + p.d * (1 - (p.even ? p.t / p.ms : ease(p.t / p.ms))), s.goal);
+  const value = (s) => s.parts.reduce((v, p) => v + p.d * (1 - ease(p.t / p.ms)), s.goal);
   function make(x, draw) {
     const s = { goal: x, parts: [], draw, done: null };
     const stop = (ok) => { const d = s.done; s.done = null; d?.(ok); };
     return {
       get value() { return value(s); }, get target() { return s.goal; }, get moving() { return s.parts.length > 0; },
       set(v) { live.delete(s); s.parts = []; s.goal = v; stop(false); draw(v); },
-      to(v, ms, even) { // even: a plain clock, for petals that each have their own path
+      to(v, ms) {
         if (reduced()) { this.set(v); return Promise.resolve(true); }
         if (v === s.goal) return s.parts.length ? new Promise((r) => { stop(false); s.done = r; }) : Promise.resolve(true);
-        stop(false); s.parts.push({ d: s.goal - v, t: 0, ms, even }); s.goal = v; live.add(s);
+        stop(false); s.parts.push({ d: s.goal - v, t: 0, ms }); s.goal = v; live.add(s);
         if (!raf) { last = performance.now(); raf = requestAnimationFrame(tick); }
         return new Promise((r) => { s.done = r; }); // false when interrupted
       },
