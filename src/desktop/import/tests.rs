@@ -35,10 +35,12 @@ fn html_fallback_handles_entities_without_executing_markup() {
 #[test]
 fn history_is_durable_searchable_and_deduplicated_by_container() {
     let temp = tempfile::tempdir().unwrap();
+    // Canonicalize so macOS /var -> /private/var does not trigger SQLITE_OPEN_NOFOLLOW.
+    let root = temp.path().canonicalize().unwrap();
     let mut personal = Store::for_profile(None).unwrap();
     let mut work = Store::for_profile(Some([1; 16])).unwrap();
     for s in [&mut personal, &mut work] {
-        s.path = temp.path().join(s.path.file_name().unwrap());
+        s.path = root.join(s.path.file_name().unwrap());
     }
     let links = || {
         vec![
@@ -71,7 +73,11 @@ fn bounded_reader_rejects_oversized_and_non_regular_files() {
 fn store_remove_cleans_sidecars_and_search_bounds_query() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = Store::for_profile(None).unwrap();
-    store.path = temp.path().join("imports-test.sqlite");
+    store.path = temp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("imports-test.sqlite");
     store
         .save_history(vec![Link::new("https://example.org/", "Example").unwrap()])
         .unwrap();

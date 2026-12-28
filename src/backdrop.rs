@@ -163,6 +163,7 @@ mod tests {
     #[test]
     fn load_and_stamp_refuse_symlinks() {
         let dir = Folder::new("symlink");
+        fs::create_dir_all(&dir.0).unwrap();
         let real = dir.0.join("real.png");
         fs::write(&real, b"\x89PNG\r\n\x1a\ndata").unwrap();
         std::os::unix::fs::symlink(&real, dir.0.join(FILE_NAME)).unwrap();

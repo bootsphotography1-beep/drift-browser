@@ -236,7 +236,8 @@ fn csv_handles_quoted_fields_skips_duplicates_and_keeps_secrets_out_of_storage()
     let path = temp.path().join("passwords.csv");
     fs::write(&path,"Title,URL,Username,Password\nExample,https://example.org/a,user,\"p,a\"\"ssword\"\nAgain,https://example.org/,user,other\nInvalid,file:///local,user,bad").unwrap();
     let mut store = Store::for_profile(None).unwrap();
-    store.path = temp.path().join("test.db");
+    // Canonicalize so macOS /var -> /private/var does not trigger SQLITE_OPEN_NOFOLLOW.
+    store.path = temp.path().canonicalize().unwrap().join("test.db");
     let result = store
         .import_csv(&path, |site, user, pw| {
             assert_eq!(
@@ -266,7 +267,7 @@ fn csv_rejects_control_usernames_and_oversized_fields() {
     );
     fs::write(&path, content).unwrap();
     let mut store = Store::for_profile(None).unwrap();
-    store.path = temp.path().join("test.db");
+    store.path = temp.path().canonicalize().unwrap().join("test.db");
     let mut saved = Vec::new();
     let result = store
         .import_csv(&path, |site, user, pw| {
