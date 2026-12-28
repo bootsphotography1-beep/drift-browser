@@ -509,6 +509,27 @@ mod tests {
     }
 
     #[test]
+    fn docs_fonts_and_editor_assets_load_without_exempting_trackers() {
+        let filter = Filter::default();
+        let policy = Policy::default();
+        let blocked = |url| {
+            filter.blocks_request(url, &policy, || {
+                Some("https://docs.google.com/document/d/example/edit".into())
+            })
+        };
+        for url in [
+            "https://fonts.googleapis.com/css2?family=Roboto",
+            "https://fonts.gstatic.com/s/roboto/example.woff2",
+            "https://docs.google.com/static/document/client/css/editor.css",
+            "https://www.gstatic.com/docs/common/editor.js",
+        ] {
+            assert!(!blocked(url), "{url}");
+        }
+        assert!(blocked("https://www.google-analytics.com/collect"));
+        assert!(blocked("https://ads.doubleclick.net/font.woff2"));
+    }
+
+    #[test]
     fn third_party_ads_frames_pixels_and_beacons() {
         let filter = Filter::default();
         let policy = Policy::default();

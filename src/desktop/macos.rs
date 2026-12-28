@@ -864,10 +864,21 @@ fn deliberate_horizontal_strokes() {
 /// Bare WKWebView omits Version/Safari, which can select basic search and which
 /// Google refuses to sign in. Advertise desktop WebKit on page views only.
 /// WebKit does not implement Chromium client hints.
-pub const DESKTOP: &str = concat!(
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ",
-    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
-);
+pub fn desktop() -> &'static str {
+    // On macOS 27, Sheets gives Version/26 a half-size canvas even at
+    // DPR 2. Keep the Safari token in step with the system WebKit generation.
+    if objc2::available!(macos = 27.0) {
+        concat!(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ",
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15"
+        )
+    } else {
+        concat!(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ",
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+        )
+    }
+}
 
 // Alternate identifiers so a new list (including the transport guard) can
 // be installed before removing the previous one from a running view.
