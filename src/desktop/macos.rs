@@ -290,13 +290,16 @@ pub fn shortcuts(chrome: &WebView, proxy: Proxy) -> Result<()> {
         // AppKit provides a valid event for the duration of the callback.
         let e = unsafe { event.as_ref() };
         let flags = e.modifierFlags();
+        // Leave text and composition events entirely to the first responder.
+        if !shortcut_modifiers(flags) {
+            OFFERED.set(false);
+            return event.as_ptr();
+        }
         OFFERED.set(editing(e) && offer(e));
         if OFFERED.get() {
             return std::ptr::null_mut();
         }
-        if flags.contains(Flags::Command)
-            && !flags.intersects(Flags::Option | Flags::Shift | Flags::Control)
-        {
+        if !flags.contains(Flags::Shift) {
             let popup = super::popup::owner(e);
             if let Some(action) = e
                 .charactersIgnoringModifiers()
@@ -406,17 +409,28 @@ fn menu() -> Result<()> {
     Ok(())
 }
 
-/// Whether the Edit menu would take this key.
+fn shortcut_modifiers(flags: Flags) -> bool {
+    flags.contains(Flags::Command) && !flags.intersects(Flags::Option | Flags::Control)
+}
+
+#[test]
+fn text_and_dead_keys_bypass_the_shortcut_monitor() {
+    for flags in [Flags::empty(), Flags::Shift, Flags::Option, Flags::Control] {
+        assert!(!shortcut_modifiers(flags));
+    }
+    assert!(shortcut_modifiers(Flags::Command));
+    assert!(shortcut_modifiers(Flags::Command | Flags::Shift));
+}
+
+/// Whether the Edit menu would take this Command key.
 fn editing(e: &NSEvent) -> bool {
     let flags = e.modifierFlags();
     let key = e
         .charactersIgnoringModifiers()
         .map(|s| s.to_string().to_lowercase());
-    flags.contains(Flags::Command)
-        && !flags.intersects(Flags::Option | Flags::Control)
-        && EDIT.iter().flatten().any(|(_, k, shift, _)| {
-            key.as_deref() == Some(*k) && *shift == flags.contains(Flags::Shift)
-        })
+    EDIT.iter().flatten().any(|(_, k, shift, _)| {
+        !k.is_empty() && key.as_deref() == Some(*k) && *shift == flags.contains(Flags::Shift)
+    })
 }
 
 /// Let the page see an edit key before the menu does, as Safari does. Editors

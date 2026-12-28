@@ -5,7 +5,7 @@ use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ExecuteScriptCompletedHandler,
     FaviconChangedEventHandler, FrameCreatedEventHandler, GetFaviconCompletedHandler,
     IsDocumentPlayingAudioChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
-    WebResourceRequestedEventHandler,
+    SourceChangedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::{
     core::{w, Interface, BOOL, HSTRING, PWSTR},
@@ -289,6 +289,17 @@ pub fn shortcuts(view: &WebView, proxy: Proxy) -> Result<()> {
 pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> Result<()> {
     shortcuts(view, proxy.clone())?;
     block(view, filter)?;
+    // currententrychange fires before WebView2 updates Source.
+    let location = proxy.clone();
+    unsafe {
+        view.webview().add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |_, _| {
+                let _ = location.send_event(Event::Page(id, super::Observation::Location));
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+    }
     if let Ok(core) = view.webview().cast::<ICoreWebView2_15>() {
         let proxy = proxy.clone();
         // The controller owns its handlers and must not be captured here.

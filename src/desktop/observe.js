@@ -1,6 +1,17 @@
 // Page data is advisory. Never expose the chrome command channel here.
 (() => {
   const send = value => window.ipc.postMessage(JSON.stringify(value));
+  // WebView2 reports SourceChanged natively. Let WebKit finish the
+  // history operation before asking the host to read WKWebView.URL.
+  if (!window.chrome?.webview) {
+    const changed = () => setTimeout(() => send("location"), 0);
+    if (window.navigation?.addEventListener) {
+      window.navigation.addEventListener("currententrychange", changed);
+    } else {
+      addEventListener("popstate", changed);
+      addEventListener("hashchange", changed);
+    }
+  }
   addEventListener("DOMContentLoaded", () => {
     if (location.protocol === "https:" || location.protocol === "http:") send("interactive");
   }, { once: true });

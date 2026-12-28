@@ -2298,6 +2298,79 @@ def pages(app, url, count):
     return app.js("state.tabs.map(t=>t.id)")
 
 
+def address(exe, url):
+    """Exercise chrome input and real tab pages without the public network."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        j = app.js
+        try:
+            app.attach()
+            a, b = pages(app, url, 2)
+            page = Target(app.port, "/page-1")
+            try:
+                def select(tab):
+                    j(f"cells.get({tab}).select.click()")
+                    app.check(f"state.active==={tab} && address.value===active().url")
+
+                select(a)
+                j("send({pin:state.active})")
+                app.check("active().pinned")
+                select(b)
+                select(a)
+                print("PASS regular and pinned tab addresses")
+                j("send('split')")
+                app.check("state.panes.length===2")
+                select(b)
+                app.check(STILL)
+                page.click(45, 45)
+                app.check(f"state.active==={a} && address.value===active().url")
+                print("PASS split page focus")
+                j("""window.calls=[]; window.edits=[];
+                  const focus=HTMLElement.prototype.focus;
+                  HTMLElement.prototype.focus=function(...args){
+                    if(this.matches('#address,.start input')) calls.push(this.id||'start');
+                    return focus.apply(this,args)
+                  };
+                  document.addEventListener('input',e=>edits.push(e.target.value));
+                  send('new')""")
+                app.check("active().url==='about:blank' && !address.value && document.activeElement.matches('.start input')")
+                key(app, "f", 70, "f")
+                assert j("edits") == ["f"], j("edits")
+                print("New Tab focus calls", j("calls"))
+                select(a)
+                j("address.focus()")
+                key(app, "l", 76, "l")
+                assert j("address.value==='l' && edits.length===2")
+                key(app, "l", 76, "l")
+                assert j("address.value==='ll' && edits.length===3")
+                print("PASS first character and intentional repeat", j("calls"))
+                page.js("history.pushState({}, '', '/updated')")
+                app.check("active().url.endsWith('/updated')")
+                assert j("address.value==='ll'")
+                j("address.blur()")
+                app.check("address.value===active().url")
+                j("send('address')")
+                app.check("document.activeElement===address && address.selectionEnd===address.value.length")
+                key(app, "g", 71, "g")
+                assert j("address.value==='g'")
+                j("""address.dispatchEvent(new KeyboardEvent('keydown',
+                  {key:'Escape',isComposing:true,bubbles:true}))""")
+                assert j("address.value==='g' && document.activeElement===address")
+                select(b)
+                select(a)
+                assert j("address.value.endsWith('/updated')")
+                page.js("history.replaceState({}, '', '/replaced#anchor')")
+                app.check("address.value.endsWith('/replaced#anchor')")
+                assert j("calls") == ["start", "address", "address"], j("calls")
+                assert not app.errors, app.errors[:1]
+                print("PASS same-document navigation, blur and draft reset")
+            finally:
+                page.ws.close()
+            app.close()
+        finally:
+            app.cleanup()
+
+
 def tiles(exe, url):
     """The three dots of a pane, its menu, and what happens to a split around it."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -3500,6 +3573,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--soak", type=int, default=130)
     parser.add_argument("--ui", action="store_true")
+    parser.add_argument("--address", action="store_true")
     parser.add_argument("--lifecycle", action="store_true")
     parser.add_argument("--setup", action="store_true")
     parser.add_argument("--handoff", action="store_true")
@@ -3528,7 +3602,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, tiles, folders, arrival, passkeys, swipe, sound, downloads)
+        for f in (ui, address, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, tiles, folders, arrival, passkeys, swipe, sound, downloads)
         if getattr(args, f.__name__)
     ]
     if chosen:
