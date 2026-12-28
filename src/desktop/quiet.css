@@ -88,7 +88,7 @@ aside #foot #split { width:32px; height:32px; display:grid; place-items:center; 
 
 .mac aside #bar { padding-top:24px }
 .mac aside #bar #drag-area { order:0; margin:0 }
-aside #bar #field { order:4; flex:0 0 100%; margin:0; height:40px; border-radius:8px; gap:6px; padding:0 6px; background:color-mix(in srgb,var(--raised) 60%,transparent); box-shadow:inset 0 1px 2px light-dark(#2a1c3a1f,#00000052),inset 0 0 0 var(--hair) var(--stroke),0 1px var(--lift-low) }
+aside #bar #field { order:4; flex:0 0 100%; margin:0; height:40px; border-radius:8px; gap:7px; padding:0 7px; background:color-mix(in srgb,var(--raised) 60%,transparent); box-shadow:inset 0 1px 2px light-dark(#2a1c3a1f,#00000052),inset 0 0 0 var(--hair) var(--stroke),0 1px var(--lift-low) }
 aside #field #find { order:-1; width:22px; height:32px }
 aside #field #address { font-size:14px; text-overflow:ellipsis }
 body:not(.top) #tabs :is(#space,#new) { position:absolute; top:0; left:0; width:100%; border-radius:8px; padding:0 10px; line-height:20px }
@@ -107,7 +107,8 @@ body:not(.top) #foot { display:grid; align-items:center; grid-template-columns:3
 .mark { position:relative; display:grid; place-items:center; color:var(--secondary) }
 .select .mark, #ghost .mark { overflow:visible }
 .mark :is(img,svg) { grid-area:1/1; width:16px!important; height:16px; margin:0; object-fit:contain; flex:none }
-.mark svg { stroke-width:1.75 }
+/* A line is 1.3px wide in every icon: 2 of 24 at 16px, 1.75 at 18px. */
+.mark svg { stroke-width:2 }
 .mark :is(.blossom,.leaf,.wave,.dot) { stroke:none }
 .mark .blossom { fill:light-dark(#dd7d99,#f2a9bd) }
 .mark .leaf { fill:light-dark(#5f9360,#9cc79a) }
@@ -129,7 +130,9 @@ body:not(.top) .pinned .tab { height:44px }
 .tab:not(.active) .label { color:var(--secondary) }
 .tab.active, .tab.active .select { font-weight:var(--fw-on) }
 .tab.active .mark { color:var(--ink) }
-#tabs .regular .tab:not(:hover,:focus-within) .act, #tabs .select > svg { display:none }
+#tabs .select > svg { display:none }
+/* What can be done with a tab fades in and out. It cannot be reached while hidden. */
+#tabs .regular .tab:not(:hover,:focus-within) .act { visibility:hidden; transition:opacity .14s var(--s),visibility 0s .14s }
 #tabs .regular .tab:not(:hover,:focus-within) .select { padding-right:10px }
 .palette #bar,.palette #menu { background:color-mix(in srgb,var(--canvas) min(100%, 93% + var(--tint-shift)),transparent); backdrop-filter:blur(calc(24px * var(--fog-scale))) saturate(1.4) }
 .palette #field { background:none }

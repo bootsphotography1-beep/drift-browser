@@ -42,7 +42,7 @@ function put(node, styles) {
 const at2 = (x, y) => `translate(${+x.toFixed(2)}px,${+y.toFixed(2)}px)`;
 
 /* ---------- one-shot entrances and exits, on the compositor ---------- */
-const FADE = { duration: 160, easing: "ease" };
+const FADE = { duration: 160, easing: "cubic-bezier(.65,0,.35,1)" };
 function timing(token) {
   const css = getComputedStyle(root);
   return {

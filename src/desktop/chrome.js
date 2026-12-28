@@ -1,7 +1,7 @@
 const glyphNames = {
   back:"arrow-left", forward:"arrow-right", reload:"refresh-cw", close:"x",
   maximize:"square", restore:"square", minimize:"minus", settings:"settings-2",
-  split:"columns-2", sidebar:"panel-left", sleep:"history", layers:"globe",
+  split:"columns-2", sidebar:"panel-left", sleep:"history",
   next:"skip-forward", sound:"volume-2", muted:"volume-x",
 };
 function glyph(name) {
@@ -266,6 +266,10 @@ function positionSuggestions() {
   const field = editor.parentElement.getBoundingClientRect();
   const bottom = editor.closest(".pane")?.getBoundingClientRect().bottom ?? innerHeight;
   const top = field.bottom + 6;
+  // Below the search of a new tab the rows continue its columns.
+  const start = editor.closest(".start form"), columns = start && getComputedStyle(start);
+  suggestionMenu.style.setProperty("--lead", columns ? parseFloat(columns.paddingLeft) - 6 + "px" : "8px");
+  suggestionMenu.style.setProperty("--between", columns ? columns.columnGap : "8px");
   put(suggestionMenu, {
     left: field.left + "px", top: top + "px", width: field.width + "px",
     maxHeight: Math.max(0, bottom - top - 10) + "px",
@@ -364,7 +368,10 @@ function renderSuggestions(request, hits, selected) {
       if (tab) drawMark(mark, tab, false);
       b.append(mark, text("span", label));
       if (key) {
-        const hint = text("kbd", key);
+        // A shortcut is drawn as the keys it is made of, as in Settings.
+        const keys = !symbol && key.startsWith(primary) && [primary.replace("+", ""), key.slice(primary.length)];
+        const hint = keys ? el('<span class="binding"></span>') : text("kbd", key);
+        if (keys) hint.append(...keys.map((k) => text("kbd", k)));
         if (!symbol && label.startsWith("Ink:")) {
           hint.lang = "ja";
           hint.className = "k";

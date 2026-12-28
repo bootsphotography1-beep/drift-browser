@@ -72,7 +72,7 @@
 .moving .widget-grip { cursor:grabbing }
 .widget-action {
   display:flex; align-items:center; justify-content:center; gap:5px; min-width:28px; height:28px;
-  border-radius:14px; color:var(--glass-muted); font:var(--fw-on) 12px/16px var(--fu);
+  border-radius:8px; color:var(--glass-muted); font:var(--fw-on) 12px/16px var(--fu);
 }
 /* The one thing to do on a card is solid. Taking the widget away is quiet. */
 .widget-option .widget-action { height:32px; padding:0 12px 0 10px; border-radius:8px; background:var(--accent); color:var(--on-accent) }
@@ -87,8 +87,9 @@
 }
 .canvas-form input:focus-visible, .widget-body button:focus-visible { outline-offset:-2px }
 .canvas-form input::placeholder { color:var(--muted); opacity:1 }
-.canvas-form small,.canvas-message { color:var(--glass-muted); margin:2px 6px; font-size:12px; line-height:16px }
-.canvas-message { display:block; padding:8px 0 }
+.canvas-form small,.canvas-message { color:var(--glass-muted); margin:2px 12px; font-size:12px; line-height:16px }
+/* Words alone begin under the title, where the names in the list do. */
+.canvas-message { display:block; margin-left:23px; padding:6px 0 8px; font-size:13px; line-height:18px; text-wrap:pretty }
 .canvas-message:empty { display:none }
 .canvas-connect { background:var(--accent); color:var(--on-accent); font-weight:var(--fw-on) }
 .canvas-row {
@@ -121,6 +122,7 @@
   .canvas-row { grid-template-columns:6px minmax(0,1fr); gap:1px 6px }
   .canvas-row > time { grid-column:2; grid-row:3; text-align:left }
   .canvas-row > small { grid-column:2; text-align:left }
+  .canvas-message { margin-left:6px }
 }
 /* At the minimum window width the pinned sidebar can leave only 156 px.
    Give the preview and its action separate lines, with a full-width target. */

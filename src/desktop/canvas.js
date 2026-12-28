@@ -23,7 +23,7 @@ widgets.registry.set("canvas", (() => {
     dot.style.setProperty("--course", "var(--box-" + accents[hash % accents.length] + ")");
     title.textContent = item.title;
     course.textContent = item.course;
-    if (item.points != null) points.textContent = item.points + (item.points === 1 ? " pt" : " pts");
+    if (item.points) points.textContent = item.points + (item.points === 1 ? " pt" : " pts");
     const date = new Date(item.due);
     if (item.due && Number.isFinite(+date)) {
       due.dateTime = date.toISOString();
@@ -71,7 +71,7 @@ widgets.registry.set("canvas", (() => {
       <input type="url" placeholder="School Canvas URL" aria-label="School Canvas URL" autocomplete="off" spellcheck="false" autocapitalize="none">
       <input type="password" placeholder="Personal access token" aria-label="Canvas personal access token" autocomplete="off" spellcheck="false">
       <small>Canvas → Account → Settings → + New Access Token</small>
-      <button class="canvas-connect" type="button">Connect Canvas</button></div>`);
+      <button class="canvas-connect" type="button"><span>Connect Canvas</span></button></div>`);
     const [school, token, , submit] = form.children;
     submit.onclick = () => {
       if (!school.value.trim()) return school.focus();
@@ -88,7 +88,7 @@ widgets.registry.set("canvas", (() => {
     function busy(on) {
       body.setAttribute("aria-busy", on);
       refresh.disabled = disconnect.disabled = submit.disabled = on;
-      submit.textContent = on ? "Connecting…" : "Connect Canvas";
+      reword(submit.firstChild, on ? "Connecting…" : "Connect Canvas");
     }
     function render() {
       busy(pending);

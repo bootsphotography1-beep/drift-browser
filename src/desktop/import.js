@@ -3,8 +3,8 @@ const importPanel = (() => {
   const row = (icon, label, control) =>
     `<label class="reference row"><span class="ic">${glyph(icon).outerHTML}</span><span>${label}</span>${control}</label>`;
   const form = el(`<div class="migration">
-    ${row("layers", "Container", '<strong class="destination"></strong>')}
-    ${row("globe", "Browser", '<select aria-label="Browser profile"></select>')}
+    <div class="reference row"><span class="ic">${dab("var(--container)")}</span><span>Container</span><strong class="destination"></strong></div>
+    ${row("globe", "Browser", `<span class="choose"><select aria-label="Browser profile"></select>${I.chev}</span>`)}
     <p class="access"></p>
     ${row("pin", "Bookmarks as pinned sites", '<input type="checkbox" name="bookmarks">')}
     ${row("history", "Browsing history", '<input type="checkbox" name="history">')}
@@ -25,6 +25,7 @@ const importPanel = (() => {
   function update() {
     const profile = profiles[picker.selectedIndex];
     picker.disabled = busy || !profiles.length;
+    picker.parentNode.classList.toggle("none", !profiles.length);
     bookmarks.disabled = busy || !profile?.bookmarks;
     history.disabled = busy || !profile?.history;
     for (const b of form.querySelectorAll("button")) b.disabled = busy;
@@ -36,7 +37,7 @@ const importPanel = (() => {
     const profile = profiles[picker.selectedIndex];
     bookmarks.checked = !!profile?.bookmarks;
     history.checked = !!profile?.history;
-    status.textContent = "";
+    reword(status, "");
     update();
   }
   window.browserProfiles = (items) => {
@@ -50,7 +51,7 @@ const importPanel = (() => {
   function start(source) {
     if (busy) return;
     busy = true;
-    status.textContent = "Importing…";
+    reword(status, "Importing…");
     update();
     send({ import: [state.current, source] });
   }
@@ -58,14 +59,14 @@ const importPanel = (() => {
     busy = false;
     update();
     if (!report || id !== state.current) {
-      status.textContent = "";
+      reword(status, "");
       if (report) window.notice("Import finished in " + state.spaces.find(s => s[0] === id)?.[1]);
       return;
     }
     const { bookmarks: b, history: h, passwords: p, warnings } = report;
     const counts = p != null ? `${p} password${p === 1 ? "" : "s"}`
       : `${b} bookmark${b === 1 ? "" : "s"}, ${h} history ${h === 1 ? "entry" : "entries"}`;
-    status.textContent = [b || h || p || !warnings.length ? "Imported " + counts + "." : "", ...warnings].join(" ").trim();
+    reword(status, [b || h || p || !warnings.length ? "Imported " + counts + "." : "", ...warnings].join(" ").trim());
   };
   picker.onchange = select;
   bookmarks.onchange = history.onchange = update;

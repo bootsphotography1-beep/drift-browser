@@ -18,7 +18,7 @@ const PICKS = {
   icon: ["flower", "New tab icon", null],
   font: ["type", "Font", [["plain", SYSTEM], ["work", "Work Sans"], ["book", "Literata"], ["pencil", "Klee One"]]],
   clarity: ["blend", "Glass clarity", null],
-  glass: ["blend", "Material", [["1", "Glass"], ["0", "Solid"]]],
+  glass: ["layers", "Material", [["1", "Glass"], ["0", "Solid"]]],
   tabs: ["panels-top-left", "Tabs", [["side", "Side"], ["top", "Top"]]],
   side: ["sidebar", "Sidebar", [["overlay", "Overlay"], ["push", "Dock"]]],
   search: ["search", "Search", Object.entries(ENGINES)],
@@ -61,7 +61,23 @@ const iconTiles = () =>
     radio("icon", "auto", `<span class="mark">${glyph("image").outerHTML}</span><span>Match</span>`, "tile", "Match the background"),
     ...Object.entries(TAB_ICONS).map(([k, [name, svg]]) => radio("icon", k, `<span class="mark">${svg}</span><span>${name}</span>`, "tile", name)),
   );
+// Small windows, in the paper of the ink that is chosen (paintLooks).
+const LOOKS = { system: ["light", "dark"], light: ["light"], dark: ["dark"] };
+const lookTiles = () =>
+  group(
+    "looks",
+    "Appearance",
+    ...PICKS.appearance[2].map(([v, t]) =>
+      radio("appearance", v, `<span class="view">${LOOKS[v].map((tone) => `<i class="${tone}"></i>`).join("")}</span><span>${t}</span>`, "tile", t),
+    ),
+  );
+function paintLooks(theme) {
+  const n = settings.querySelector(".looks");
+  for (const tone of ["light", "dark"])
+    for (const part of ["sidebar", "raised", "ink", "accent"]) n.style.setProperty(`--${tone}-${part}`, theme[tone][part]);
+}
 const MORE = {
+  appearance: lookTiles,
   clarity: () => claritySlider(),
   scene: placeTiles,
   icon: iconTiles,
@@ -79,7 +95,7 @@ const settings = el(`<div class="set"><div class="in">
       return rowOf(
         k,
         lineOf(glyph(icon).outerHTML, label),
-        list ? choicesOf(k, label, list) : MORE[k](),
+        MORE[k]?.() ?? choicesOf(k, label, list),
       );
     })
     .join("")}</section>`,
@@ -175,12 +191,17 @@ function openRow(row, open = !row.classList.contains("open")) {
     });
   }
 }
+let openPage = "";
 function settingsPart(id) {
   const separate = id === "commands" || id === "import";
   for (const section of settings.querySelectorAll("section")) {
     const key = section.dataset.section;
     section.hidden = separate ? key !== id : key === "commands" || key === "import" || (key === "boxes" && !state.containers);
   }
+  // Another page of Settings comes in as one. The long page only scrolls.
+  const turned = separate ? id : "";
+  if (turned !== openPage) for (const section of settings.querySelectorAll("section:not([hidden])")) enter(section, 6, "unfold");
+  openPage = turned;
   settings.classList.toggle("separate", separate);
   here(id);
   chosenPart = performance.now();
@@ -261,6 +282,7 @@ function showValues(selected) {
       value.textContent = clarityLabel(+now);
     } else if (k === "theme") {
       const t = THEMES[now];
+      paintLooks(t);
       value.innerHTML = `${swatch(t)}<span class="k" lang="ja">${t.kanji}</span>`;
       value.setAttribute("aria-label", `${t.name}, ${t.gloss}`);
     } else if (k === "scene") {

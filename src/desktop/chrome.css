@@ -545,7 +545,6 @@ body:not(.wide, .top) .select {
   z-index: 1;
   touch-action: none;
   border-radius: 6px;
-  transition: background 0.18s;
 }
 #vertical {
   left: 0;
@@ -559,8 +558,6 @@ body:not(.wide, .top) .select {
   height: 8px;
   cursor: row-resize;
 }
-.divider:is(:focus-visible, :hover),
-.resizing .divider,
 .dragging .divider {
   background: var(--selected);
 }
@@ -743,6 +740,7 @@ body:not(.palette) #results {
 }
 .palette #field {
   height: 44px;
+  padding-left: 10px; /* the column of the rows below */
   gap: 10px;
   margin: 0;
   font-size: 16px;
@@ -780,7 +778,10 @@ body:not(.palette) #results {
   font: var(--fw) 13px/18px var(--fu);
   color: var(--ink);
 }
-body:not(.palette) #results button { height: 38px; padding: 0 8px }
+body:not(.palette) #results button { height: 38px; padding: 0 var(--lead, 8px); column-gap: var(--between, 8px) }
+/* The corner of the slab, less the space around the rows. */
+body:not(.palette) #results :is(button, .hl) { border-radius: 10px }
+.palette #results button.suggestion { gap: 10px; font: var(--fw) 14px/20px var(--fu) }
 #results .suggestion > svg { color: var(--secondary) }
 #results .suggestion kbd {
   margin-right: 0;
@@ -797,10 +798,13 @@ body:not(.palette) #results button { height: 38px; padding: 0 8px }
 #results .hl {
   inset: 0 0 auto;
 }
-#results kbd {
+#results :is(kbd, .binding) {
   margin-left: auto;
+  margin-right: 0;
   white-space: nowrap;
 }
+#results .binding { overflow: visible }
+#results .binding kbd { margin-left: 0 }
 #results kbd.k {
   font-size: 19px;
   background: none;

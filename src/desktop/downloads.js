@@ -94,14 +94,16 @@ const downloads = (() => {
     return b;
   }
   function fill(row, d, quietly) {
-    row.much.textContent = detail(d);
+    const key = d.state + d.gone;
+    // Numbers count on in place. A new state crossfades with the old one.
+    if (row.key && row.key !== key && !quietly) reword(row.much, detail(d));
+    else row.much.textContent = detail(d);
     row.bar.classList.toggle("blind", !d.total);
     if (d.total) {
       const part = clamp(d.received / d.total);
       row.bar.firstChild.style.transform = `scaleX(${part.toFixed(4)})`;
       row.bar.setAttribute("aria-valuenow", Math.floor(part * 100));
     } else row.bar.removeAttribute("aria-valuenow");
-    const key = d.state + d.gone;
     if (row.key === key) return;
     row.key = key;
     row.n.dataset.state = d.gone ? "gone" : d.state;
@@ -154,7 +156,7 @@ const downloads = (() => {
     const none = !list.length;
     if (none && empty.hidden && !quietly) empty.animate({ opacity: [0, 1] }, reduced() ? FADE : glide);
     empty.hidden = !none;
-    clear.hidden = !list.some((d) => !running(d));
+    clear.inert = !list.some((d) => !running(d));
   }
 
   /* ---------- the slab ---------- */

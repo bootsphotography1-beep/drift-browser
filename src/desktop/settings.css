@@ -15,7 +15,7 @@
   color: var(--muted);
   font: 500 13px/18px var(--sys);
 }
-.set .clarity { padding: 4px 14px 18px 44px }
+.set .clarity { padding: 4px 0 18px calc(var(--ic) + var(--gap)) }
 .clarity input {
   grid-column: 1 / -1;
   appearance: none;
@@ -67,10 +67,14 @@
 .set.separate [hidden], .migration :is(p, .notice):empty { display: none }
 .command-search {
   display: flex; align-items: center; gap: 10px; padding: 0 12px; height: 40px;
-  background: var(--hover); border-radius: 11px; color: var(--muted);
-  box-shadow: inset 0 0 0 var(--hair) var(--stroke-slab), 0 1px var(--lift-low);
+  background: color-mix(in srgb, var(--raised) 38%, transparent); border-radius: 8px; color: var(--muted);
+  box-shadow: inset 0 0 0 var(--hair) var(--stroke); transition: background-color .14s var(--s);
 }
-.command-search:focus-within { outline: 2px solid var(--focus) }
+/* The same field as the address in the sidebar. */
+.command-search:focus-within { background: color-mix(in srgb, var(--raised) 62%, transparent); box-shadow: 0 0 0 2px var(--focus) }
+.command-search input::-webkit-search-cancel-button { appearance: none }
+.command-search button { display: grid; place-items: center; width: 28px; height: 28px; margin-right: -6px; border-radius: 6px; color: var(--muted) }
+.command-search input:placeholder-shown ~ button { opacity: 0; visibility: hidden }
 .command-search input { flex: 1; height: 100%; outline: none; color: var(--ink); -webkit-user-select: text; user-select: text }
 .command-search input::placeholder { color: var(--muted); opacity: 1 }
 .reference {
@@ -79,27 +83,53 @@
   text-align: left; color: var(--ink); font: var(--fw) 14px/20px var(--fu);
 }
 .reference .ic { display: grid; place-items: center; color: var(--muted) }
-.reference .ic svg { stroke-width: 1.75 }
-.reference:last-child { border-bottom: 0 }
+.reference .ic svg[data-i] { width: 18px; height: 18px; stroke-width: 1.75 }
+.reference.last { border-color: transparent }
 .binding { display: flex; gap: 4px; align-items: center; color: var(--muted); font: 500 12px/18px var(--sys) }
 .binding kbd {
+  white-space: nowrap;
   min-width: 24px; padding: 2px 6px; margin: 0; text-align: center; font: 500 12px/18px var(--sys);
   border-radius: 6px; color: var(--ink); background: linear-gradient(light-dark(#ffffffc9, #ffffff23), light-dark(#ffffff73, #ffffff0f));
   box-shadow: inset 0 1px var(--stroke-top), inset 0 0 0 var(--hair) var(--stroke-slab), 0 1px 1px var(--shadow);
 }
 .migration .reference { font-size: 15px; min-height: 46px }
 .migration .destination, .migration select { font-weight: var(--fw); color: var(--muted); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; max-width: min(260px, 41cqi) }
-.migration select { background: var(--hover); border: 1px solid var(--stroke); padding: 5px; border-radius: 8px; font: inherit; color: var(--ink) }
+/* A value with a chevron, on the same right edge as every other value. */
+.choose { position: relative; display: grid; align-items: center; margin-right: -8px; color: var(--muted) }
+.migration select {
+  appearance: none; height: 32px; padding: 0 30px 0 10px; border: 0; border-radius: 8px; background: none;
+  font: inherit; text-align: right; text-align-last: right; transition: background-color .14s var(--s), color .14s var(--s), opacity .14s var(--s);
+}
+.choose .chev { position: absolute; right: 8px; width: 14px; height: 14px; stroke-width: 2; pointer-events: none; transition: opacity .14s var(--s) }
+/* With nothing to choose from it is a plain value. */
+.choose.none .chev { opacity: 0 }
+.choose.none select { padding-right: 8px }
 .migration select option { color: CanvasText; background: Canvas }
-.migration input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent) }
-.migration .notice { color: var(--ink); padding: 10px 12px; border-radius: 10px; background: var(--hover) }
+.migration input {
+  appearance: none; display: grid; place-items: center; width: 20px; height: 20px; margin: 0; border-radius: 6px;
+  box-shadow: inset 0 0 0 1.5px var(--control); transition: background-color .2s var(--s), box-shadow .2s var(--s), opacity .14s var(--s);
+}
+.migration input:checked { background: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent) }
+/* The check is drawn from its short end, as it is in the lists. */
+.migration input::before {
+  content: ""; width: 14px; height: 14px; background: var(--on-accent); clip-path: inset(0 100% 0 0); transition: clip-path .28s var(--s);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center/contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center/contain no-repeat;
+}
+.migration input:checked::before { clip-path: inset(0) }
+.migration label.reference { transition: color .14s var(--s), border-color .28s var(--s) }
+.migration label.reference:has(:disabled) { color: var(--muted) }
+.migration .notice { color: var(--ink); padding: 10px 12px; border-radius: 8px; background: var(--hover) }
+.migration .notice.ghosted { white-space: normal }
 .migration button span:last-child { color: var(--accent); font-size: 14px }
 .import-actions { display: flex; justify-content: flex-end; gap: 6px; margin: 16px 0 }
-.import-actions button { padding: 7px 12px; border-radius: 9px; font-weight: 500; color: var(--muted) }
+.import-actions button { height: 34px; padding: 0 12px; border-radius: 8px; font-weight: 500; color: var(--muted) }
 .import-actions .commit { background: var(--accent); color: var(--on-accent) }
 .migration :disabled { opacity: .55 }
 @media (hover: hover) and (pointer: fine) {
-  .migration button:not(:disabled):hover { background: var(--hover); color: var(--ink) }
+  .migration :is(.import-actions button, select):not(:disabled):hover { background: var(--hover); color: var(--ink) }
+  .migration button.reference:not(:disabled):hover span:last-child { color: var(--wave) }
+  .migration label:hover input:not(:disabled, :checked) { box-shadow: inset 0 0 0 1.5px var(--ink) }
+  .command-search button:hover { background: var(--hover); color: var(--ink) }
   .import-actions .commit:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); color: var(--on-accent) }
 }
 /* A row that opens sinks into the sheet: a tray, a little wider than its line. */
@@ -112,6 +142,8 @@
 .row.open::before { opacity: 1 }
 .row.open, .row:has(+ .row.open) { border-color: transparent }
 .set section > .row:last-child { border-bottom: 0 }
+/* Solid paper has no clarity to set, and the row above it is the last one then. */
+.row:has(+ .row[hidden]:last-child) { border-color: transparent }
 .line, .choice {
   display: grid; grid-template-columns: var(--ic) minmax(0, 1fr) auto; align-items: center; gap: var(--gap);
   width: 100%; text-align: left; font: var(--fw) 15px/20px var(--fu); color: var(--ink);
@@ -152,20 +184,31 @@
 .set .inks .opt[aria-checked=true] { color: var(--ink) }
 .set .inks .sw { width: 42px; height: 42px }
 .set .inks .k { font-size: 20px; line-height: 26px }
+/* Light and dark as small windows: a rail with a few tabs, and a page. */
+.looks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 4px 4px 16px calc(var(--ic) + var(--gap)) }
+.looks i { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; background: var(--rail) }
+.looks .light { --rail: var(--light-sidebar); --page: var(--light-raised); --word: var(--light-ink); --here: var(--light-accent) }
+.looks .dark { --rail: var(--dark-sidebar); --page: var(--dark-raised); --word: var(--dark-ink); --here: var(--dark-accent) }
+.looks .light + .dark { clip-path: polygon(58% 0, 100% 0, 100% 100%, 42% 100%) }
+.looks i::before { content: ""; position: absolute; inset: 5px 5px 5px 32%; border-radius: 5px; background: var(--page); box-shadow: 0 0 0 .75px color-mix(in srgb, var(--word) 14%, transparent), 0 1px 3px color-mix(in srgb, #000 12%, transparent) }
+.looks i::after { content: ""; position: absolute; left: 7px; top: 11px; width: calc(32% - 14px); height: 4px; border-radius: 2px; background: var(--here); box-shadow: 0 9px color-mix(in srgb, var(--word) 26%, transparent), 0 18px color-mix(in srgb, var(--word) 26%, transparent) }
 /* The backgrounds as small views, and the marks for a new tab. */
 .places { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 4px 4px 16px calc(var(--ic) + var(--gap)) }
 .scenes { display: contents }
 .set .tile { display: grid; justify-items: center; gap: 8px; padding: 0; border-radius: 10px; font: var(--fw) 13px/18px var(--fu); color: var(--muted); white-space: nowrap }
 .set .tile[aria-checked=true] { color: var(--ink) }
-.places .view { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 8 / 5; border-radius: 10px; background: light-dark(#1b233a12, #ffffff14); box-shadow: 0 0 0 0 var(--accent); transition: box-shadow .2s var(--s) }
+:is(.places, .looks) .view { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 8 / 5; border-radius: 10px; background: light-dark(#1b233a12, #ffffff14); box-shadow: 0 0 0 0 var(--accent); transition: box-shadow .2s var(--s) }
 .places canvas { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; opacity: 0; transition: opacity .24s var(--s) }
 .places canvas.there { opacity: 1 }
-.places .view::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 .75px light-dark(#1b233a2e, #ffffff2e) }
-.places [aria-checked=true] .view { box-shadow: 0 0 0 2px var(--raised), 0 0 0 4px var(--accent) }
+:is(.places, .looks) .view::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 .75px light-dark(#1b233a2e, #ffffff2e) }
+:is(.places, .looks) [aria-checked=true] .view { box-shadow: 0 0 0 2px var(--raised), 0 0 0 4px var(--accent) }
 .places .ck { display: none }
+/* The keyboard thickens the ring of a view, and draws no second box around its name. */
+.set :is(.places, .looks) .tile:focus-visible { outline: 0 }
+:is(.places, .looks) .tile:focus-visible .view { outline: 2px solid var(--focus); outline-offset: 4px }
 /* What concerns one's own picture has the row below to itself. */
 .places .add { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; height: 32px; margin: 0 -8px -8px; padding: 0 8px; border-radius: 8px; font: var(--fw) 13px/20px var(--fu); color: var(--muted) }
-.places .add svg { width: 16px; height: 16px; stroke-width: 1.75 }
+.places .add svg { width: 16px; height: 16px }
 .places.own .add, .places:not(.own) .acts { display: none }
 .places .acts { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-content: center; gap: 4px; margin-bottom: 26px }
 .places .acts button { height: 32px; padding: 0 8px; border-radius: 8px; font: var(--fw) 13px/20px var(--fu); color: var(--muted) }
@@ -173,6 +216,7 @@
 .set .glyphs .tile { position: relative; gap: 8px; padding: 12px 0 8px; border-radius: 8px }
 .glyphs .mark { width: 22px; height: 22px }
 .glyphs .mark svg { width: 22px !important; height: 22px }
+.glyphs .mark svg[data-i] { stroke-width: 1.5 }
 /* An empty place still shows that it can be chosen. */
 .glyphs .mark:empty { display: grid }
 .glyphs .mark:empty::before { content: ""; width: 12px; height: 1.5px; border-radius: 1px; background: var(--faint) }
@@ -246,12 +290,13 @@
   /* When it gets tight the value is cut, never the name. */
   .line { grid-template-columns: var(--ic) auto minmax(0, 1fr) }
   .line .value { justify-self: stretch; justify-content: end }
-  .line .value:not(:has(.sw)) { display: block; overflow: hidden; text-align: right; white-space: nowrap; text-overflow: ellipsis }
+  .line .value { white-space: nowrap }
+  .line .value:not(:has(.sw, .mark)) { display: block; overflow: hidden; text-align: right; white-space: nowrap; text-overflow: ellipsis }
   .toc i { display: none }
   .set .inks { grid-template-columns: repeat(3, 1fr) }
   .places { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .glyphs { --cols: 4; --rows: 2 }
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(.toc i, .choices, .more, .sw, .places .view, .places canvas, .hues .dab, .ck path, [data-row=side]), .choices::before, .glyphs::before { transition: none !important }
+  :is(.toc i, .choices, .more, .sw, .places .view, .looks .view, .places canvas, .hues .dab, .ck path, [data-row=side]), .choices::before, .glyphs::before { transition: none !important }
 }

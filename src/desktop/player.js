@@ -51,7 +51,7 @@ const player = (() => {
     now = sound;
     const title = sound.title || hostOf(sound.url);
     drawMark(mark, sound, false);
-    if (label.textContent !== title) label.textContent = title;
+    reword(label, title);
     label.title = title;
     say(jump, "Go to " + title);
     say(toggle, sound.playing ? "Pause" : "Play");

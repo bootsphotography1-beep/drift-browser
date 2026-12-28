@@ -5,6 +5,15 @@ function commandReference(part) {
   part.querySelector("h2").textContent = "Commands & shortcuts";
   const search = el(`<label class="command-search">${glyph("search").outerHTML}<input type="search" aria-label="Search commands and shortcuts" placeholder="Search commands or keys" autocomplete="off" spellcheck="false"></label>`);
   const input = search.querySelector("input");
+  const wipe = button("Clear search", () => {
+    input.value = "";
+    input.oninput();
+    input.focus({ preventScroll: true });
+  });
+  wipe.type = "button";
+  wipe.tabIndex = -1; // Escape does the same
+  wipe.append(glyph("close"));
+  search.append(wipe);
   const empty = text("p", "No matching commands. Try a key or a different name.");
   empty.setAttribute("role", "status");
   part.append(search);
@@ -51,39 +60,39 @@ function commandReference(part) {
   group("Tabs & folders", "folder", [
     ["New tab", "Mod T", "open", "plus"], ["Close tab or popup", "Mod W", "", "close"],
     ["Reopen closed tab", "@Palette", "restore", "undo-2"],
-    ["Select an open tab", "@Palette"], ["Pin or unpin tab", "@Palette", "pinned tabs", "pin"],
-    ["Close all unpinned tabs", "@Palette"],
+    ["Select an open tab", "@Palette", "", "history"], ["Pin or unpin tab", "@Palette", "pinned tabs", "pin"],
+    ["Close all unpinned tabs", "@Palette", "", "close"],
     ["Create folder", "@Palette", "", "folder-plus"], ["Pin folder", "@Palette", "pinned", "pin"],
-    ["Unpin, rename or delete folder", "@Folder menu"],
-    ["Move into or out of folder", "@Tab menu"], ["Expand or collapse folder", "@Folder name"],
-    ["Keep folder name", "Enter"], ["Cancel rename or drag", "Esc"],
+    ["Unpin, rename or delete folder", "@Folder menu", "", "pencil"],
+    ["Move into or out of folder", "@Tab menu"], ["Expand or collapse folder", "@Folder name", "", "folder-open"],
+    ["Keep folder name", "Enter", "", "check"], ["Cancel rename or drag", "Esc", "", "close"],
   ]);
   group("Split View", "split", [
     ["Open or exit Split View", "Mod D", "split screen toggle"],
-    ["Split with another tab", "@Palette"], ["Take pane out of split", "@Palette", "unsplit"],
-    ["Swap panes", "@Pane menu"], ["Switch to horizontal or vertical", "@Pane menu", "stack"],
-    ["Unsplit or close pane", "@Pane menu"], ["Move pane from its handle", arrows, "arrow keys"],
+    ["Split with another tab", "@Palette"], ["Take pane out of split", "@Palette", "unsplit", "square"],
+    ["Swap panes", "@Pane menu", "", "arrow-left-right"], ["Switch to horizontal or vertical", "@Pane menu", "stack", "rows-2"],
+    ["Unsplit or close pane", "@Pane menu", "", "close"], ["Move pane from its handle", arrows, "arrow keys"],
     ["Resize at divider", arrows, "arrow keys"], ["Center divider", "@Double-click"],
   ]);
   group("Containers", "layers", [
-    ["New container", "@Palette", "create"], ["Switch container", "@Palette"],
+    ["New container", "@Palette", "create", "plus"], ["Switch container", "@Palette"],
     ["Move tab to container and reload", "@Palette"],
-    ["Rename, recolor or delete container", "@Settings", "edit"],
+    ["Rename, recolor or delete container", "@Settings", "edit", "pencil"],
     ["Switch in top bar", "← →", "arrow keys"], ["Open top bar menu", "↓"],
     ["Open sidebar container menu", "↑ ↓"],
   ]);
   group("Sidebar & appearance", "sidebar", [
     ["Toggle sidebar", "Mod S", "hide dock show change sidebar mode"],
     ["Float sidebar or make room for it", "@Palette", "overlay push"],
-    ["Move tabs to top or side", "@Palette"], ["Use solid paper or frosted glass", "@Palette"],
+    ["Move tabs to top or side", "@Palette", "", "panels-top-left"], ["Use solid paper or frosted glass", "@Palette", "", "blend"],
     ["Change ink", "@Palette", Object.values(THEMES).map(t => t.name + " " + t.gloss).join(" "), "droplet"],
     ["Open Settings", "Mod ,", "preferences", "settings"],
-    ["Replay setup", "@Palette", "onboarding"], ["Import from another browser", "@Settings"],
+    ["Replay setup", "@Palette", "onboarding", "rotate-ccw"], ["Import from another browser", "@Settings", "", "globe"],
     ["Quit floe", "Mod Q", "exit", "close"],
   ]);
   group("Downloads & media", "download", [
-    ["Open downloads", "Mod J"], ["Cancel, open or show file", "@Downloads", "folder finder explorer"],
-    ["Clear completed downloads", "@Downloads"],
+    ["Open downloads", "Mod J"], ["Cancel, open or show file", "@Downloads", "folder finder explorer", "external-link"],
+    ["Clear completed downloads", "@Downloads", "", "check"],
     ["Go to playing tab", "@Mini player", "", "sound"],
     ["Play or pause", "@Mini player", "", "play"], ["Next track", "@Mini player", "skip", "next"],
     ["Mute or unmute", "@Mini player", "", "sound"],
@@ -108,7 +117,10 @@ function commandReference(part) {
     for (const { list, items } of groups) {
       for (const { row, keys, match } of items)
         row.hidden = /^mod(?: |$)/.test(query) ? !keys.startsWith(query) : !terms.every(term => match.includes(term));
-      list.hidden = items.every(item => item.row.hidden);
+      // The last row that can be seen has no line under it.
+      const last = items.findLast(item => !item.row.hidden);
+      for (const item of items) item.row.classList.toggle("last", item === last);
+      list.hidden = !last;
     }
     empty.hidden = groups.some(group => !group.list.hidden);
     settings.scrollTop = 0;

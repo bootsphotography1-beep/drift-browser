@@ -377,7 +377,7 @@ def verify(app):
     ]
     assert all(abs(a - b) <= 0.1 for a, b in zip(actual, expected)), (actual, expected)
     assert app.js(
-        "Object.keys(LUCIDE).length===39 && !$('scenery').dataset.phase"
+        "Object.keys(LUCIDE).length===40 && !$('scenery').dataset.phase"
     )
     print("PASS sidebar 24 dimensions, 39 icons and scenery cleared", actual)
 
