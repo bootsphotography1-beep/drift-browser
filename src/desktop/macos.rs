@@ -598,57 +598,91 @@ fn answer(chrome: &WebView) -> Result<()> {
     Ok(())
 }
 
-/// WebKit offers passkeys to pages even where it cannot use them. For a browser
-/// that needs the entitlement below, which Apple grants on request and which
-/// takes a provisioning profile. Without it every request fails, and a page
-/// that believed the offer, such as Google's second step, is stuck with an error
-/// about Bluetooth. Such a build tells pages that it has no passkeys, and they
-/// ask for something else. Empty once floe is signed with the entitlement.
-pub fn passkeys() -> &'static str {
-    if entitled(PASSKEYS) {
-        ""
-    } else {
-        include_str!("passkeys.js")
+// WebKit owns WebAuthn, including frame policy, RP validation and the system
+// verification sheet. This manager only controls browser access to platform
+// credentials. Its state must never decide which DOM APIs a page can call.
+const PASSKEYS: &str = "com.apple.developer.web-browser.public-key-credential";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Access {
+    Unprovisioned,
+    Unavailable,
+    Authorized,
+    Denied,
+    Undecided,
+}
+
+fn request_passkey_access() -> Access {
+    use objc2::runtime::AnyClass;
+    #[link(name = "AuthenticationServices", kind = "framework")]
+    extern "C" {}
+    if !entitled(PASSKEYS) {
+        return Access::Unprovisioned;
+    }
+    let Some(class) = AnyClass::get(c"ASAuthorizationWebBrowserPublicKeyCredentialManager") else {
+        return Access::Unavailable;
+    };
+    // ASAuthorizationWebBrowserPublicKeyCredentialManagerAuthorizationState
+    // is an NSInteger in the macOS 13.3+ public SDK.
+    unsafe {
+        let manager: Retained<AnyObject> = msg_send![class, new];
+        let state: isize = msg_send![&*manager, authorizationStateForPlatformCredentials];
+        match state {
+            0 => Access::Authorized,
+            1 => Access::Denied,
+            2 => {
+                let held = manager.clone();
+                let answered = RcBlock::new(move |_: isize| {
+                    let _ = &held;
+                });
+                let _: () =
+                    msg_send![&*manager, requestAuthorizationForPublicKeyCredentials: &*answered];
+                Access::Undecided
+            }
+            _ => Access::Unavailable,
+        }
     }
 }
 
-const PASSKEYS: &str = "com.apple.developer.web-browser.public-key-credential";
-
-/// With the entitlement WebKit does the rest, once the person has let floe use
-/// their passkeys. macOS asks them in a dialog of its own, one time. Without the
-/// entitlement nothing is asked, because the answer could only be no.
 pub fn ask_for_passkeys() {
-    use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
-    #[link(name = "AuthenticationServices", kind = "framework")]
-    extern "C" {}
-    /// `ASAuthorizationWebBrowserPublicKeyCredentialManagerAuthorizationStateNotDetermined`
-    const NOT_DETERMINED: isize = 2;
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        if !entitled(PASSKEYS) {
-            return;
-        }
-        // The class is there from macOS 13.3.
-        let Some(class) = AnyClass::get(c"ASAuthorizationWebBrowserPublicKeyCredentialManager")
-        else {
-            return;
-        };
-        // Both calls and their types are those of the framework's public header.
-        unsafe {
-            let manager: Retained<AnyObject> = msg_send![class, new];
-            let state: isize = msg_send![&*manager, authorizationStateForPlatformCredentials];
-            if state != NOT_DETERMINED {
-                return;
-            }
-            // The manager has to live until the dialog is answered.
-            let held = manager.clone();
-            let answered = RcBlock::new(move |_: isize| {
-                let _ = &held;
-            });
-            let _: () =
-                msg_send![&*manager, requestAuthorizationForPublicKeyCredentials: &*answered];
+        request_passkey_access();
+    });
+}
+
+/// Only the trusted browser UI can invoke this. Opening Safari starts a
+/// separate session. Even the URL could contain a one-time code or state.
+pub fn passkey_help(chrome: &WebView) -> Result<()> {
+    use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSWorkspace};
+    use objc2_foundation::NSURL;
+    let main = MainThreadMarker::new().ok_or("Expected main thread")?;
+    let window = chrome.webview().window().ok_or("Missing browser window")?;
+    let reason = match request_passkey_access() {
+        Access::Unprovisioned => "This build of floe needs Apple's browser entitlement to use passkeys and security keys.",
+        Access::Unavailable => "This version of macOS cannot report browser passkey access.",
+        Access::Denied => "macOS has denied floe access to platform passkeys. Check passkey access in System Settings.",
+        Access::Undecided => return Ok(()), // macOS is asking for permission.
+        Access::Authorized => "macOS allows floe to use platform passkeys. Choose the passkey option on the site and follow the system prompt.",
+    };
+    let text = NSString::from_str;
+    let alert = NSAlert::new(main);
+    alert.setMessageText(&text("Passkeys in floe"));
+    alert.setInformativeText(&text(&format!(
+        "{reason}\n\nTo stay in floe, choose another sign-in method if needed. \
+         To use a passkey in Safari, start again from the original website. \
+         Your address and session stay in floe."
+    )));
+    alert.addButtonWithTitle(&text("Stay in floe"));
+    alert.addButtonWithTitle(&text("Open Safari"));
+    let answered = RcBlock::new(move |choice: isize| {
+        if choice == NSAlertSecondButtonReturn {
+            let app = NSURL::fileURLWithPath_isDirectory(&text("/Applications/Safari.app"), true);
+            NSWorkspace::sharedWorkspace().openURL(&app);
         }
     });
+    alert.beginSheetModalForWindow_completionHandler(&window, Some(&answered));
+    Ok(())
 }
 
 fn entitled(name: &str) -> bool {
@@ -692,7 +726,7 @@ fn entitled(name: &str) -> bool {
 fn a_test_binary_has_no_entitlement_for_passkeys() {
     assert!(!entitled(PASSKEYS));
     ask_for_passkeys(); // asks nothing
-    assert!(passkeys().contains("PublicKeyCredential"));
+    assert_eq!(request_passkey_access(), Access::Unprovisioned);
 }
 
 #[derive(Default)]

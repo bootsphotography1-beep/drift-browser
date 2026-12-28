@@ -513,8 +513,7 @@ mod native {
                 .with_webview_configuration(config.into())
                 .with_user_agent(platform::desktop())
                 // Only then does wry turn a response into a download. Desk decides.
-                .with_download_started_handler(|_, _| false)
-                .with_initialization_script_for_main_only(platform::passkeys(), false);
+                .with_download_started_handler(|_, _| false);
             let built = dress(builder, id, &me.proxy).build_as_child(&Anchor(content.clone()))?;
             platform::verify_store(&built, me.profile)?;
             let from = Origin {
@@ -576,7 +575,6 @@ mod native {
                 .with_user_agent(platform::desktop())
                 // Only then does wry turn a response into a download. Desk decides.
                 .with_download_started_handler(|_, _| false)
-                .with_initialization_script_for_main_only(platform::passkeys(), false)
                 .with_bounds(Rect {
                     position: LogicalPosition::new(0., 0.).into(),
                     size: LogicalSize::new(size.width.max(1.), size.height.max(1.)).into(),

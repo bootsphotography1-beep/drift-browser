@@ -1,9 +1,23 @@
 <title>Fields</title><style>*{margin:0}input,p{display:block;width:300px;height:50px;box-sizing:border-box}</style>
 <input id=plain><input id=secret type=password><input id=own><p id=words>Drift ice moves with wind and current.</p>
 <script>
-let keys = [], undone = 0, passkey = "";
+let keys = [], undone = 0;
 addEventListener("keydown", e => e.metaKey && keys.push((e.shiftKey ? "shift " : "") + e.key.toLowerCase()));
 // Like an editor that keeps a history of its own.
 own.onkeydown = e => { if (e.metaKey && e.key === "z") { e.preventDefault(); undone++; } };
-navigator.credentials.get({ publicKey: { challenge: new Uint8Array(16) } }).then(() => passkey = "given", e => passkey = e.name);
+// An unrelated RP must never reach a credential prompt. Keep even test
+// credentials out of the probe and return only names of exceptions.
+const nativeKeys = isSecureContext && typeof PublicKeyCredential === "function" &&
+  ["get", "create"].every(k => Function.prototype.toString.call(navigator.credentials[k]).includes("[native code]"));
+let rejected = [];
+if (nativeKeys) {
+  const id = "unrelated.invalid", challenge = crypto.getRandomValues(new Uint8Array(32));
+  const result = request => request.then(() => "unexpected", e => e.name);
+  Promise.all([
+    result(navigator.credentials.get({ publicKey: { challenge, rpId: id } })),
+    result(navigator.credentials.create({ publicKey: { challenge, rp: { name: "test", id },
+      user: { id: new Uint8Array(8), name: "test", displayName: "test" },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }] } })),
+  ]).then(names => rejected = names);
+}
 </script>

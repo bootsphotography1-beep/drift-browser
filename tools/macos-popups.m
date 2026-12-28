@@ -274,9 +274,9 @@ static void fields(WKWebView *view, NSString *place) {
     command(view, @"v", NO); check(view, @"own.value==='new'");
     command(view, @"z", NO); check(view, @"undone===1");
     expect(@"the menu leaves a handled key alone", [js(view, @"own.value") isEqual:@"new"]);
-    // This build may not use passkeys, so no page hears that it can.
-    check(view, @"passkey==='NotSupportedError' && !('PublicKeyCredential' in window)");
-    printf("PASS edit keys and no passkeys in %s\n", place.UTF8String);
+    // WebKit can deny the entire context before checking the individual RP.
+    check(view, @"nativeKeys && rejected.length===2 && rejected.every(e=>['SecurityError','NotAllowedError'].includes(e))");
+    printf("PASS edit keys, native WebAuthn and refused unrelated RP in %s\n", place.UTF8String);
 }
 static void pose(void) {
     onMain(^{
@@ -287,6 +287,7 @@ static void pose(void) {
     });
 }
 static void editing(WKWebView *chrome) {
+    check(chrome, @"showPasskeyHelp('https://auth.openai.com/') && showPasskeyHelp('https://example.org/passkey') && !showPasskeyHelp('https://example.org/?next=login') && !showPasskeyHelp('http://auth.openai.com/') && commandRows('passkey').some(row=>row[1]==='passkeys')");
     onMain(^{
         board = [NSPasteboard pasteboardWithUniqueName];
         Class boards = object_getClass(NSPasteboard.class);
@@ -405,6 +406,33 @@ static void pictures(WKWebView *chrome) {
     expect(@"text of the page can be marked", [words isEqual:@"Paragraph"]);
     expect(@"text inside a picture cannot be marked", [found isEqual:@[@"", @""]]);
     printf("PASS no Live Text over pictures\n");
+}
+
+// Public page only, in the probe's temporary store. Never initiate a sign-in.
+static void passkeys(WKWebView *chrome) {
+    js(chrome, @"send({go:'https://auth.openai.com/'});0");
+    __block WKWebView *page;
+    until(@"the OpenAI HTTPS page", ^BOOL {
+        page = find(mainWindow, ^BOOL(WKWebView *v) {
+            return [v.URL.host isEqual:@"auth.openai.com"] && [v.URL.scheme isEqual:@"https"] && !v.loading;
+        });
+        return page != nil;
+    });
+    check(page, @"location.origin==='https://auth.openai.com' && isSecureContext && typeof PublicKeyCredential==='function' && ['get','create'].every(n=>Function.prototype.toString.call(navigator.credentials[n]).includes('[native code]'))");
+    js(page, @"Promise.all([PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(),PublicKeyCredential.isConditionalMediationAvailable()]).then(x=>window.probeCaps=x);0");
+    check(page, @"Array.isArray(window.probeCaps)");
+    printf("PASS native WebAuthn on auth.openai.com, platform %d, conditional %d\n",
+        [js(page, @"probeCaps[0]===true") boolValue], [js(page, @"probeCaps[1]===true") boolValue]);
+    check(chrome, @"!$('passkeys').hidden");
+    js(chrome, @"$('passkeys').click();0");
+    until(@"passkey help sheet", ^BOOL { return mainWindow.attachedSheet != nil; });
+    onMain(^{
+        NSWindow *sheet = mainWindow.attachedSheet;
+        expect(@"the default action keeps the session here", [sheet.defaultButtonCell.title isEqual:@"Stay in floe"]);
+        [sheet.defaultButtonCell performClick:nil];
+    });
+    until(@"help closes", ^BOOL { return mainWindow.attachedSheet == nil; });
+    printf("PASS passkey help opens and stays in floe\n");
 }
 
 static void live(WKWebView *chrome) {
@@ -653,6 +681,7 @@ __attribute__((constructor)) static void begin(void) {
     whenReady(^(WKWebView *chrome) {
         method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(occlusionState)), (IMP)maybeCovered);
         NSString *mode = NSProcessInfo.processInfo.environment[@"FLOE_LIVE"];
+        if ([mode isEqual:@"passkeys"]) { passkeys(chrome); fflush(stdout); _exit(0); }
         if ([mode isEqual:@"pictures"]) { pose(); pictures(chrome); fflush(stdout); _exit(0); }
         if ([mode isEqual:@"audio"]) { audio(chrome); fflush(stdout); _exit(0); }
         panes(chrome);

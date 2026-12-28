@@ -91,6 +91,9 @@ else
     codesign --force --sign - "$app"
 fi
 codesign --verify --strict "$app"
+if [ -z "${FLOE_PROFILE:-}" ]; then
+    echo "Passkeys: this build lacks Apple's browser entitlement ($passkeys). See docs/architecture.md." >&2
+fi
 if [ "${2:-}" = --install ]; then
     app_path=/Applications/floe.app
     if [ -L "$app_path" ] || { [ -e "$app_path" ] && [ "$(plutil -extract CFBundleIdentifier raw "$app_path/Contents/Info.plist")" != "$name" ]; }; then
