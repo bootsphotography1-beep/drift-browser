@@ -48,6 +48,8 @@ Start typing in the sidebar, New Tab or the command palette to find visited page
 
 **Settings → Commands** lists keyboard shortcuts and where to find actions that use a menu. Search by name, key combination or function.
 
+**Settings → Security** shows how a request travels from a click to a website and back, what floe does at each step and what it cannot hide. Click a step or use the arrow keys.
+
 ### Bring data into a container
 
 Switch to the destination container and open **Settings → Import**. Pick a local Chrome, Safari, Arc, Brave, Edge or Firefox profile, select bookmarks or history, then choose **Import selected**. Arc’s saved sidebar appears separately when available. floe reads SQLite data from temporary copies. If the source keeps changing or denies access, close it and scan again. For Safari on macOS, allow floe under **System Settings → Privacy & Security → Full Disk Access** and reopen floe, or choose an exported bookmarks HTML file.

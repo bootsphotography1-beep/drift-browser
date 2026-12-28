@@ -29,9 +29,12 @@ const SECTIONS = [
   ["browsing", "Browsing", ["tabs", "side", "search"]],
   ["boxes", "Containers", []],
   ["setup", "Setup", ["heard"]],
+  ["security", "Security", []],
   ["commands", "Commands", []],
   ["import", "Import", []],
 ];
+// These open on their own instead of as a part of the long page.
+const PAGES = ["security", "commands", "import"];
 const lineOf = (icon, name, value = "", opens = true) =>
   `<button type="button" class="line"${opens ? ' aria-expanded="false"' : ""}><span class="ic">${icon}</span><span class="name">${name}</span><span class="value">${value}</span></button>`;
 const rowOf = (key, line, more) =>
@@ -89,7 +92,7 @@ const settings = el(`<div class="set"><div class="in">
   ([id, name]) => `<button type="button" data-to="${id}">${name}</button>`,
 ).join("")}</div></nav>
 <div class="body">${SECTIONS.map(
-  ([id, name, keys]) => `<section data-section="${id}" aria-labelledby="set-${id}"${["commands","import"].includes(id) ? " hidden" : ""}><h2 id="set-${id}">${name}</h2>${keys
+  ([id, name, keys]) => `<section data-section="${id}" aria-labelledby="set-${id}"${PAGES.includes(id) ? " hidden" : ""}><h2 id="set-${id}">${name}</h2>${keys
     .map((k) => {
       const [icon, label, list] = PICKS[k];
       return rowOf(
@@ -193,10 +196,10 @@ function openRow(row, open = !row.classList.contains("open")) {
 }
 let openPage = "";
 function settingsPart(id) {
-  const separate = id === "commands" || id === "import";
+  const separate = PAGES.includes(id);
   for (const section of settings.querySelectorAll("section")) {
     const key = section.dataset.section;
-    section.hidden = separate ? key !== id : key === "commands" || key === "import" || (key === "boxes" && !state.containers);
+    section.hidden = separate ? key !== id : PAGES.includes(key) || (key === "boxes" && !state.containers);
   }
   // Another page of Settings comes in as one. The long page only scrolls.
   const turned = separate ? id : "";
@@ -211,7 +214,7 @@ function settingsPart(id) {
     if (id === "commands") {
       commandReference(part);
       part.querySelector("input").focus({ preventScroll: true });
-    } else importPanel.detect();
+    } else if (id === "import") importPanel.detect();
   } else {
     settings.scrollTo({ top: part.offsetTop - settings.querySelector("section").offsetTop, behavior: reduced() ? "auto" : "smooth" });
   }
@@ -241,7 +244,11 @@ function here(id) {
   const tabs = [...settings.querySelectorAll(".toc button:not([hidden])")],
     i = Math.max(0, tabs.findIndex((b) => b.dataset.to === id));
   tabs.forEach((b, k) => b.setAttribute("aria-current", k === i));
-  settings.querySelector(".toc").style.setProperty("--i", i);
+  const list = settings.querySelector(".toc"),
+    tab = tabs[i];
+  list.style.setProperty("--i", i);
+  // In a narrow window the list is a strip that may be longer than the page.
+  if (list.scrollWidth > list.clientWidth) list.scrollLeft = tab.offsetLeft - (list.clientWidth - tab.offsetWidth) / 2;
 }
 function follow() {
   const far = settings.scrollHeight - settings.clientHeight,

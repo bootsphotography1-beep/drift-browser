@@ -4107,6 +4107,122 @@ def migration(exe, _url):
             app.cleanup()
 
 
+def security(exe, url):
+    """Settings, "How we secure your data": steps, pauses, layout and pictures."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None)
+        j = app.js
+        picked = "[...document.querySelectorAll('.hop[role=tab]')].findIndex(n=>n.ariaSelected==='true')"
+
+        def move(x, y):
+            app.rpc("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+
+        def fits():
+            # Nothing leaves its place, and no two labels of the route meet.
+            return j("""(()=>{const box=n=>n.getBoundingClientRect(),r=box(document.querySelector('.route')),
+              all=[...document.querySelectorAll('.route :is(.tag,.zone,.node,.pace)'),...document.querySelectorAll('.route .seen')].filter(n=>getComputedStyle(n).opacity!=='0'&&n.offsetWidth);
+              const out=all.filter(n=>box(n).left<r.left-1||box(n).right>r.right+1||box(n).bottom>r.bottom+1).map(n=>n.className+n.textContent);
+              const hit=[];all.forEach((a,i)=>all.slice(i+1).forEach(b=>{const p=box(a),q=box(b);
+                if(p.left<q.right-1&&q.left<p.right-1&&p.top<q.bottom-1&&q.top<p.bottom-1)hit.push([a.textContent,b.textContent])}));
+              return {out,hit,wide:settings.scrollWidth>settings.clientWidth}})()""")
+
+        clean = {"out": [], "hit": [], "wide": False}
+        try:
+            app.attach()
+            j("send('settings')")
+            settings_ready(app)
+            move(5, 5)
+            assert j("security.running") == 0, "runs while it is not shown"
+            click(app, ".set [data-to=security]")
+            assert j("settings.querySelector('[data-section=security] h2').textContent") == "How we secure your data"
+            move(5, 5)
+            app.check("security.running>0")
+            assert j("security.auto") and j(picked) == 0
+            wait_for(lambda: j(picked) == 1, 12)
+            print("PASS hidden until opened, then goes on by itself")
+            x, y = j("(()=>{const r=document.querySelector('.told').getBoundingClientRect();return [r.x+40,r.y+40]})()")
+            move(x, y)
+            app.check("security.running===0")
+            move(5, 5)
+            app.check("security.running>0")
+            print("PASS waits under the pointer")
+            tall = "document.querySelector('.journey').offsetHeight"
+            heights = set()
+            for i in (2, 3, 0, 1):
+                click(app, f"#hop-{i}")
+                app.check(f"{picked}==={i} && !security.auto")
+                assert j("[...document.querySelectorAll('.told>div')].filter(n=>getComputedStyle(n).visibility==='visible'&&!n.inert).length") == 1
+                time.sleep(0.4)
+                assert fits() == clean, fits()
+                heights.add(j(tall))
+            assert len(heights) == 1, heights
+            key(app, "ArrowRight", 39)
+            app.check(f"{picked}===2 && document.activeElement.id==='hop-2'")
+            key(app, "Home", 36)
+            app.check(f"{picked}===0")
+            key(app, "ArrowLeft", 37)
+            app.check(f"{picked}===3")
+            print("PASS four steps by click and keyboard, nothing overlaps or moves the page")
+            click(app, ".pace")
+            app.check("security.auto")
+            click(app, ".pace")
+            app.check("!security.auto && security.running===0")
+            click(app, ".set [data-to=look]")
+            settings_ready(app)
+            click(app, ".set [data-to=security]")
+            print("PASS pause, play and return")
+            for tone in ("light", "dark"):
+                j(f"choose('appearance','{tone}')")
+                app.check(f"state.prefs.appearance==='{tone}' && !wiping")
+                time.sleep(1.2)
+                for i in range(4):
+                    j(f"security.show({i},true)")
+                    time.sleep(0.4)
+                    app.snap(f"target/security-{tone}-{i + 1}")
+                j("security.show(2)")
+                for n in range(3):
+                    time.sleep(0.7)
+                    app.snap(f"target/security-{tone}-moving-{n + 1}")
+                j("settings.scrollTop=1e4")
+                time.sleep(0.2)
+                app.snap(f"target/security-{tone}-limits")
+                j("settings.scrollTop=0")
+            # Text on the sheet, in every ink and tone, on glass and on paper.
+            for glass, tone in (("1", "dark"), ("0", "light")):
+                j(f"choose('appearance','{tone}')")
+                app.check(f"state.prefs.appearance==='{tone}' && !wiping")
+                j(f"choose('glass','{glass}')")
+                for ink in j("Object.keys(THEMES)"):
+                    j(f"choose('theme','{ink}')")
+                    app.check(f"state.prefs.theme==='{ink}' && !wiping")
+                    time.sleep(0.1)
+                    app.snap(f"target/security-{'glass' if glass == '1' else 'paper'}-{ink}")
+            for width in (1000, 620, 420):
+                app.rpc("Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False)
+                time.sleep(0.6)
+                for i in range(4):
+                    j(f"security.show({i},true)")
+                    time.sleep(0.35)
+                    # The smallest window leaves no room beside a docked sidebar: the route scrolls.
+                    assert fits() == clean, (width, i, fits())
+                j("security.show(2,true)")
+                assert j("""(()=>{const b=[...settings.querySelectorAll('.toc button:not([hidden])')].map(n=>n.getBoundingClientRect());
+                  return b.every((r,i)=>!i||r.left>=b[i-1].right-1||r.top>=b[i-1].bottom-1)})()"""), (width, 'section names overlap')
+                app.snap(f"target/security-{width}")
+            app.rpc("Emulation.clearDeviceMetricsOverride")
+            print("PASS inks, materials and widths")
+            app.rpc("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+            app.check("!security.auto && document.querySelector('.pace').hidden")
+            click(app, "#hop-2")
+            app.check(f"{picked}===2")
+            time.sleep(0.2)
+            assert j("security.running===0 && !document.querySelector('.journey').getAnimations({subtree:true}).length")
+            print("PASS reduced motion: steps change, nothing moves")
+            assert not app.errors, app.errors
+        finally:
+            app.cleanup()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", default="target/release/floe.exe")
@@ -4141,6 +4257,7 @@ def main():
     parser.add_argument("--pins", action="store_true")
     parser.add_argument("--sound", action="store_true")
     parser.add_argument("--downloads", action="store_true")
+    parser.add_argument("--security", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
@@ -4149,7 +4266,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (autocomplete, ui, migration, address, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, swipe, pins, sound, downloads)
+        for f in (autocomplete, ui, migration, address, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, swipe, pins, sound, downloads, security)
         if getattr(args, f.__name__)
     ]
     if chosen:
