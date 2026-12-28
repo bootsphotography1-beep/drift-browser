@@ -664,7 +664,6 @@ function renderTabs() {
           ? 1
           : -1;
   listSpace = state.current;
-  if (way || swap) sky.gust(-(way || Math.sign(order.indexOf(state.current) - order.indexOf(before))));
   // 1. where everything is now
   const was = standing(),
     litWas = lit.at,

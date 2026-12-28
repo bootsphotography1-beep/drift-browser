@@ -538,9 +538,9 @@ function drawNow() {
   put(sideMat, { width: wide+"px", top:"0px", transform:shift, visibility: up || (!p && !drawer.target) ? "hidden":"visible" });
   put(topMat, { transform: at2(0, -(HEAD + STRIP) * (1 - t)), visibility: t ? "visible" : "hidden" });
   put(topBar,{transform:up?at2(0,STRIP*t):""});
-  // A new tab looks out on the evening. Settings stand in front of it, and it goes out of focus.
+  // A new tab and the setup look out on the evening. Settings stand in front of it, and it goes out of focus.
   const shows = state.setup ? [] : state.panes.map(id=>state.tabs.find(tab=>tab.id===id)?.url),
-    blank = shows.includes("about:blank");
+    blank = state.setup || shows.includes("about:blank");
   if (blank || !shows.includes("floe:settings")) sky.calm = false;
   else sky.calm = true;
   showScenery(blank || (glass && shows.includes("floe:settings")));

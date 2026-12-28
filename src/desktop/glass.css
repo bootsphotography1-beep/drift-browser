@@ -86,7 +86,7 @@ body:not(.glass) .ice .frost { -webkit-backdrop-filter: none; backdrop-filter: n
 /* ---------- the evening behind a new tab ---------- */
 #scenery {
   /* Only its opacity ever has a transition. It is never scaled, so a new tab
-     cannot zoom. sky.js moves it a few pixels with the pointer. */
+     cannot zoom. sky.js moves its layers a few pixels with the pointer. */
   inset: -28px; transition: opacity 480ms var(--s);
 }
 /* Settings stand in front of the same evening, out of focus. The glass that
@@ -102,9 +102,9 @@ body:not(.glass) .ice .frost { -webkit-backdrop-filter: none; backdrop-filter: n
    with reduced motion. */
 .sky-view { position: absolute; opacity: 0; transition: opacity 240ms var(--s) }
 .sky-view.baked { opacity: 1 }
-.sky-view > *, .sky-dim { position: absolute; pointer-events: none }
+.sky-view > *, .sky-dim, .sky-ink, .sky-finish { position: absolute; pointer-events: none }
 .sky-stars { inset: 0 0 auto; width: 100%; height: 60% }
-.sky-orb { aspect-ratio: 1; border-radius: 50%; translate: -50% -50% }
+.sky-orb { aspect-ratio: 1; border-radius: 50%; transform: translate(-50%, -50%) }
 .sky-glow { inset: 0 }
 .sky-cloud { left: 0; width: 200% }
 .sky-glow + .sky-cloud { top: 2%; height: 30% }
@@ -112,6 +112,14 @@ body:not(.glass) .ice .frost { -webkit-backdrop-filter: none; backdrop-filter: n
 .sky-glow + * + * + .sky-cloud { top: 36%; height: 34% }
 .sky-land { bottom: 0; width: 100% }
 .sky-fog { left: 0; width: 200% }
+.sky-rays { inset: 0; width: 100%; height: 100% }
+/* A soft light that follows the pointer, behind what stands in front. */
+.sky-light { left: -26vmax; top: -26vmax; width: 52vmax; height: 52vmax; opacity: 0 }
+/* The ink in use tints the whole country a little, like a filter on a lens. */
+.sky-ink { inset: 0; opacity: .07; background: var(--wave); transition: background-color 900ms var(--s) }
+/* Darker corners and the grain of film. Both stand still. */
+.sky-finish { inset: 0; background: var(--grain) 0 0 / 192px, radial-gradient(78% 82% at 50% 46%, transparent 58%, #060b1c1f 84%, #060b1c4d) }
+[data-place=custom] > :is(.sky-ink, .sky-finish) { display: none }
 /* They lean around a foot outside the picture. sky.js knows where. */
 .sky-tree { top: 0; left: 0; height: 100% }
 .sky-tree + .sky-tree { left: auto; right: 0 }
@@ -120,10 +128,10 @@ body:not(.glass) .ice .frost { -webkit-backdrop-filter: none; backdrop-filter: n
 [data-place=custom] > .sky-view { display: none }
 #scenery:not([data-place=custom]) > .sky-own { display: none }
 .sky-dim { inset: 0; opacity: 0; transition: opacity 480ms var(--s) }
-.living :is(.sky-cloud, .sky-fog, .sky-tree) { will-change: transform }
-.living .sky-glow { will-change: opacity }
+.living :is(.sky-cloud, .sky-land, .sky-fog, .sky-tree, .sky-light, #air) { will-change: transform, translate }
+.living :is(.sky-glow, .sky-rays) { will-change: opacity, translate }
 #air { position: absolute; inset: 0; width: 100%; height: 100% }
 @media (prefers-reduced-motion: reduce) {
-  #scenery { transition: opacity 160ms; transform: none !important }
-  .sky-view, .sky-dim, .sky-veil { transition: none }
+  #scenery { transition: opacity 160ms }
+  .sky-view, .sky-dim, .sky-ink, .sky-veil { transition: none }
 }

@@ -184,6 +184,11 @@ class App:
         wait_for(lambda: self.js("typeof state === 'object' && !!state"))
         return round(1000 * (time.perf_counter() - self.start), 2)
 
+    def look(self):
+        """Be the window in front. The country stands still in any other one."""
+        self.rpc("Emulation.setFocusEmulationEnabled", enabled=True)
+        self.check("document.hasFocus()")
+
     def rpc(self, method, **params):
         self.seq += 1
         self.ws.send(json.dumps({"id": self.seq, "method": method, "params": params}))
@@ -377,9 +382,9 @@ def verify(app):
     ]
     assert all(abs(a - b) <= 0.1 for a, b in zip(actual, expected)), (actual, expected)
     assert app.js(
-        "Object.keys(LUCIDE).length===40 && !$('scenery').dataset.phase"
+        "Object.keys(LUCIDE).length===45 && !$('scenery').dataset.phase"
     )
-    print("PASS sidebar 24 dimensions, 39 icons and scenery cleared", actual)
+    print("PASS sidebar 24 dimensions, 45 icons and scenery cleared", actual)
 
 
 def stress(app, url, rounds, soak):
@@ -474,12 +479,13 @@ def faces(app, selector):
 def reach_setup(app, watch="0"):
     """Skip the film and wait for the first page. `watch` runs before it comes in."""
     app.attach()
+    app.look()
     app.check("film.playing || !!letterUI.node")
     app.check("film.on")
     app.js(watch)
     app.js("film.cut()")
     app.check("letterUI.open && letterUI.at===0")
-    app.check('!!document.querySelector("#film .land:not(.draft)")')
+    app.check("scenic && !!$('scenery').dataset.phase")
 
 
 def key(app, name, code, text=""):
@@ -531,7 +537,7 @@ def click(app, selector):
 # Every word of the setup, frame by frame: how much of it is seen, with the
 # opacity of everything around it. A word that comes or goes in a single frame
 # is a pop. Time is the clock that animations run on, so a late frame is not
-# taken for one. A page behind a moving mask is brushed in, so it is left out.
+# taken for one. The title of the film is brushed in, so it is left out.
 WORDS = """(()=>{
   const SEEN='#letter,#title,#skip',pops=[];let before=new Map(),last=0,frames=0;
   const look=n=>{let o=1,brushed=false;for(let e=n.parentElement;e&&e!==document.body;e=e.parentElement){
@@ -577,30 +583,53 @@ def swap(app, page, choose, words):
     assert travel < 4 or max(steps) < 0.6 * travel, seen["tail"]
 
 
+# Follows a turn frame by frame: how much of every page and of its glass is seen.
+TURN = """new Promise(done=>{const seen=[],frames=[],sheet=document.querySelector('#letter .sheet'),t0=document.timeline.currentTime;let last=performance.now(),begun=false;
+  (function f(){requestAnimationFrame(()=>{const now=performance.now();frames.push(now-last);last=now;begun||=letterUI.turning;
+    if(begun){const r=sheet.getBoundingClientRect();
+      seen.push({t:document.timeline.currentTime,glass:+getComputedStyle(sheet).getPropertyValue('--on')*(sheet.style.visibility!=='hidden'),
+        at:[r.x,r.y,r.width,r.height].join(),still:[...document.querySelectorAll('#letter .pg')].every(p=>getComputedStyle(p).transform==='none'),
+        pages:[...document.querySelectorAll('#letter .pg')].map(p=>getComputedStyle(p).visibility==='hidden'?0:+getComputedStyle(p).opacity)})}
+    if((begun&&!letterUI.turning)||frames.length>900)done({frames,seen});else f()})})()})"""
+
+
 def setup(exe, url):
-    """The first page, the wind between the pages, three choices, and the last page."""
+    """The first page, calm turns, four choices seen in the country, and the last page."""
+    from PIL import ImageChops, ImageStat
+
     turns = []
 
-    def turn(app, act, to):
-        """Act like a person, then time every frame until the page has settled."""
-        app.js(
-            "window.turning=new Promise(done=>{const a=[];let last=performance.now(),n=0,blew=false;"
-            "(function f(){requestAnimationFrame(t=>{const now=performance.now();a.push(now-last);last=now;"
-            "blew||=leaves.blowing;if((blew&&!leaves.blowing)||++n>400)done([blew,a]);else f()})})()});0"
-        )
+    def turn(app, act, to, still=False):
+        """Act like a person, then look at every frame until the page has settled."""
+        was = app.js("letterUI.at")
+        app.js(f"window.turned={TURN};0")
         act()
-        blew, frames = app.js("turning")
-        assert blew, f"no wind on the way to page {to}"
-        app.check(f"letterUI.at==={to}")
+        out = app.js("turned")
+        seen, frames = out["seen"], out["frames"]
+        app.check(f"letterUI.at==={to} && !letterUI.turning")
         assert app.js(
             "[...document.querySelectorAll('#letter .pg')].filter(p=>getComputedStyle(p).visibility==='visible').length===1"
         )
-        print(
-            "  to page",
-            to,
-            "slowest frames ms",
-            [round(x) for x in sorted(frames[1:])[-3:]],
-        )
+        # One question is gone before the next one comes, and nothing moves.
+        both = [x["pages"] for x in seen if sum(o > 0.01 for o in x["pages"]) > 1]
+        assert not both, both[:3]
+        assert len({x["at"] for x in seen}) == 1 and all(x["still"] for x in seen)
+        assert not app.js("document.querySelector('#leaves,#gale')")
+        leaves, comes = ([x["pages"][k] for x in seen] for k in (was, to))
+        assert all(b <= a + 0.001 for a, b in zip(leaves, leaves[1:])), leaves
+        assert all(b >= a - 0.001 for a, b in zip(comes, comes[1:])), comes
+        took = seen[-1]["t"] - seen[0]["t"]
+        if still:
+            assert took < 420, took
+        else:
+            assert 1000 < took < 1500, took
+            if to != 4 and was != 4:
+                assert min(x["glass"] for x in seen) == 1, "the card stays"
+            # Slow, quick, slow: a third of the way in, little of it has happened.
+            start = next(x["t"] for x, o in zip(seen, comes) if o > 0.002)
+            early = [o for x, o in zip(seen, comes) if x["t"] - start < 130]
+            assert max(early) < 0.25, early
+        print("  to page", to, "in", round(took), "ms, slowest frames ms", [round(x) for x in sorted(frames[1:])[-3:]])
         turns.extend(frames[1:])
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -609,15 +638,53 @@ def setup(exe, url):
             reach_setup(app, WORDS)
             app.check("document.querySelector('.setup-import').hidden")
             j = app.js
-            assert not j("document.querySelector('.poem,.lines,.begin')")
-            assert j("document.querySelector('#say-ink').innerText").startswith("I write in ")
-            drawn = faces(app, "#say-ink")
+            assert j("document.querySelector('#say-place').innerText").startswith("I look out on")
+            drawn = faces(app, "#say-place")
             assert drawn and all(x.startswith("Junicode") for x in drawn), drawn
             assert j("film.paper") <= 0.07, j("film.paper")
-            assert j("document.activeElement.matches('#letter .inks [role=radio]')")
-            time.sleep(0.9)
-            print("PASS setup starts with the ink, with no poem before it")
+            assert j("document.activeElement.matches('#letter .scenes [aria-checked=true]')")
+            time.sleep(1)
+            app.check("[...document.querySelectorAll('#letter .scenes canvas')].filter(c=>c.classList.contains('there')).length===4")
+            print("PASS setup starts with the place, in front of the country itself")
 
+            # What is picked is there at once, behind the card, and fades in.
+            kept = Path(folder) / "floe/preferences.json"
+            for place, name in (("bamboo", "Bamboo Mist"), ("alpine", "Alpine Snow"), ("coast", "Coastal Tide"), ("sakura", "Sakura")):
+                before = shot(app)
+                click(app, f"#letter [data-k=scene][data-v={place}]")
+                app.check(f"$('scenery').dataset.place==='{place}' && state.prefs.scene==='{place}'")
+                app.check("$('scenery').classList.contains('living') && !document.querySelector('.sky-was').width")
+                assert j("document.querySelector('#say-place').textContent") == f"I look out on{name}."
+                assert json.loads(kept.read_text())["scene"] == place
+                time.sleep(0.6)
+                part = (560, 60, 1180, 760)
+                change = sum(ImageStat.Stat(ImageChops.difference(before.crop(part), shot(app).crop(part))).mean)
+                assert change > 30, (place, change)
+            print("PASS four places, each seen behind the card as soon as it is picked")
+
+            # In a dark window the old place stays dark while it goes.
+            j("choose('appearance','dark');daylight.preview(840);0")
+            app.check("isNight() && daylight.now.minute===840")
+            time.sleep(0.8)
+            sky_ = lambda: ImageStat.Stat(shot(app).crop((560, 60, 1180, 760)).convert("L")).mean[0]
+            before = sky_()
+            j("document.querySelector('#letter [data-v=coast]').click();window.held=new Promise(done=>(function f(){const w=document.querySelector('.sky-was'),a=w.getAnimations()[0];a?(a.pause(),a.currentTime=0,done()):requestAnimationFrame(f)})());held")
+            assert abs(sky_() - before) < 4, (before, sky_())
+            j("document.querySelector('.sky-was').getAnimations()[0].play();choose('scene','sakura');choose('appearance','system');daylight.preview(null);0")
+            app.check("$('scenery').dataset.place==='sakura' && !document.querySelector('.sky-was').width")
+            print("PASS the last place leaves without a flash")
+
+            # Rows line up from one question to the next, and corners share a center.
+            lines = j("""(()=>{const box=s=>[...document.querySelectorAll(s)].map(n=>n.getBoundingClientRect()),r=s=>parseFloat(getComputedStyle(document.querySelector(s)).borderRadius),
+              all=box('#letter .rows .opt'),first=box('#letter .rows .opt>:first-child'),sheet=box('#letter .sheet')[0];
+              return {left:new Set(all.map(b=>b.x)).size,right:new Set(all.map(b=>b.right)).size,art:new Set(first.map(b=>b.x)).size,
+                outer:r('#letter .sheet')-(all[0].x-sheet.x)-r('#letter .opt'),inner:r('#letter .opt')-(first[0].x-all[0].x)/1.5-r('#letter .scenes canvas'),
+                top:new Set(box('#letter .rows').map(b=>b.y)).size}})()""")
+            assert lines == {"left": 1, "right": 1, "art": 1, "outer": 0, "inner": 0, "top": 1}, lines
+            print("PASS every row in one column, with corners inside corners")
+
+            turn(app, lambda: click(app, "#letter .next"), 1)
+            assert j("document.activeElement.matches('#letter .inks [aria-checked=true]')")
             named = (
                 "[...document.querySelectorAll('.inks .opt')].every(o=>!/[a-zō]/i.test(o.innerText)"
                 " && o.querySelector('.sw').offsetWidth>0 && /, /.test(o.ariaLabel))"
@@ -638,7 +705,7 @@ def setup(exe, url):
                 assert seen["up"] == 0 and seen["dim"] < 0.4, seen
                 assert seen["copies"] == 1 and seen["left"] == 0, seen
                 assert seen["words"] == [was, kanji], seen
-                assert j("document.querySelector('#say-ink').textContent") == f"I write in {kanji}."
+                assert j("document.querySelector('#say-ink').textContent") == f"I write in{kanji}."
                 print("PASS", ink, kanji, "vertical displacement", seen["up"], "px")
             j("choose('theme','asagi')")
             app.check("state.prefs.theme==='asagi'")
@@ -667,9 +734,8 @@ def setup(exe, url):
             time.sleep(0.6)
             # The blossom has five petals. Every page lights more, the last one all.
             petals = "[...document.querySelectorAll('#letter .steps .blossom path')].map(p=>+p.matches('.on'))"
-            assert j(petals) == [1, 0, 0, 0, 0], j(petals)
-            assert not j("document.querySelector('#letter .steps i')")
-            turn(app, lambda: key(app, "Enter", 13, "\r"), 1)
+            assert j(petals) == [1, 1, 0, 0, 0], j(petals)
+            turn(app, lambda: key(app, "Enter", 13, "\r"), 2)
             assert j(petals) == [1, 1, 1, 0, 0], j(petals)
             swap(app, "tabs", "choose('tabs','top')", ["at the side", "along the top"])
             swap(app, "tabs", "choose('tabs','side')", ["at the side", "along the top"])
@@ -677,33 +743,41 @@ def setup(exe, url):
             for value, test in [("top", "TOP()"), ("side", "!TOP()")]:
                 click(app, f"#letter [data-k=tabs][data-v={value}]")
                 app.check(test)
-            turn(app, lambda: click(app, "#letter .back"), 0)
-            turn(app, lambda: click(app, "#letter .next"), 1)
+            turn(app, lambda: click(app, "#letter .back"), 1)
             turn(app, lambda: click(app, "#letter .next"), 2)
+            # Whoever changes their mind half way sees no jump either.
+            j(f"window.turned={TURN};0")
+            click(app, "#letter .next")
+            time.sleep(0.25)
+            j("letterUI.turn(1);0")
+            time.sleep(0.2)
+            j("letterUI.turn(3);0")
+            seen = j("turned")["seen"]
+            for a, b in zip(seen, seen[1:]):
+                step = max(abs(p - q) for p, q in zip(a["pages"], b["pages"]))
+                assert step < max(0.1, 0.006 * (b["t"] - a["t"])), (a, b)
+                assert sum(o > 0.01 for o in b["pages"]) < 2, b
+            app.check("letterUI.at===3 && !letterUI.turning")
+            print("PASS turned three times in half a second, with no jump")
             assert j(petals) == [1, 1, 1, 1, 0], j(petals)
             app.check("document.activeElement.matches('#letter .clarity input')")
             key(app, "ArrowRight", 39)
             app.check(
                 "state.prefs.clarity===51 && settings.querySelector('.clarity input').value==='51'"
             )
-            # The landscape has a ground of its own, so the surface of the window,
-            # which turns dark as the glass gets frosted, never shows at an edge.
-            for value in (0, 100, 51):
+            for value, word in ((0, "clear"), (100, "frosted"), (51, "51% frosted")):
                 j(f"choose('clarity',{value})")
                 app.check(f"state.prefs.clarity==={value}")
-                assert j(
-                    "(()=>{const f=document.querySelector('#film'),r=f.getBoundingClientRect(),s=getComputedStyle(f);"
-                    "return r.x<=0&&r.y<=0&&r.right>=innerWidth&&r.bottom>=innerHeight&&s.backgroundImage.startsWith('linear-gradient')&&!/rgba|transparent/.test(s.backgroundImage)})()"
-                ), value
-            turn(app, lambda: click(app, "#letter .next"), 3)
+                app.check(f"document.querySelector('#say-clarity').textContent==='My glass is{word}.'")
+            turn(app, lambda: click(app, "#letter .next"), 4)
             assert j(petals) == [1, 1, 1, 1, 1], j(petals)
             assert j(
-                "[...new Set([...document.querySelectorAll('#letter [data-k]')].map(n=>n.dataset.k))].join()==='theme,tabs'"
+                "[...new Set([...document.querySelectorAll('#letter [data-k]')].map(n=>n.dataset.k))].join()==='scene,theme,tabs'"
             )
             assert j("document.activeElement.matches('#letter .go input')")
             assert not j("/take me to/i.test(document.body.innerText)")
             print(
-                "PASS ink, tabs and glass clarity, five petals, Back; wind on all 5 turns"
+                "PASS place, ink, tabs and glass clarity, five petals, Back; one page out before the next on every turn"
             )
             print("page turn ms", summary(turns))
 
@@ -712,6 +786,9 @@ def setup(exe, url):
             app.check("!!document.querySelector('#go-hint.bad') && state.setup")
             time.sleep(0.5)
             words = j("window.wordsDone=true,words")
+            # The setup asks nothing of the network. All of it is in the page.
+            asked = j("performance.getEntriesByType('resource').map(r=>r.name).filter(n=>!n.startsWith('data:'))")
+            assert not asked, asked
             assert words["frames"] > 200 and not words["pops"], words
             print("PASS no word of the setup appears or leaves at once:", words["frames"], "frames")
             j("document.querySelector('#letter .go input').select()")
@@ -727,15 +804,86 @@ def setup(exe, url):
             app.cleanup()
 
 
+def calm(exe, url):
+    """The pointer is felt, everything stops when nobody looks, and nothing moves with reduced motion."""
+
+    drawn = (
+        "window.wiped=0;for(const k of ['clearRect'])if(!window.old_){window.old_=CanvasRenderingContext2D.prototype[k];"
+        "CanvasRenderingContext2D.prototype[k]=function(...a){wiped++;return old_.apply(this,a)}};0"
+    )
+    leans = (
+        "Object.fromEntries(['land','fog','tree','cloud','light'].map(k=>[k,document.querySelector('.sky-'+k)])"
+        ".map(([k,n])=>[k,k==='light'?+n.style.opacity:Math.hypot(...(n.style.translate||'0').split(' ').map(parseFloat))]))"
+    )
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None, setup=True)
+        j = app.js
+        try:
+            reach_setup(app)
+            app.check("$('scenery').classList.contains('living')")
+            time.sleep(1)
+            app.rpc("Input.dispatchMouseEvent", type="mouseMoved", x=1150, y=700)
+            time.sleep(0.06)
+            soon = j(leans)
+            time.sleep(1.4)
+            there = j(leans)
+            assert there["cloud"] < there["land"] < there["fog"] < there["tree"] < 26, there
+            assert soon["tree"] < 0.6 * there["tree"] and there["light"] > 0.9, (soon, there)
+            print("PASS layers lean by depth, damped:", {k: round(v, 1) for k, v in there.items()})
+            j("root.dispatchEvent(new PointerEvent('pointerleave'));0")
+            time.sleep(1.6)
+            assert max(j(leans).values()) < 0.3, j(leans)
+            print("PASS everything returns when the pointer has left")
+
+            j(drawn)
+            time.sleep(1)
+            assert 15 < j("wiped") < 45, j("wiped")
+            # Another window comes to the front: the wind dies down, then nothing is drawn.
+            j("dispatchEvent(new Event('blur'));0")
+            app.check("!$('scenery').classList.contains('living')")
+            j(drawn)
+            time.sleep(1)
+            app.rpc("Input.dispatchMouseEvent", type="mouseMoved", x=300, y=300)
+            time.sleep(0.4)
+            assert j("wiped") == 0 and max(j(leans).values()) < 0.3, (j("wiped"), j(leans))
+            j("dispatchEvent(new Event('focus'));0")
+            app.check("$('scenery').classList.contains('living')")
+            j(drawn)
+            time.sleep(0.6)
+            assert j("wiped") > 8
+            j("Object.defineProperty(document,'hidden',{get:()=>true,configurable:true});document.dispatchEvent(new Event('visibilitychange'));0")
+            j(drawn)
+            time.sleep(0.6)
+            assert j("wiped") == 0 and not j("$('scenery').classList.contains('living')")
+            j("delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));0")
+            app.check("$('scenery').classList.contains('living')")
+            print("PASS nothing is drawn in a hidden window or behind another one")
+
+            app.rpc("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+            app.check("reduced() && !$('scenery').classList.contains('living')")
+            j(drawn)
+            app.rpc("Input.dispatchMouseEvent", type="mouseMoved", x=1100, y=200)
+            time.sleep(0.5)
+            assert j("wiped") == 0 and max(j(leans).values()) < 0.3
+            begun = j("""(async()=>{const t=performance.now(),dim=[];letterUI.turn(1);
+              while(letterUI.turning){dim.push([...document.querySelectorAll('#letter .pg')].filter(p=>p.style.visibility!=='hidden'&&+getComputedStyle(p).opacity>.01).length);await new Promise(requestAnimationFrame)}
+              return [performance.now()-t,Math.max(...dim)]})()""")
+            assert begun[0] < 420 and begun[1] <= 1, begun
+            print("PASS reduced motion: no lean, no clock, a short fade of", round(begun[0]), "ms")
+            assert not app.errors, app.errors[:1]
+        finally:
+            app.cleanup()
+
+
 def handoff(exe, url):
     """Measure the first blank tab, including the whole 820 ms field morph."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app = App(exe, Path(folder), None, setup=True)
         try:
             reach_setup(app)
-            for page in (1, 2, 3):
+            for page in (1, 2, 3, 4):
                 click(app, "#letter .next")
-                app.check(f"letterUI.at==={page} && !leaves.blowing")
+                app.check(f"letterUI.at==={page} && !letterUI.turning")
             app.check("document.activeElement.matches('#letter .go input')")
             field = app.js("JSON.stringify(document.querySelector('#letter .slip').getBoundingClientRect())")
             frames = app.js("""new Promise(done=>{
@@ -973,8 +1121,8 @@ def ui(exe, url):
                 "choose('appearance','light');choose('glass','0');choose('sidebar_mode','push')"
             )
             app.check("prefs.appearance==='light' && !prefs.glass && !glass")
-            j("letterUI.turn(3)")
-            app.check("letterUI.at===3 && !leaves.blowing")
+            j("letterUI.turn(4)")
+            app.check("letterUI.at===4 && !letterUI.turning")
             j('document.querySelector("#letter .next").click()')
             app.check(
                 '!state.setup && scenic && document.activeElement.matches(".start input") && drawer.value===1'
@@ -1528,8 +1676,8 @@ def lifecycle(exe, url):
                         ),
                         40,
                     )
-                    app.js("letterUI.turn(3)")
-                    app.check("letterUI.at===3 && !leaves.blowing")
+                    app.js("letterUI.turn(4)")
+                    app.check("letterUI.at===4 && !letterUI.turning")
                     app.js('document.querySelector("#letter .next").click()')
                     app.check("!state.setup && !film.on && scenic")
                     print("PASS uninterrupted film to interactive letter and new tab")
@@ -3154,6 +3302,7 @@ def scenery(exe, url):
         j = app.js
         try:
             app.attach()
+            app.look()
             app.check("scenic && !!$('scenery').dataset.phase")
             now = time.localtime()
             late = j("daylight.now.minute") - now.tm_hour * 60 - now.tm_min
@@ -3271,6 +3420,7 @@ def places(exe, url):
         mark = "document.querySelector('.tab.active .mark')"
         try:
             app.attach()
+            app.look()
             app.check("active().title==='Local fixture' && !scenic")
             time.sleep(0.6)
             for label, before, moves in (
@@ -4259,6 +4409,7 @@ def main():
     parser.add_argument("--lifecycle", action="store_true")
     parser.add_argument("--setup", action="store_true")
     parser.add_argument("--handoff", action="store_true")
+    parser.add_argument("--calm", action="store_true")
     parser.add_argument("--icons", action="store_true")
     parser.add_argument("--craft", action="store_true")
     parser.add_argument("--stores", action="store_true")
@@ -4287,7 +4438,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (autocomplete, ui, migration, address, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, swipe, pins, sound, downloads, security)
+        for f in (autocomplete, ui, migration, address, lifecycle, setup, calm, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, swipe, pins, sound, downloads, security)
         if getattr(args, f.__name__)
     ]
     if chosen:

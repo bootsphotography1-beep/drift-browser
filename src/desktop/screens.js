@@ -31,7 +31,7 @@ const inkTiles = () =>
     ),
   );
 const ENGINES = { google: "Google", bing: "Bing", duckduckgo: "DuckDuckGo", brave: "Brave" };
-// The original film hands off directly to the interactive letter.
+// The film hands off directly to the interactive letter.
 let run = 0;
 async function setup(on) {
   const generation = ++run;
@@ -39,7 +39,7 @@ async function setup(on) {
   $("bar").inert = sidebar.inert = on;
   if (!on) {
     hideLetter();
-    film.fade();
+    film.close();
     return;
   }
   clearViews();
@@ -146,7 +146,6 @@ function choose(k, v, from) {
     far = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)) + 60;
   for (const [name, value] of [["--wx", x], ["--wy", y], ["--wr", far]]) root.style.setProperty(name, value.toFixed(1) + "px");
   wiping++;
-  film.puff(x, y);
   document.startViewTransition(act).finished.finally(() => wiping--);
 }
 function wireChoices(view) {
@@ -230,8 +229,3 @@ function arrive(page, quietly) {
   form.animate([{ "--on": 0, transform: "translateY(10px) scale(.955,.9)" }, { "--on": 1, transform: "none" }], time);
   for (const n of inside) n.animate({ opacity: [0, 0, 1] }, time);
 }
-function syncMotion() { film.breathe(); }
-document.addEventListener("visibilitychange", syncMotion);
-addEventListener("focus", syncMotion);
-addEventListener("blur", syncMotion);
-matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change",syncMotion);

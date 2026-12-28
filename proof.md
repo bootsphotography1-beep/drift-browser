@@ -674,3 +674,19 @@ Windows GNU debug build, WebView2. `cargo fmt --check`, `cargo clippy -- -D warn
 - 19 of 22 Windows UI suites passed, including `--arrange` and `--arrival` on rerun. `--tiles` failed the same pane veil assertion on this branch and a fresh build of `5b71901`. `--passkeys` passed the virtual authenticator steps but found an existing Windows Security dialog. `--google` reached Google's verification page.
 
 Not checked: native macOS execution, Full Disk Access prompts, real browser profiles, native file selection and credential-store writes. The CSV test used a mock writer and verified that the password stayed out of the local database. Password autofill is outside this import flow.
+
+## Setup, calm turns and living scenery, 28 December 2026
+
+Branch `polish/floe-onboarding-interactive-backgrounds-2026-12-28` · parent `origin/staging` at `d0db3d8`
+
+- **Setup looks out on the real places.** It has a new first question, the place, and every place and ink shows at once at full size beside the card. Choices are aligned rows with one slab that glides between them.
+- **Nothing flies across the window between pages.** A question fades out in 460 ms, the card rests for 70 ms and the next fades in over 640 ms, on `cubic-bezier(.65, 0, .35, 1)`. Reduced motion has one fade of 160 ms. The petals in the opening film and on a change of container are gone too. The native petals when a window opens and closes stay.
+- **The scenery has more depth.** Clouds from noise, rays, a halo, mist, fine grain and light on the water are drawn on this device. Layers lean with the pointer by their depth: clouds 3 pixels, land 8, mist 13, trees 21. Light, ripples and flakes answer it.
+- **It rests.** Nothing is drawn in a hidden window or one without the focus. A quiet new tab used 42.4% of one core with the focus and 1.8% without it, in a debug build. `d0db3d8` used 40.7% and 42.7%.
+- **A dark window flashed** when the place changed, because the old picture lay above the dimming sheet. It lies below it now, and `--setup` checks it.
+- Small text on the card has a contrast of at least 4.5:1, measured over four places, four hours, both looks and three settings of the glass.
+- Security: no change to `chrome.html` and its CSP, `mod.rs`, import, transport, credentials, sessions or sign-in. `build.rs` lost one line, the removed `leaves.js`. `--setup` checks that the setup loads nothing but `data:`.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (113 + 61 on Windows, 1 ignored). 22 of 25 UI suites pass on a Windows debug build, `--calm` being new. The other three also fail on a build of `d0db3d8`: `--widgets` finds no assignment row, `--pins` loses the focus after a background pin is closed, and `--arrival` sees a new tab about 6 of 255 steps lighter for a moment before a dark page (4 of 4 runs here, 3 of 4 there).
+
+Not checked: anything on a Mac, which means WebKit's drawing of the scenery and the setup. Also not checked: a release build, battery over a long time, screen readers, and the suites `--stores`, `--google` and `--passkeys`.
