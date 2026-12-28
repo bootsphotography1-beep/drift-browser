@@ -12,6 +12,64 @@ use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKUserContentCont
 use std::{ptr::NonNull, rc::Rc};
 use wry::{WebView, WebViewExtMacOS};
 
+const BROWSER_ID: &str = "org.floe.browser";
+
+pub fn handles(scheme: &str) -> bool {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSBundle, NSURL};
+
+    // LaunchServices resolves the handler locally without loading the URL.
+    let probe =
+        NSURL::URLWithString(&NSString::from_str(&format!("{scheme}://example.org/"))).unwrap();
+    NSWorkspace::sharedWorkspace()
+        .URLForApplicationToOpenURL(&probe)
+        .and_then(|url| NSBundle::bundleWithURL(&url))
+        .and_then(|app| app.bundleIdentifier())
+        .is_some_and(|id| id.to_string() == BROWSER_ID)
+}
+
+pub fn open_browser_settings() {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::NSURL;
+    let url = NSURL::URLWithString(&NSString::from_str(
+        "x-apple.systempreferences:com.apple.Desktop-Settings.extension",
+    ))
+    .unwrap();
+    NSWorkspace::sharedWorkspace().openURL(&url);
+}
+
+pub fn set_default_browser(proxy: &Proxy, scheme: &'static str) {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::NSBundle;
+
+    let app = NSBundle::mainBundle();
+    if objc2::available!(macos = 12.0)
+        && app
+            .bundleIdentifier()
+            .is_some_and(|id| id.to_string() == BROWSER_ID)
+    {
+        let sender = proxy.sender.clone();
+        let target = proxy.target.get();
+        // macOS can change both schemes with one confirmation. Check again
+        // on the event loop before requesting a second change.
+        let done = RcBlock::new(move |error: *mut NSError| {
+            let _ = sender.send_event((
+                target,
+                Event::BrowserChanged(error.is_null() && scheme == "http"),
+            ));
+        });
+        NSWorkspace::sharedWorkspace()
+            .setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(
+                &app.bundleURL(),
+                &NSString::from_str(scheme),
+                Some(&done),
+            );
+    } else {
+        open_browser_settings();
+        let _ = proxy.send_event(Event::BrowserChanged(false));
+    }
+}
+
 pub fn appearance(_: &tao::window::Window, dark: bool) {
     use objc2::{AllocAnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSImage};

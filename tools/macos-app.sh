@@ -1,7 +1,7 @@
 #!/bin/sh
 # Assemble a signed application for local use on a Mac.
 #
-#   sh tools/macos-app.sh [debug|release]
+#   sh tools/macos-app.sh [debug|release] [--install]
 #
 # FLOE_IDENTITY  Name or hash of a certificate in the keychain, for example
 #                "Developer ID Application: … (TEAMID)". Without one the bundle
@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 case "${1:-release}" in
     release) profile=release; cargo build --locked --release ;;
     debug) profile=debug; cargo build --locked ;;
-    *) echo "Usage: $0 [debug|release]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [debug|release] [--install]" >&2; exit 2 ;;
 esac
 out="${CARGO_TARGET_DIR:-target}/$profile"
 app="$out/floe.app"
@@ -43,9 +43,18 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$version</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleURLTypes</key><array><dict>
-        <key>CFBundleURLName</key><string>Web site address</string>
+        <key>CFBundleURLName</key><string>Web site URL</string>
+        <key>LSHandlerRank</key><string>Alternate</string>
         <key>CFBundleTypeRole</key><string>Viewer</string>
         <key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array>
+    </dict></array>
+    <key>CFBundleDocumentTypes</key><array><dict>
+        <key>CFBundleTypeName</key><string>Web document</string>
+        <key>CFBundleTypeRole</key><string>Viewer</string>
+        <key>LSHandlerRank</key><string>Alternate</string>
+        <key>LSItemContentTypes</key><array>
+            <string>public.html</string><string>public.xhtml</string><string>public.url</string>
+        </array>
     </dict></array>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
@@ -82,4 +91,15 @@ else
     codesign --force --sign - "$app"
 fi
 codesign --verify --strict "$app"
+if [ "${2:-}" = --install ]; then
+    app_path=/Applications/floe.app
+    if [ -L "$app_path" ] || { [ -e "$app_path" ] && [ "$(plutil -extract CFBundleIdentifier raw "$app_path/Contents/Info.plist")" != "$name" ]; }; then
+        echo "Refusing to replace an unrelated app or symlink at $app_path" >&2
+        exit 1
+    fi
+    /usr/bin/rsync -a --checksum --delete "$app/" "$app_path/"
+    codesign --verify --strict "$app_path"
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app_path"
+    app=$app_path
+fi
 echo "$app"

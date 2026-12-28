@@ -24,6 +24,8 @@ cargo run --locked
 
 On macOS, run `sh tools/macos-app.sh debug` and then `open target/debug/floe.app` to launch the locally signed bundle with its Dock icon. Omit `debug` for a release build under `target/release`. Set `FLOE_IDENTITY` to sign with a certificate of yours. On Windows, Cargo embeds both icon variants in `floe.exe`.
 
+To install and register a release build, quit floe and run `sh tools/macos-app.sh release --install`. Open `/Applications/floe.app` and choose Settings → General → Default browser → Set as default, or select floe in macOS System Settings → Desktop & Dock → Default web browser. Links from other apps open in new tabs in the active workspace. Remote HTTP links upgrade to HTTPS. Local files and non-web schemes are ignored.
+
 An optional HTTP(S) URL opens in the active tab. For example, run `cargo run --locked -- https://example.org/`. Set `FLOE_DIAGNOSTICS=1` to log startup, filter installation and page-load milestones without logging addresses.
 
 ## Controls

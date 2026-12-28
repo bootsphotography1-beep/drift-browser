@@ -24,7 +24,9 @@ const PICKS = {
   search: ["search", "Search", Object.entries(ENGINES)],
   heard: ["message-circle", "Heard from", HEARD],
 };
+const macBrowser = navigator.platform.includes("Mac");
 const SECTIONS = [
+  ...(macBrowser ? [["general", "General", []]] : []),
   ["look", "Look", ["appearance", "theme", "scene", "icon", "font", "glass", "clarity"]],
   ["browsing", "Browsing", ["tabs", "side", "search"]],
   ["boxes", "Containers", []],
@@ -111,6 +113,36 @@ settings
       `<div class="row" id="replay">${lineOf(glyph("rotate-ccw").outerHTML, "Replay setup", "", false)}</div>`,
     ),
   );
+if (macBrowser) {
+  const row = el(`<div class="row" id="default-browser">
+    ${lineOf(glyph("globe").outerHTML, "Default browser", "Checking…", false)}
+  </div>`);
+  settings.querySelector("[data-section=general]").append(row);
+  const button = row.querySelector("button"), value = row.querySelector(".value");
+  const status = el(`<small>Checking macOS…</small>`);
+  row.querySelector(".name").append(status);
+  value.setAttribute("aria-live", "polite");
+  button.disabled = true;
+  let pending = false, manual = false;
+  window.browserStatus = (current, finished) => {
+    if (finished) pending = false;
+    if (pending) return;
+    manual = !current && (finished || manual);
+    button.disabled = current;
+    status.textContent = current ? "floe is your default browser" : "floe isn’t your default browser";
+    value.textContent = current ? "Default" : manual ? "Open System Settings" : "Set as default";
+    button.title = manual ? "Choose floe in Desktop & Dock → Default web browser" : "";
+  };
+  button.onclick = () => {
+    if (manual) return send("browserSettings");
+    pending = button.disabled = true;
+    value.textContent = "Waiting for macOS…";
+    send("setDefaultBrowser");
+  };
+  window.addEventListener("focus", () => {
+    if (settings.isConnected) send("browserStatus");
+  });
+}
 wireChoices(settings);
 const replayBtn = settings.querySelector("#replay button");
 replayBtn.setAttribute("aria-label", "Replay setup, keeps your choices");
@@ -266,7 +298,7 @@ settings.addEventListener("focusin", (e) => {
   const part = e.target.closest("section");
   if (part && settings.scrollHeight <= settings.clientHeight + 1) here(part.dataset.section);
 });
-here("look");
+here(SECTIONS[0][0]);
 
 /* ---------- current values ---------- */
 // A new value comes into focus where the old one was.

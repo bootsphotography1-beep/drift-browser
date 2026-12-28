@@ -133,6 +133,31 @@ mod tests {
     }
 
     #[test]
+    fn external_links_only_accept_web_destinations() {
+        for text in [
+            "javascript:alert(1)",
+            "data:text/html,test",
+            "file:///tmp/test.html",
+            "about:blank",
+            "floe:settings",
+            "blob:https://example.org/id",
+            "https://user@example.org/",
+        ] {
+            assert!(destination(Url::parse(text).unwrap()).is_none(), "{text}");
+        }
+        for (input, expected) in [
+            ("HTTP://example.org/a?b#c", "https://example.org/a?b#c"),
+            ("https://example.org/", "https://example.org/"),
+            ("http://localhost:8000/", "http://localhost:8000/"),
+        ] {
+            assert_eq!(
+                destination(Url::parse(input).unwrap()).unwrap().as_str(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn bare_hosts_and_local_dev() {
         assert_eq!(
             resolve(" example.org/docs ").unwrap().as_str(),
