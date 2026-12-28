@@ -55,9 +55,61 @@ static WKWebView *signInTab(WKWebView *chrome, WKWebView *site, double y, long t
 }
 static void gone(void) { until(@"the popup is gone", ^BOOL { return popupWindow() == nil; }); }
 
+// A callback may still be the current URL when the tab is closed. Only the
+// first visit should use the code. Subsequent visits use the same store.
+static void revisit(WKWebView *chrome, NSString *user) {
+    js(chrome, [NSString stringWithFormat:@"send({go:'http://localhost:%@/callback?code=once'});0", port]);
+    check(chrome, @"active().title==='Plain' && active().url.endsWith('?code=once') && !active().loading");
+    __block WKWebView *page;
+    void (^account)(void) = ^{
+        until(@"account page", ^BOOL {
+            page = find(mainWindow, ^BOOL(WKWebView *v) {
+                return [v.URL.host isEqual:@"localhost"] && !v.hiddenOrHasHiddenAncestor && !v.loading;
+            });
+            return page != nil;
+        });
+        check(page, [NSString stringWithFormat:@"document.cookie==='user=%@'", user]);
+    };
+    account();
+    js(page, @"localStorage.login = 'saved'; sessionStorage.pending = 'yes'; 0");
+    js(chrome, [NSString stringWithFormat:@"send({go:'http://127.0.0.1:%@/other'});0", port]);
+    // Go sets the address before WebKit commits. Wait for the native view
+    // before asking it to traverse its history.
+    until(@"the other origin commits", ^BOOL {
+        return [page.URL.path isEqual:@"/other"] && !page.loading;
+    });
+    js(chrome, @"send('back');0");
+    check(chrome, @"active().url.endsWith('?code=once') && !active().loading");
+    check(page, @"sessionStorage.pending==='yes'");
+    js(chrome, @"send('forward');0");
+    check(chrome, @"active().url.endsWith('/other') && !active().loading");
+    js(chrome, @"send('back');0");
+    check(chrome, @"active().url.endsWith('?code=once') && !active().loading");
+    js(chrome, @"window.testPin=state.active;send({pin:testPin});0");
+    check(chrome, @"active().pinned");
+    js(chrome, @"send({close:testPin});0");
+    check(chrome, @"state.tabs.some(t=>t.id===testPin && t.asleep && t.url.endsWith('/'))");
+    page = nil;
+    js(chrome, @"send({select:testPin});0");
+    check(chrome, @"state.active===testPin && !active().loading");
+    account();
+    check(page, @"location.pathname==='/' && !location.search && localStorage.login==='saved'");
+    js(chrome, @"send({pin:testPin});0");
+    check(chrome, @"!active().pinned");
+    js(chrome, @"send({close:testPin});0");
+    check(chrome, @"state.canRestore");
+    page = nil;
+    js(chrome, @"send('restore');0");
+    check(chrome, @"active().url.startsWith('http://localhost:') && !active().loading");
+    account();
+    check(page, @"localStorage.login==='saved'");
+    printf("PASS history, pin unload, wake and reopen with cookie and localStorage (%s)\n", user.UTF8String);
+}
+
 static void lifecycle(WKWebView *chrome, NSString *user, NSString *place) {
     js(chrome, [NSString stringWithFormat:@"send({go:'http://localhost:%@/login/%@'});0", port, user]);
     check(chrome, @"active().title==='Plain' && !active().loading");
+    revisit(chrome, user);
     js(chrome, [NSString stringWithFormat:@"send({go:'http://127.0.0.1:%@/site'});0", port]);
     check(chrome, @"active().title==='Site' && !active().loading");
     __block WKWebView *site;
@@ -121,6 +173,21 @@ static void lifecycle(WKWebView *chrome, NSString *user, NSString *place) {
     // A plain link gets a tab.
     press(site, 20, 175);
     check(chrome, [NSString stringWithFormat:@"state.tabs.length===%ld && active().url.endsWith('/fixture-link') && !active().loading", tabs + 1]);
+    __block WKWebView *linkTab;
+    until(@"the linked document", ^BOOL {
+        linkTab = find(mainWindow, ^BOOL(WKWebView *v) {
+            return [v.URL.path isEqual:@"/fixture-link"] && !v.loading;
+        });
+        return linkTab != nil;
+    });
+    check(linkTab, @"!opener && document.referrer.endsWith('/site')");
+    linkTab = nil;
+    js(chrome, [NSString stringWithFormat:@"send({close:state.active});send({select:%ld});0", opener]);
+    check(chrome, [NSString stringWithFormat:@"state.tabs.length===%ld && state.active===%ld", tabs, opener]);
+    // A sign-in link can explicitly request an opener.
+    js(site, @"link.rel='opener';link.href=idp;0");
+    WKWebView *linked = signInTab(chrome, site, 175, tabs, opener);
+    check(linked, @"document.referrer==='http://127.0.0.1:'+location.port+'/'");
     js(chrome, [NSString stringWithFormat:@"send({close:state.active});send({select:%ld});0", opener]);
     check(chrome, [NSString stringWithFormat:@"state.tabs.length===%ld && state.active===%ld", tabs, opener]);
     // A popup goes with its tab.

@@ -106,7 +106,13 @@ fn callback_parameters_do_not_reappear_in_headers_logs_or_floe_state() {
         for header in lines.take_while(|line| !line.is_empty()) {
             let h = header.to_ascii_lowercase();
             assert!(!h.contains("synthetic-marker"));
-            assert!(!["referer:", "authorization:", "cookie:"]
+            if h.starts_with("referer:") {
+                assert_eq!(
+                    h,
+                    format!("referer: http://{}/", server.local_addr().unwrap())
+                );
+            }
+            assert!(!["authorization:", "cookie:"]
                 .iter()
                 .any(|k| h.starts_with(k)));
         }

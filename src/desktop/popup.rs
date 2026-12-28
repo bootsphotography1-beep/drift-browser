@@ -211,7 +211,6 @@ fn caption(url: &str, title: &str) -> String {
 fn dress<'a>(builder: WebViewBuilder<'a>, id: u32, proxy: &Proxy) -> WebViewBuilder<'a> {
     let (title, load) = (proxy.clone(), proxy.clone());
     builder
-        .with_initialization_script_for_main_only(include_str!("referrer.js"), false)
         .with_navigation_handler(|url| allowed(&url))
         .with_document_title_changed_handler(move |text| {
             let _ = title.send_event(Event::Popup(id, News::Title(text)));
@@ -244,7 +243,7 @@ mod native {
     };
     use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
     use objc2_web_kit::{
-        WKNavigationAction, WKNavigationType, WKUIDelegate, WKUserContentController, WKWebView,
+        WKNavigationAction, WKUIDelegate, WKUserContentController, WKWebView,
         WKWebViewConfiguration, WKWindowFeatures,
     };
     use std::{ptr::NonNull, rc::Weak};
@@ -434,12 +433,11 @@ mod native {
         ) -> Result<Option<Retained<WKWebView>>> {
             let me = self.ivars();
             let main = self.mtm();
-            let (url, link, asked) = unsafe {
+            let (url, asked) = unsafe {
                 (
                     (action.request().URL())
                         .and_then(|url| url.absoluteString())
                         .map_or_else(String::new, |url| url.to_string()),
-                    action.navigationType() == WKNavigationType::LinkActivated,
                     Features {
                         popup: wants_popup(features),
                         width: features.width().map(|w| w.doubleValue()),
@@ -450,11 +448,8 @@ mod native {
             if !allowed(&url) {
                 return Ok(None);
             }
-            if link {
-                // A link to a new window is a tab, and it gets no opener.
-                let _ = me.proxy.send_event(Event::Link(me.opener, url));
-                return Ok(None);
-            }
+            // Return a related view even for target=_blank. WebKit keeps
+            // the request and applies rel=opener/noopener and referrer policy.
             let popups = me.popups.upgrade().ok_or("The window is closing")?;
             let parent = view.window().ok_or("The page is not on screen")?;
 
@@ -981,6 +976,28 @@ mod tests {
             "https://github.com/login/oauth/authorize?client_id=1",
         ] {
             assert!(Features::default().window(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn sign_in_hops_are_permitted_without_rewriting_or_blocking() {
+        let filter = floe::filter::Filter::default();
+        for url in [
+            "https://login.microsoftonline.com/tenant/saml2?SAMLRequest=fixture",
+            "https://us.azureauth.duosecurity.com/frame/v4/auth?state=fixture",
+            "https://aadcdn.msauth.net/scripts/login.js",
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://school.okta.com/app/sso/saml",
+            "https://appleid.apple.com/auth/authorize",
+        ] {
+            assert!(allowed(url));
+            assert!(!filter.blocks(url));
+            assert_eq!(
+                address::destination(Url::parse(url).unwrap())
+                    .unwrap()
+                    .as_str(),
+                url
+            );
         }
     }
 

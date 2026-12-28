@@ -361,7 +361,8 @@ fn shortcut(c: char) -> Option<Command> {
 enum Observation {
     Focus,
     Location,
-    Interactive,
+    /// Whether this document can still answer its opener.
+    Interactive(bool),
     /// The page has drawn itself for the first time.
     #[cfg_attr(windows, allow(dead_code))]
     Painted,
@@ -402,9 +403,6 @@ enum Event {
     /// Whether the page did what the mini player asked.
     Did(TabId, &'static str, bool),
     Popup(u32, popup::News),
-    /// A link in this tab wants a tab of its own.
-    #[cfg(target_os = "macos")]
-    Link(TabId, String),
     /// Pages wait for windows they asked for.
     #[cfg(windows)]
     Asked,
@@ -493,6 +491,8 @@ struct Page {
     frame: platform::Frame,
     /// The tab whose page opened this one and may still talk to it.
     opener: Option<TabId>,
+    /// A link can be script-closable even after losing window.opener.
+    detached: bool,
     #[cfg(target_os = "macos")]
     _host: objc2::rc::Retained<popup::Host>,
     _downloads: downloads::Watch,
@@ -531,6 +531,7 @@ impl Page {
             closed: None,
             frame: platform::Frame::new(&view)?,
             opener: None,
+            detached: false,
             #[cfg(target_os = "macos")]
             _host: host,
             _downloads: downloads,
@@ -606,7 +607,6 @@ fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBui
                     load.send_event(Event::Loaded(id, matches!(phase, PageLoadEvent::Finished)));
             }
         })
-        .with_initialization_script_for_main_only(include_str!("referrer.js"), false)
         .with_initialization_script(include_str!("observe.js"))
         .with_ipc_handler(move |request| {
             let body = request.body();
@@ -650,9 +650,6 @@ struct Shell {
     polled: Instant,
     /// Pages of closed tabs that still have a download running.
     parked: HashMap<TabId, Page>,
-    /// The tab whose link opened this one.
-    #[cfg(target_os = "macos")]
-    linked: HashMap<TabId, TabId>,
     transition: Option<Transition>,
     peek: u32,
     motion: Option<bool>,
@@ -858,8 +855,6 @@ impl Shell {
         } else if began && self.pages.get(&tab).is_some_and(|p| !p.committed) {
             // The address was a file, so this tab has nothing to show.
             let opener = self.pages[&tab].opener;
-            #[cfg(target_os = "macos")]
-            let opener = opener.or(self.linked.remove(&tab));
             self.drop_page(tab)?;
             let active = self.model.current().active == tab;
             if let Some(opener) = opener {
@@ -915,7 +910,11 @@ impl Shell {
 
     /// Whether a window or tab that this one opened may still answer it.
     fn awaited(&self, id: TabId) -> bool {
-        self.popups.answers(id) || self.pages.values().any(|p| p.opener == Some(id))
+        self.popups.answers(id)
+            || self
+                .pages
+                .values()
+                .any(|p| !p.detached && p.opener == Some(id))
     }
 
     /// Give each page that asked for a window a popup, or a tab beside it.
@@ -1014,6 +1013,13 @@ impl Shell {
                     || p.dirty
                     || p.blank
                     || !p.ready
+                    || p.loading
+                    // Dropping either end loses the opener and any pending
+                    // state in sessionStorage. Never replay a live callback.
+                    || (!p.detached && p.opener.is_some_and(|parent| self.pages.contains_key(&parent)))
+                    || self.model.tab(**id).is_some_and(|tab| {
+                        Url::parse(&tab.url).is_ok_and(|url| address::sensitive(&url))
+                    })
                     || self.awaited(**id)
                     || self.sound.needs(**id)
                     || self.desk.holds(**id)
@@ -1076,8 +1082,6 @@ impl Shell {
                 platform::silence(&page.view);
             }
         }
-        #[cfg(target_os = "macos")]
-        self.linked.retain(|id, _| self.model.tab(*id).is_some());
         self.snapshots.retain(|id, _| self.model.tab(*id).is_some());
         self.popups.retain(|id| self.model.tab(id).is_some());
         let open: HashSet<TabId> = (self.model.workspaces.iter())
@@ -1903,7 +1907,8 @@ impl Shell {
                 }
             }
             Command::Close(id) => {
-                let Some(tab) = self
+                self.refresh_url(id);
+                let Some(mut tab) = self
                     .model
                     .current()
                     .tabs
@@ -1914,16 +1919,16 @@ impl Shell {
                     return Ok(());
                 };
                 self.model.close(id);
-                if self.model.tab(id).is_some() {
+                if let Some(pin) = self.model.tab_mut(id) {
                     // A pin keeps its identity and favicon, but has no page to
                     // glide away or reopen. Drop even a playing or dirty page.
+                    session::retire(pin);
                     self.drop_page(id)?;
                     self.snapshots.remove(&id);
                     self.popups.retain(|opener| opener != id);
-                    #[cfg(target_os = "macos")]
-                    self.linked.remove(&id);
                     self.show_start()?;
                 } else {
+                    session::retire(&mut tab);
                     self.closed = Some((self.model.current().id, tab));
                     self.sync()?;
                 }
@@ -2073,17 +2078,6 @@ impl Shell {
                 return self.render();
             }
             #[cfg(target_os = "macos")]
-            Event::Link(opener, url) => {
-                if self.model.current().tabs.iter().any(|t| t.id == opener)
-                    && Url::parse(&url).is_ok_and(|u| address::permitted(&u))
-                {
-                    let id = self.model.new_tab(url);
-                    self.linked.insert(id, opener);
-                    self.sync()?;
-                }
-                return Ok(());
-            }
-            #[cfg(target_os = "macos")]
             Event::Opened(id) => return self.opened(id),
             Event::Shut(id) => {
                 // Only a tab that a page opened. Others stay open.
@@ -2164,7 +2158,10 @@ impl Shell {
                     }
                 }
             }
-            Event::Page(_, Observation::Interactive) if page.ready => {
+            // A target=_blank link normally has no opener. Avoid keeping
+            // both tabs awake indefinitely when the engine severed the link.
+            Event::Page(_, Observation::Interactive(connected)) if page.ready => {
+                page.detached = !connected;
                 if page.reveal(on_screen)? {
                     arriving(&self.chrome, id)?;
                 }
@@ -2393,8 +2390,6 @@ fn new_shell(
         desk,
         polled: Instant::now(),
         parked: HashMap::new(),
-        #[cfg(target_os = "macos")]
-        linked: HashMap::new(),
         transition: None,
         peek: 0,
         motion: None,
@@ -2780,9 +2775,9 @@ mod tests {
 
     #[test]
     fn a_page_reports_its_arrival_and_nothing_more() {
-        for word in ["interactive", "painted", "settled"] {
-            assert!(serde_json::from_str::<Observation>(&format!("\"{word}\"")).is_ok());
-            assert!(serde_json::from_str::<Command>(&format!("\"{word}\"")).is_err());
+        for message in [r#"{"interactive":true}"#, r#""painted""#, r#""settled""#] {
+            assert!(serde_json::from_str::<Observation>(message).is_ok());
+            assert!(serde_json::from_str::<Command>(message).is_err());
         }
         // It is a function in brackets, called with the offset to restore.
         assert!(ARRIVE.starts_with("(y =>") && ARRIVE.trim_end().ends_with("})"));

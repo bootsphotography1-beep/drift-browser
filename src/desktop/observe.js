@@ -13,8 +13,17 @@
     }
   }
   addEventListener("DOMContentLoaded", () => {
-    if (location.protocol === "https:" || location.protocol === "http:") send("interactive");
+    if (location.protocol !== "https:" && location.protocol !== "http:") return;
+    send({ interactive: !!window.opener });
   }, { once: true });
+  // A fresh renderer cannot recover a tab's sessionStorage. Use the same
+  // idle protection as an edited form, without reading or sending values.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) return;
+    try {
+      if (sessionStorage.length) send("dirty");
+    } catch {} // Storage can be disabled for this document.
+  });
   addEventListener("focus", () => send("focus"));
   addEventListener("pointerdown", e => { if (e.isTrusted) send("focus"); }, true);
   addEventListener("input", e => { if (e.isTrusted) send("dirty"); }, true);

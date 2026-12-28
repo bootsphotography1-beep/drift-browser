@@ -14,20 +14,28 @@ fn path() -> Option<PathBuf> {
     preferences::path().map(|p| p.with_file_name("session.json"))
 }
 
-// Keep live navigation intact. A recognized credential-bearing URL and
-// its possibly reflective title must not be replayed after a restart.
+// A fresh view cannot replay a one-time callback. Revisit its origin with
+// the container's cookies, without persisting the path, parameters or title.
 fn durable(url: &mut String, title: &mut String) -> Option<()> {
     if url == BLANK || url == SETTINGS {
         return Some(());
     }
     let parsed = address::destination(Url::parse(url).ok()?)?;
     if address::sensitive(&parsed) {
-        *url = BLANK.into();
+        *url = format!("{}/", parsed.origin().ascii_serialization());
         title.clear();
     } else {
         *url = parsed.into();
     }
     Some(())
+}
+
+/// Use the same destination for a closed tab or unloaded pin as on restart.
+pub(super) fn retire(tab: &mut floe::model::Tab) {
+    if durable(&mut tab.url, &mut tab.title).is_none() {
+        tab.url = BLANK.into();
+        tab.title.clear();
+    }
 }
 
 fn prepare(model: &mut Browser) -> Option<()> {
@@ -386,7 +394,8 @@ fn saved_credentials_are_not_replayed_or_written_to_pins() {
     model.toggle_pin(id);
     let old = model.new_tab("http://site.test/".into());
     let restored = decode(&serde_json::to_vec(&model).unwrap()).unwrap();
-    assert_eq!(restored.tab(id).unwrap().url, BLANK);
+    assert_eq!(restored.tab(id).unwrap().url, "https://school.example/");
+    assert!(restored.tab(id).unwrap().title.is_empty());
     assert_eq!(restored.tab(old).unwrap().url, "https://site.test/");
     save_to(&session, &pins, &model).unwrap();
     for file in [session, pins] {
@@ -395,4 +404,29 @@ fn saved_credentials_are_not_replayed_or_written_to_pins() {
             .contains("private-fixture"));
     }
     assert!(model.tab(id).unwrap().url.contains("private-fixture"));
+}
+
+#[test]
+fn unloaded_pins_and_reopened_tabs_return_to_the_same_profile_without_reusing_codes() {
+    let mut model = Browser::default();
+    let ws = model.add_workspace("Work".into());
+    model.switch(ws);
+    let profile = model.current().profile.unwrap();
+    let id = model.new_tab("https://school.example:8443/return/private#access_token=secret".into());
+    model.toggle_pin(id);
+    model.close(id);
+    retire(model.tab_mut(id).unwrap());
+    let root = "https://school.example:8443/";
+    assert_eq!(model.tab(id).unwrap().url, root);
+    let pins = decode_pins(&serde_json::to_vec(&model.saved_pins()).unwrap()).unwrap();
+    assert!(pins
+        .iter()
+        .any(|p| p.profile == Some(profile) && p.pins[0].url == root));
+    let id = model.new_tab("https://school.example:8443/callback?code=once".into());
+    let mut closed = model.tab(id).unwrap().clone();
+    model.close(id);
+    retire(&mut closed);
+    let reopened = model.reopen(closed);
+    assert_eq!(model.tab(reopened).unwrap().url, root);
+    assert_eq!(model.current().profile, Some(profile));
 }

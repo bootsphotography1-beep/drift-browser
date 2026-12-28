@@ -17,7 +17,7 @@ const security = (() => {
       "It goes to the site you chose, or to your search engine if you typed a search.",
       [
         ["lock", "Plain HTTP is upgraded or refused", "Only addresses on this computer are exempt."],
-        ["check", "No referrer by default", "Sites are not told which page you came from, unless the page you leave sets its own rule."],
+        ["check", "Referrers between sites", "By default, another site can see which site sent you, without the page path or search terms. Pages can set their own policy."],
         ["check", "Certificates are checked", `floe’s own connections${MAC ? ", for Canvas and site icons," : " to Canvas"} refuse a certificate your system does not trust. On websites, the web engine does the checking.`],
       ]],
     ["Encrypted", 11000, "It crosses the network, encrypted",
@@ -31,6 +31,7 @@ const security = (() => {
       "The page opens, and floe keeps what it needs to bring you back.",
       [
         ["key-round", `In ${VAULT}`, "Your Canvas address and token, and passwords you import."],
+        ["globe", "Sign-ins stay in their container", "Tabs share cookies and site data within a container. Sites decide how long sign-ins last. Temporary sign-ins can end when a tab unloads or floe quits."],
         ["hard-drive", "In files on your disk", "History, open tabs and the list of downloads. They stay on this device, and floe does not encrypt them."],
       ]],
   ];

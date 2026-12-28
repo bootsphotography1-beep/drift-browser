@@ -361,8 +361,19 @@ pub fn block(view: &WebView, filter: Rc<Filter>) -> Result<()> {
                     )?;
                     args.SetResponse(&response)?;
                 } else {
-                    // An empty value also covers preloads issued before a document has a head.
-                    request.Headers()?.SetHeader(w!("Referer"), w!(""))?;
+                    // Leave the engine's referrer policy intact for web requests.
+                    // A same-origin preload can still carry a callback secret.
+                    let headers = request.Headers()?;
+                    let mut value = PWSTR::null();
+                    if headers.GetHeader(w!("Referer"), &mut value).is_ok() {
+                        let referer = take_pwstr(value);
+                        if let Ok(url) = url::Url::parse(&referer) {
+                            if floe::address::sensitive(&url) {
+                                let root = format!("{}/", url.origin().ascii_serialization());
+                                headers.SetHeader(w!("Referer"), &HSTRING::from(root))?;
+                            }
+                        }
+                    }
                 }
                 Ok(())
             })),
@@ -489,9 +500,14 @@ pub fn container_context(key: [u8; 16]) -> Result<wry::WebContext> {
 }
 
 pub fn verify_store(view: &WebView, expected: Option<[u8; 16]>) -> Result<()> {
-    if let Some(key) = expected {
-        unsafe {
-            let profile = view.webview().cast::<ICoreWebView2_13>()?.Profile()?;
+    unsafe {
+        let profile = view.webview().cast::<ICoreWebView2_13>()?.Profile()?;
+        let mut private = BOOL::default();
+        profile.IsInPrivateModeEnabled(&mut private)?;
+        if private.as_bool() {
+            return Err("WebView2 selected a temporary profile".into());
+        }
+        if let Some(key) = expected {
             let mut actual = PWSTR::null();
             profile.ProfileName(&mut actual)?;
             if !take_pwstr(actual).eq_ignore_ascii_case(&profile_name(key)) {
