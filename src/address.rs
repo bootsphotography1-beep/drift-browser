@@ -11,6 +11,11 @@ pub fn permitted(url: &Url) -> bool {
 
 /// Only explicit submission sends search terms off the device.
 pub fn resolve(input: &str, engine: Search) -> Option<Url> {
+    resolve_input(input, engine).map(|(url, _)| url)
+}
+
+/// Keep the original terms only when resolution actually chose a search.
+pub fn resolve_input(input: &str, engine: Search) -> Option<(Url, Option<&str>)> {
     let text = input.trim();
     if text.is_empty() || text.chars().any(char::is_control) || text.len() > 8192 {
         return None;
@@ -19,6 +24,7 @@ pub fn resolve(input: &str, engine: Search) -> Option<Url> {
     let local = first.split(':').next()?.eq_ignore_ascii_case("localhost")
         || first.starts_with("127.0.0.1:")
         || first.starts_with("[::1]");
+    let mut terms = None;
     let url = if text.contains("://") {
         Url::parse(text).ok()?
     } else if !first.contains(' ') && (local || first.contains('.') || first.starts_with('[')) {
@@ -28,6 +34,7 @@ pub fn resolve(input: &str, engine: Search) -> Option<Url> {
         if Url::parse(text).is_ok() || first.contains('@') {
             return None;
         }
+        terms = Some(text);
         let mut search = Url::parse(engine.page()).ok()?;
         search.query_pairs_mut().append_pair("q", text);
         if engine == Search::Google {
@@ -36,7 +43,7 @@ pub fn resolve(input: &str, engine: Search) -> Option<Url> {
         }
         search
     };
-    permitted(&url).then_some(url)
+    permitted(&url).then_some((url, terms))
 }
 
 #[cfg(test)]

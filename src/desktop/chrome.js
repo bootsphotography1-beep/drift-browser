@@ -150,9 +150,7 @@ function finish(action) {
 }
 function dismiss() {
   mode = "";
-  expand($("menu"), false);
-  address.setAttribute("aria-expanded", "false");
-  address.removeAttribute("aria-activedescendant");
+  closeSuggestions();
   address.placeholder = "Search or enter address";
   address.value = locationText();
   address.blur();
@@ -161,8 +159,12 @@ function dismiss() {
 const pointer = S(0, (y) => put(pointer.n, { transform: `translateY(${y.toFixed(2)}px)` }));
 pointer.n = el('<i class="hl" aria-hidden="true"></i>');
 function highlight(n, jump) {
-  pointer.n.hidden = !rows.length;
-  if (!rows.length) return;
+  pointer.n.hidden = !rows.length || n === null;
+  if (pointer.n.hidden) {
+    index = -1;
+    editor.removeAttribute("aria-activedescendant");
+    return;
+  }
   index = (n + rows.length) % rows.length;
   const options = [...$("results").querySelectorAll("button")];
   options.forEach((b, i) => {
@@ -170,13 +172,12 @@ function highlight(n, jump) {
     b.setAttribute("aria-selected", i === index);
   });
   const selected = options[index];
-  address.setAttribute("aria-activedescendant", selected.id);
+  editor.setAttribute("aria-activedescendant", selected.id);
   jump ? pointer.set(selected.offsetTop) : pointer.to(selected.offsetTop, "press");
   selected.scrollIntoView({ block: "nearest" });
 }
 
-function suggestions() {
-  const query = address.value.trim();
+function commandRows(query) {
   const normalize = (s) =>
     s
       .normalize("NFD")
@@ -235,16 +236,76 @@ function suggestions() {
     ...state.spaces
       .filter(([id]) => id !== state.current)
       .map(([id, name]) => ["Move to " + name + " and reload", { moveTab: [state.active, id] }]),
-    ...state.tabs.map((t) => [t.title, { select: t.id }, t.asleep ? "Sleeping" : "Tab"]),
+    ...(!query ? state.tabs.map((t) => [t.title, { select: t.id }, t.asleep ? "Sleeping" : "Tab"]) : []),
   ];
-  rows = actions.filter(([label, , hint]) =>
+  return actions.filter(([label, , hint]) =>
     normalize(label + " " + (hint || "")).includes(normalize(query)),
   );
-  if (query) rows.push(["Go to or search for “" + query + "”", { go: query }]);
+}
+
+// One listbox per chrome document. A newer edit, blur or container change
+// invalidates outstanding replies before they can replace the current rows.
+const suggestionMenu = $("menu");
+if (!floating) ice(suggestionMenu, { lens: false, touch: false });
+suggestionMenu.onmousedown = e => e.preventDefault();
+let editor = null, revision = 0;
+function closeSuggestions() {
+  revision++;
+  editor?.setAttribute("aria-expanded", "false");
+  editor?.removeAttribute("aria-activedescendant");
+  editor = null;
+  rows = [];
+  index = -1;
+  expand(suggestionMenu, false);
+}
+function positionSuggestions() {
+  if (!editor || floating) return;
+  const field = editor.parentElement.getBoundingClientRect();
+  const bottom = editor.closest(".pane")?.getBoundingClientRect().bottom ?? innerHeight;
+  const top = field.bottom + 6;
+  put(suggestionMenu, {
+    left: field.left + "px", top: top + "px", width: field.width + "px",
+    maxHeight: Math.max(0, bottom - top - 10) + "px",
+  });
+}
+function suggest(input) {
+  const query = input.value.trim();
+  if (!query && !floating) return closeSuggestions();
+  if (editor !== input) closeSuggestions();
+  editor = input;
+  const request = ++revision;
+  index = -1;
+  rows = [];
+  if (!query) return receiveSuggestions(request, []);
+  send({ suggest: [request, state.current, state.active, floating, query] });
+}
+window.receiveSuggestions = (request, hits) => {
+  if (request !== revision || !editor || editor !== document.activeElement) return;
+  const query = editor.value.trim();
+  rows = hits.map(({title, value, search, tab}) => [
+    title, tab ? {select:tab} : {go:value},
+    tab ? "Switch to tab" : search ? "Search" : value.replace(/^https?:\/\//, ""),
+    value, tab ? "globe" : search ? "search" : "history",
+  ]);
+  if (floating) rows.push(...commandRows(query));
+  if (query) rows.push([query, {go:query}, "Go or search", null, "external-link"]);
+  positionSuggestions();
+  expand(suggestionMenu, true);
+  editor.setAttribute("aria-expanded", "true");
+  $("results").scrollTop = 0;
   $("results").replaceChildren(
     pointer.n,
-    ...rows.map(([label, action, key], i) => {
-      const b = button(label, () => finish(action));
+    ...rows.map(([label, action, key, value, symbol], i) => {
+      const b = button(label, () => {
+        if (request === revision) finish(action);
+      });
+      b.tabIndex = -1;
+      b.setAttribute("aria-selected", "false");
+      if (symbol) {
+        b.className = "suggestion";
+        b.title = !value || label === value ? label : label + " — " + value;
+        b.setAttribute("aria-label", label + ", " + key);
+      }
       b.id = "result-" + i;
       b.setAttribute("role", "option");
       const icon =
@@ -255,10 +316,13 @@ function suggestions() {
             : action.pin
               ? "pin"
               : "search";
-      b.append(glyph(icon), text("span", label));
+      const tab = action.select && state.tabs.find(t => t.id === action.select);
+      const mark = tab ? el('<i class="mark"></i>') : glyph(symbol || icon);
+      if (tab) drawMark(mark, tab, false);
+      b.append(mark, text("span", label));
       if (key) {
         const hint = text("kbd", key);
-        if (label.startsWith("Ink:")) {
+        if (!symbol && label.startsWith("Ink:")) {
           hint.lang = "ja";
           hint.className = "k";
         }
@@ -267,42 +331,65 @@ function suggestions() {
       return b;
     }),
   );
-  highlight(0, true);
-}
+  highlight(floating ? 0 : null, true);
+};
 window.openBar = (kind) => {
   if (!floating && !TOP() && railMode !== "wide") {
     hovering = true;
     updateWidth();
   }
   mode = kind;
+  closeSuggestions();
   const commands = mode === "commands";
   address.value = commands ? "" : locationText();
   address.placeholder = commands ? "Search tabs, commands or the web" : "Search or enter address";
-  address.setAttribute("aria-expanded", commands);
-  expand($("menu"), commands);
-  if (commands) suggestions();
   address.focus();
   address.select();
+  if (commands) suggest(address);
 };
 address.onfocus = () => {
   if (!mode && state) openBar("url");
 };
-address.oninput = () => {
-  if (mode === "commands") suggestions();
-};
-address.onkeydown = (e) => {
-  if (e.isComposing) return;
-  if (e.key === "Enter") {
-    e.preventDefault();
-    if (!address.value.trim() && !mode) return;
-    const action = mode === "commands" ? rows[index]?.[1] : { go: (tried = address.value) };
-    finish(action);
-  } else if (mode === "commands" && ["ArrowUp", "ArrowDown"].includes(e.key)) {
-    e.preventDefault();
-    highlight(index + (e.key === "ArrowUp" ? -1 : 1));
-  }
-};
+function autocomplete(input) {
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-controls", "results");
+  input.setAttribute("aria-autocomplete", "both");
+  input.setAttribute("aria-expanded", "false");
+  input.oninput = () => suggest(input);
+  input.onblur = () => {
+    if (editor === input && !floating) closeSuggestions();
+  };
+  input.onkeydown = e => {
+    if (e.isComposing) return;
+    const selected = editor === input && rows[index];
+    if (e.key === "Enter") {
+      if (!selected && !input.value.trim()) return;
+      e.preventDefault();
+      if (input === address) tried = input.value;
+      finish(selected ? selected[1] : { go: input.value });
+    } else if (e.key === "Escape" && editor === input && !floating) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSuggestions();
+    } else if (editor === input && rows.length) {
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        const up = e.key === "ArrowUp";
+        highlight(index < 0 ? (up ? rows.length - 1 : 0) : index + (up ? -1 : 1), index < 0);
+      } else if (e.key === "Tab" && !e.shiftKey) {
+        const value = (selected || rows[0])[3];
+        if (!value || value === input.value) return;
+        e.preventDefault();
+        input.value = value;
+        input.setSelectionRange(value.length, value.length);
+        if (index < 0) highlight(0, true);
+      }
+    }
+  };
+}
+autocomplete(address);
 document.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
   if (film.playing && ["Escape", "Enter", " "].includes(e.key)) {
     e.preventDefault();
     film.cut();
@@ -415,6 +502,7 @@ solid.addEventListener("change", () => {
 });
 window.render = (next) => {
   const prev = state;
+  if (prev && prev.current !== next.current) $("results").replaceChildren();
   state = next;
   if (prev && prev.prefs.theme !== next.prefs.theme) ink();
   prefs = newest(state);
@@ -457,7 +545,7 @@ window.render = (next) => {
   state.slots = placesIn(state.shape, state.panes.length);
   maximized(state.maximized);
   if (prev?.setup !== state.setup) setup(state.setup);
-  if (!mode || prev?.active !== state.active || prev?.current !== state.current) dismiss();
+  if ((!mode && !editor) || prev?.active !== state.active || prev?.current !== state.current) dismiss();
   // A split keeps its dividers for as long as it lives, also out of sight.
   const kin = prev?.current === state.current && prev.panes.some((id) => state.panes.includes(id));
   if (!kin || prev.panes.length !== state.panes.length) {

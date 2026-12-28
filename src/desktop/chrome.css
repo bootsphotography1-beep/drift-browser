@@ -681,8 +681,41 @@ body:not(.wide, .top) .select {
   }
 }
 
-#menu {
-  display: none;
+/* Keep the glass mounted between edits. Only the list scrolls, so the
+   highlights along the rim stay aligned with the field. */
+body:not(.palette) #menu {
+  position: fixed;
+  z-index: 70;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  padding: 6px;
+  visibility: hidden;
+  --on: 0;
+  transform-origin: top;
+  transform: scale(.97);
+  transition: transform 160ms var(--s), --on 160ms var(--s), visibility 0s 160ms;
+}
+body:not(.palette) #menu.open {
+  visibility: visible;
+  --on: 1;
+  transform: none;
+  transition-delay: 0s;
+}
+#menu .ice {
+  --tint: color-mix(in srgb, var(--canvas) calc(78% + var(--tint-shift)), transparent);
+  --fog: 18px;
+}
+#menu .ice .frost { -webkit-mask: none; mask: none }
+body:not(.palette) #results {
+  height: auto;
+  max-height: 304px;
+  opacity: var(--on);
+  overscroll-behavior: contain;
+}
+@media (prefers-reduced-motion: reduce) {
+  body:not(.palette) #menu { transform: none }
 }
 .palette {
   height: 100vh;
@@ -738,6 +771,28 @@ body:not(.wide, .top) .select {
   height: 40px;
   border-radius: 8px;
   padding: 0 10px;
+}
+#results button.suggestion {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 40%);
+  gap: 8px;
+  text-align: left;
+  font: var(--fw) 13px/18px var(--fu);
+  color: var(--ink);
+}
+body:not(.palette) #results button { height: 38px; padding: 0 8px }
+#results .suggestion > svg { color: var(--secondary) }
+#results .suggestion kbd {
+  margin-right: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--secondary);
+  font: var(--fw) 11px/16px var(--fu);
+  background: none;
+  padding: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  #results button:not(.chosen):hover { background: var(--hover) }
 }
 #results .hl {
   inset: 0 0 auto;
