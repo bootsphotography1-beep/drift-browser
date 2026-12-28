@@ -13,15 +13,15 @@ const security = (() => {
         ["check", "No floe analytics", "floe does not collect or send usage data."],
         ["lock", "Websites are kept out", "A page cannot run floe’s own commands, or read your settings, history or list of downloads."],
       ]],
-    ["floe", 10000, "The request leaves floe",
-      "It goes to the site you chose, or to your search engine if you typed a search.",
+    ["floe", 10000, "Ads and trackers stop here",
+      "With the blocker on, floe stops matching third-party requests before they leave your device. The page request continues over HTTPS.",
       [
-        ["lock", "Plain HTTP is upgraded or refused", "Only addresses on this computer are exempt."],
+        ["shield-check", "Checked on your device", "The list comes with floe. No lookups or list downloads. Use the shield in the address bar to pause blocking for one site."],
+        ["lock", "HTTPS by default", "Plain HTTP is upgraded or refused, except on this computer. The web engine checks site certificates."],
         ["check", "Referrers between sites", "By default, another site can see which site sent you, without the page path or search terms. Pages can set their own policy."],
-        ["check", "Certificates are checked", `floe’s own connections${MAC ? ", for Canvas and site icons," : " to Canvas"} refuse a certificate your system does not trust. On websites, the web engine does the checking.`],
       ]],
     ["Encrypted", 11000, "It crosses the network, encrypted",
-      "HTTPS scrambles the request and the reply while they travel, so someone listening on the same Wi-Fi cannot read them.",
+      "HTTPS uses TLS to encrypt the request and the reply while they travel, so someone listening on the same Wi-Fi cannot read them.",
       [
         ["lock", "Hidden on the way", "The page, the forms you fill in, passwords and cookies."],
         ["eye", "Still visible", "The name of the site can show in DNS lookups and in the start of the connection (SNI)."],
@@ -37,6 +37,7 @@ const security = (() => {
   ];
   const LIMITS = [
     ["globe", "Your network can see where you go", "DNS and SNI can reveal the names of sites, and sites see your IP address. floe is not a VPN."],
+    ["shield", "Some tracking still works", "Sites can track you directly. The list misses some trackers and exempts common sign-in services. Your browser may start a connection before a request is blocked."],
     ["hard-drive", "Your history is as safe as your device", "Someone who can open your user account can read floe’s history and session files."],
     ["settings-2", "The system makes requests of its own", MAC
       ? "macOS and its web engine connect for things like certificate checks. floe does not control those."
@@ -51,6 +52,12 @@ const security = (() => {
   part.querySelector("h2").textContent = "How we secure your data";
   part.append(
     ...el(`<div><p>What happens between your click and a website, and what floe does on the way.</p>
+<div class="row protection">
+  ${lineOf(glyph("shield-check").outerHTML, 'Ad &amp; tracker blocker<small></small>', '<i class="switch"></i>', false)}
+</div>
+<div class="row site-shield" hidden>
+  ${lineOf(glyph("globe").outerHTML, "", "", false)}
+</div>
 <div class="journey">
   <div class="route">
     <span class="zone">Your device</span><span class="zone far">The internet</span>
@@ -58,11 +65,12 @@ const security = (() => {
     <span class="parcel" aria-hidden="true"><i></i>${glyph("lock").outerHTML}</span>
     <div role="tablist" aria-label="Steps of a request">
       ${node(0, glyph("mouse-pointer-click").outerHTML)}
-      ${node(1, `<svg class="word" aria-hidden="true" viewBox="46 184 412 182" fill-rule="evenodd"><path d="${P.word}"/></svg>`)}
+      ${node(1, glyph("shield-check").outerHTML)}
       ${node(2, "")}
       ${node(3, glyph("hard-drive").outerHTML)}
     </div>
     <span class="hop site"><span class="tag">Website</span><span class="node">${glyph("globe").outerHTML}</span></span>
+    <span class="intercept" aria-hidden="true"><i></i><b><span>Tracker </span>blocked</b>${glyph("x").outerHTML}</span>
     <span class="seen" data-at="1" aria-hidden="true">http${glyph("arrow-right").outerHTML}<b>https</b></span>
     <span class="seen" data-at="2" aria-hidden="true">${glyph("eye").outerHTML}<b>example.org</b>visible</span>
     <button type="button" class="pace"></button>
@@ -78,6 +86,66 @@ const security = (() => {
     pace = route.querySelector(".pace"),
     hops = [...route.querySelectorAll("[role=tab]")],
     panels = [...journey.querySelectorAll("[role=tabpanel]")];
+
+  const master = part.querySelector(".protection .line"),
+    local = part.querySelector(".site-shield .line"),
+    shield = $("shield"),
+    tally = master.querySelector("small");
+  master.setAttribute("role", "switch");
+  master.setAttribute("aria-label", "Ad & tracker blocker");
+  master.onclick = () => send({ blocking: !state.shield.enabled });
+  local.onclick = shield.onclick = () => {
+    const { target, host, paused } = state.shield;
+    send({ pauseSite: [target, host, !paused] });
+  };
+  function update({ host, target, enabled, paused, exempt, count, updating }) {
+    const shown = [state.active, target, host, enabled, paused, exempt, updating].join("/");
+    if (master.dataset.shown === shown) {
+      showCount(count);
+      return;
+    }
+    master.dataset.shown = shown;
+    journey.classList.toggle("unfiltered", !enabled);
+    const heading = enabled ? STEPS[1][2] : "The blocker is off";
+    panels[1].querySelector("h3").textContent = heading;
+    hops[1].setAttribute("aria-label", "Step 2: " + heading);
+    master.disabled = updating;
+    master.setAttribute("aria-checked", enabled);
+    const inSettings = target !== state.active;
+    local.parentNode.hidden = !inSettings || !host;
+    shield.hidden = inSettings || !host;
+    local.disabled = !enabled || exempt || updating;
+    local.querySelector(".name").textContent = host || "";
+    local.querySelector(".value").textContent = exempt ? "Sign-in service" : !enabled ? "Off" : paused ? "Resume blocking" : "Pause blocking";
+    shield.disabled = !enabled || exempt || updating;
+    const on = enabled && !paused && !exempt;
+    const title = !enabled ? "Blocker off in Settings" : exempt ? "Sign-in service exempt" :
+      `${paused ? "Resume" : "Pause"} blocking on ${host}`;
+    local.title = title;
+    shield.setAttribute("aria-checked", on);
+    shield.setAttribute("aria-label", shield.disabled ? title : "Block ads and trackers on " + host);
+    shield.dataset.action = title;
+    const mark = on ? "shield-check" : "shield";
+    if (shield.firstChild.dataset.i !== mark) {
+      shield.querySelector("svg")?.remove();
+      shield.prepend(glyph(mark));
+    }
+    showCount(count);
+  }
+  function showCount(count) {
+    const text = count.toLocaleString() + " blocked this session";
+    if (tally.textContent !== text) tally.textContent = text;
+    const title = shield.dataset.action + " · " + text;
+    if (shield.title !== title) shield.title = title;
+    const short = shield.getAttribute("aria-checked") === "true" ? (count > 999 ? "999+" : String(count)) : "–";
+    if (shield.lastChild.textContent !== short) shield.lastChild.textContent = short;
+  }
+  // Native count changes should never rebuild the tab strip or page layout.
+  window.blocked = (count) => {
+    if (!state?.shield) return;
+    state.shield.count = count;
+    showCount(count);
+  };
 
   /* ---------- the parcel ---------- */
   // Across in hundredths of the route, down in px from the middle of the tunnel. It
@@ -124,10 +192,21 @@ const security = (() => {
     if (quiet) return;
     const [frames, duration, iterations = 1] = MOVES[step];
     running.push(parcel.animate(frames, { duration, iterations }));
-    if (step === 1)
+    if (step === 1) {
+      // A second request follows the local branch and stops under the shield.
+      const dot = route.querySelector(".intercept i");
+      running.push(dot.animate([
+        { transform: "translateX(-20cqi)", opacity: 0, offset: 0 },
+        { transform: "translateX(-20cqi)", opacity: 1, offset: .15, easing: floeCurve.CSS },
+        { transform: "translateX(0)", opacity: 1, offset: .72 },
+        { transform: "scale(.3)", opacity: 0, offset: 1 },
+      ], { duration: 1450 }));
+      running.push(route.querySelector(".intercept b").animate(
+        [{ opacity: 0 }, { opacity: 0, offset: .7 }, { opacity: 1 }], { duration: 1650, easing: floeCurve.CSS }));
       // Open until it has been through floe.
       for (const [n, from] of [[parcel.firstChild, 1], [parcel.lastChild, 0]])
         running.push(n.animate({ opacity: [from, from] }, { duration: duration * 0.46 }));
+    }
     if (auto) {
       const clock = route.animate([], { duration: STEPS[step][1] });
       clock.onfinish = () => auto && show((step + 1) % STEPS.length);
@@ -184,5 +263,5 @@ const security = (() => {
   });
   label();
   show(0, true);
-  return { show, pick, get step() { return step; }, get auto() { return auto; }, get running() { return running.filter((a) => a.playState === "running").length; } };
+  return { show, pick, update, get step() { return step; }, get auto() { return auto; }, get running() { return running.filter((a) => a.playState === "running").length; } };
 })();

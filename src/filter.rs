@@ -15,12 +15,15 @@
 //! [`Filter::webkit_rules`] emits WebKit regex rules, with every block before
 //! every `ignore-previous-rules` exception to preserve that precedence.
 //!
-//! This is a network host filter only: it has no path, resource-type,
-//! third-party, cosmetic, or scriptlet rules. The embedded starter list is
-//! intentionally small and not exhaustive. WebKit applies its own URL
-//! canonicalization before evaluating the generated expressions.
+//! Only third-party loads are eligible. Top-page exceptions also suppress
+//! cosmetic hiding. Cleartext protection is independent and always runs last.
 
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::Path,
+};
 use url::Url;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,10 +32,92 @@ struct Rule {
     exception: bool,
 }
 
-/// A parsed collection of domain-suffix block and exception rules.
+/// Narrow, vendor-specific ad slots. Avoid generic names like .banner and .ad.
+pub const SLOTS: &str = "ins.adsbygoogle, div[id^='div-gpt-ad-'], iframe[id^='google_ads_iframe_']";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Policy {
+    pub enabled: bool,
+    pub paused: BTreeSet<String>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            paused: BTreeSet::new(),
+        }
+    }
+}
+
+impl Policy {
+    pub fn load(path: &Path) -> Self {
+        crate::storage::read(path, 1024 * 1024)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .filter(|p| p.paused.iter().all(|h| valid_site(h)))
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec(self)?;
+        if bytes.len() > 1024 * 1024 || !self.paused.iter().all(|h| valid_site(h)) {
+            return Err(std::io::Error::other("Invalid site exceptions"));
+        }
+        crate::storage::write_atomic(path, &bytes)
+    }
+}
+
+fn valid_site(host: &str) -> bool {
+    valid_hostname(host)
+        || host.parse::<std::net::Ipv4Addr>().is_ok()
+        || host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .is_some_and(|h| h.parse::<std::net::Ipv6Addr>().is_ok())
+}
+
+/// Store only the exact canonical host, never a path, port, login or query.
+pub fn site(url: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    let host = http_host(&url)?;
+    valid_site(host).then(|| host.to_owned())
+}
+
+fn http_host(url: &Url) -> Option<&str> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?;
+    let host = host.strip_suffix('.').unwrap_or(host);
+    (!host.is_empty() && !host.starts_with('.') && !host.contains("..")).then_some(host)
+}
+
+/// The compiled-in list uses only single-label public suffixes for blocked
+/// hosts. Compare the owning domain, including for a vendor's sibling CDNs.
+fn owner(host: &str) -> &str {
+    host.rmatch_indices('.')
+        .nth(1)
+        .map_or(host, |(i, _)| &host[i + 1..])
+}
+
 #[derive(Clone, Debug)]
 pub struct Filter {
     rules: Vec<Rule>,
+    blocked: HashSet<String>,
+    exempt: HashSet<String>,
+}
+
+fn matches(mut host: &str, set: &HashSet<String>) -> bool {
+    loop {
+        if set.contains(host) {
+            return true;
+        }
+        let Some((_, next)) = host.split_once('.') else {
+            return false;
+        };
+        host = next;
+    }
 }
 
 impl Default for Filter {
@@ -44,58 +129,108 @@ impl Default for Filter {
 impl Filter {
     /// Parses the supported ABP subset, silently skipping all other lines.
     pub fn parse(list: &str) -> Self {
+        let rules: Vec<_> = list.lines().filter_map(parse_rule).collect();
+        let hosts = |exception| {
+            rules
+                .iter()
+                .filter(|r| r.exception == exception)
+                .map(|r| r.host.clone())
+                .collect()
+        };
         Self {
-            rules: list.lines().filter_map(parse_rule).collect(),
+            blocked: hosts(false),
+            exempt: hosts(true),
+            rules,
         }
     }
 
-    /// Returns true when an HTTP(S) URL matches a block and no exception.
+    pub fn exempt(&self, host: &str) -> bool {
+        matches(host, &self.exempt)
+    }
+
+    pub fn active(&self, top: &str, policy: &Policy) -> bool {
+        policy.enabled && !policy.paused.contains(top) && !self.exempt(top)
+    }
+
     pub fn blocks(&self, url: &str) -> bool {
-        let parsed = match Url::parse(url) {
-            Ok(parsed) => parsed,
-            Err(_) => return false,
-        };
-        if parsed.scheme() != "http" && parsed.scheme() != "https" {
-            return false;
-        }
-
-        let host = match parsed.host_str() {
-            Some(host) => host,
-            None => return false,
-        };
-        let host = host.strip_suffix('.').unwrap_or(host);
-        if host.is_empty() || host.starts_with('.') || host.contains("..") {
-            return false;
-        }
-
-        if self
-            .rules
-            .iter()
-            .any(|rule| rule.exception && host_matches(host, &rule.host))
-        {
-            return false;
-        }
-        self.rules
-            .iter()
-            .any(|rule| !rule.exception && host_matches(host, &rule.host))
+        Url::parse(url).is_ok_and(|url| {
+            http_host(&url).is_some_and(|host| matches(host, &self.blocked) && !self.exempt(host))
+        })
     }
 
-    /// Returns a WKContentRuleList JSON array with exceptions ordered last.
+    /// Ask the native view for its top URL only on a candidate hit.
+    pub fn blocks_request(
+        &self,
+        url: &str,
+        policy: &Policy,
+        top_url: impl FnOnce() -> Option<String>,
+    ) -> bool {
+        if !policy.enabled {
+            return false;
+        }
+        let Ok(url) = Url::parse(url) else {
+            return false;
+        };
+        let Some(host) = http_host(&url) else {
+            return false;
+        };
+        if !matches(host, &self.blocked) || self.exempt(host) {
+            return false;
+        }
+        let Some(top) = top_url().and_then(|url| site(&url)) else {
+            return false;
+        };
+        self.active(&top, policy) && !host_matches(&top, owner(host))
+    }
+
     pub fn webkit_rules(&self) -> String {
-        let mut output = Vec::with_capacity(self.rules.len());
-        for exception in [false, true] {
-            for rule in self.rules.iter().filter(|rule| rule.exception == exception) {
-                let action = if exception {
-                    "ignore-previous-rules"
-                } else {
-                    "block"
-                };
-                output.push(json!({
-                    "trigger": {
+        self.webkit_policy(&Policy::default())
+    }
+
+    pub fn webkit_policy(&self, policy: &Policy) -> String {
+        let mut output = Vec::with_capacity(self.rules.len() + 10);
+        if policy.enabled {
+            for exception in [false, true] {
+                for rule in self.rules.iter().filter(|rule| rule.exception == exception) {
+                    let action = if exception {
+                        "ignore-previous-rules"
+                    } else {
+                        "block"
+                    };
+                    let mut trigger = json!({
                         "url-filter": webkit_pattern(&rule.host),
                         "url-filter-is-case-sensitive": false
-                    },
-                    "action": { "type": action }
+                    });
+                    if !exception {
+                        trigger["load-type"] = json!(["third-party"]);
+                    }
+                    output.push(json!({
+                        "trigger": trigger,
+                        "action": { "type": action }
+                    }));
+                }
+            }
+            output.push(json!({
+                "trigger": {"url-filter": "^https?://"},
+                "action": {"type":"css-display-none", "selector":SLOTS}
+            }));
+            let mut bypass: Vec<_> = self
+                .rules
+                .iter()
+                .filter(|r| r.exception)
+                .map(|r| webkit_pattern(&r.host))
+                .collect();
+            bypass.extend(policy.paused.iter().map(|host| {
+                let host = host
+                    .replace('.', "\\.")
+                    .replace('[', "\\[")
+                    .replace(']', "\\]");
+                format!(r"^https?://([^/?#@]*@)?{host}\.?(:[0-9]+)?/")
+            }));
+            if !bypass.is_empty() {
+                output.push(json!({
+                    "trigger": {"url-filter":".*", "if-top-url":bypass},
+                    "action":{"type":"ignore-previous-rules"}
                 }));
             }
         }
@@ -180,7 +315,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_embeds_the_starter_list() {
+    fn default_embeds_the_local_list() {
         let filter = Filter::default();
         assert!(!filter.rules.is_empty());
         assert!(filter.blocks("https://doubleclick.net/"));
@@ -300,15 +435,15 @@ mod tests {
         let ads_pattern = webkit_pattern("ads.example.net");
         let allowed_pattern = webkit_pattern("allowed.example.com");
 
-        assert_eq!(rules.len(), 11);
-        assert_eq!(rules[7]["trigger"]["url-filter"], "^ws://");
+        assert_eq!(rules.len(), 13);
+        assert_eq!(rules[9]["trigger"]["url-filter"], "^ws://");
         assert!(rules
             .iter()
             .all(|r| !r["trigger"]["url-filter"].as_str().unwrap().contains('|')));
-        assert_eq!(rules[3]["action"]["type"], "block");
-        assert_eq!(rules[3]["trigger"]["url-filter"], "^http://");
-        assert_eq!(rules[4]["action"]["type"], "ignore-previous-rules");
-        assert!(rules[4]["trigger"]["url-filter"]
+        assert_eq!(rules[5]["action"]["type"], "block");
+        assert_eq!(rules[5]["trigger"]["url-filter"], "^http://");
+        assert_eq!(rules[6]["action"]["type"], "ignore-previous-rules");
+        assert!(rules[6]["trigger"]["url-filter"]
             .as_str()
             .unwrap()
             .ends_with("(:[0-9]+)?/"));
@@ -342,5 +477,150 @@ mod tests {
             webkit_pattern("example.com"),
             r"^https?://([^/?#@]*@)?([a-z0-9_-]+\.)*example\.com\.?(:[0-9]+)?/"
         );
+    }
+
+    #[test]
+    fn every_bundled_rule_parses_and_has_a_unique_host() {
+        let list = include_str!("../assets/blocklist.txt");
+        let filter = Filter::default();
+        let entries = list
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('!'))
+            .count();
+        assert_eq!(filter.rules.len(), entries);
+        assert_eq!(filter.blocked.len() + filter.exempt.len(), entries);
+        for host in &filter.blocked {
+            assert!(filter.blocks(&format!("https://{host}/")), "{host}");
+        }
+    }
+
+    #[test]
+    fn invalid_pause_file_cannot_inject_a_webkit_pattern() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shield.json");
+        std::fs::write(
+            &path,
+            br#"{"enabled":false,"paused":[".*","news.example/path"]}"#,
+        )
+        .unwrap();
+        assert_eq!(Policy::load(&path), Policy::default());
+        assert_eq!(site("about:blank"), None);
+        assert_eq!(site("https://[::1]:8080/").as_deref(), Some("[::1]"));
+    }
+
+    #[test]
+    fn third_party_ads_frames_pixels_and_beacons() {
+        let filter = Filter::default();
+        let policy = Policy::default();
+        for host in [
+            "ads.doubleclick.net",
+            "pagead2.googlesyndication.com",
+            "c.amazon-adsystem.com",
+            "bat.bing.com",
+            "px.ads.linkedin.com",
+            "www.google-analytics.com",
+            "api.segment.io",
+            "pixel.wp.com",
+        ] {
+            let url = format!("https://{host}/collect");
+            assert!(
+                filter.blocks_request(&url, &policy, || Some("https://news.example/".into())),
+                "{host}"
+            );
+            assert!(!filter.blocks_request(&url, &policy, || Some(format!(
+                "https://www.{}/",
+                owner(host)
+            ))));
+        }
+        assert!(
+            !filter.blocks_request("https://example.org", &policy, || panic!(
+                "no native lookup for a miss"
+            ))
+        );
+        assert!(!filter.blocks_request("https://doubleclick.net", &policy, || None));
+    }
+
+    #[test]
+    fn login_exceptions_win_even_over_a_future_block() {
+        let mut list = include_str!("../assets/blocklist.txt").to_owned();
+        for line in include_str!("../assets/blocklist.txt")
+            .lines()
+            .filter_map(|s| s.strip_prefix("@@"))
+        {
+            list.push_str(&format!("{line}\n"));
+        }
+        let filter = Filter::parse(&list);
+        for host in [
+            "duosecurity.com",
+            "login.microsoftonline.com",
+            "aadcdn.msauth.net",
+            "msftauth.net",
+            "accounts.google.com",
+            "gstatic.com",
+            "appleid.apple.com",
+            "school.okta.com",
+            "auth0.com",
+            "github.com",
+            "connect.facebook.net",
+            "challenges.cloudflare.com",
+        ] {
+            assert!(filter.exempt(host), "{host}");
+            assert!(!filter.blocks(&format!("https://{host}/mfa")));
+            assert!(!filter.blocks_request(
+                "https://doubleclick.net",
+                &Policy::default(),
+                || Some(format!("https://{host}/login"))
+            ));
+        }
+        assert!(!filter.exempt("okta.com.attacker.example"));
+    }
+
+    #[test]
+    fn pauses_are_exact_local_and_reversible() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shield.json");
+        let mut policy = Policy::load(&path);
+        let filter = Filter::default();
+        let hit = |p: &Policy, top: &str| {
+            filter.blocks_request("https://ads.doubleclick.net", p, || Some(top.into()))
+        };
+        let top = "https://USER:pass@News.Example.:8443/?code=secret";
+        assert!(hit(&policy, top));
+        let key = site(top).unwrap();
+        assert_eq!(key, "news.example");
+        policy.paused.insert(key.clone());
+        policy.save(&path).unwrap();
+        assert_eq!(Policy::load(&path), policy);
+        assert!(!hit(&policy, top));
+        assert!(hit(&policy, "https://sub.news.example/"));
+        assert!(hit(&policy, "https://news.example.org/"));
+        policy.enabled = false;
+        assert!(!hit(&policy, "https://another.example"));
+        policy.enabled = true;
+        policy.paused.remove(&key);
+        assert!(hit(&policy, top));
+    }
+
+    #[test]
+    fn native_policy_keeps_transport_last_even_when_disabled() {
+        let f = Filter::default();
+        let mut policy = Policy::default();
+        policy.paused.insert("news.example".into());
+        let rules = |p: &Policy| {
+            serde_json::from_str::<Vec<serde_json::Value>>(&f.webkit_policy(p)).unwrap()
+        };
+        let active = rules(&policy);
+        assert_eq!(active[0]["trigger"]["load-type"], json!(["third-party"]));
+        assert_eq!(active[active.len() - 10]["action"]["selector"], SLOTS);
+        assert!(active[active.len() - 9]["trigger"]["if-top-url"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p.as_str().unwrap().contains("news\\.example")));
+        policy.enabled = false;
+        let off = rules(&policy);
+        assert_eq!(&active[active.len() - 8..], off);
+        assert_eq!(off[0]["trigger"]["url-filter"], "^http://");
+        assert_eq!(off[4]["trigger"]["url-filter"], "^ws://");
     }
 }

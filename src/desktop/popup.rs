@@ -457,7 +457,7 @@ mod native {
             // process group and the opener. Only the scripts of the tab, which
             // report to the tab, are left out.
             let controller = unsafe { WKUserContentController::new(main) };
-            platform::block(&controller)?;
+            platform::block(&controller, &me.proxy)?;
             unsafe { config.setUserContentController(&controller) };
             if !asked.window(&url) {
                 let window = match me.popup {
@@ -829,7 +829,7 @@ mod native {
             .with_bounds(window_bounds(&window))
             .build_as_child(&window)?;
         platform::verify_store(&view, profile)?;
-        platform::block(&view, shell.filter.clone())?;
+        platform::block(&view, proxy.clone())?;
         let from = Origin {
             tab: ask.opener,
             popup: Some(id),

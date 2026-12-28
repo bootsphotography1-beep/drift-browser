@@ -111,11 +111,14 @@ The **20–40 MB** goal applies to the idle release host process. Measure the en
 
 ## Request filtering
 
-The embedded original starter list supports `||host^` and `@@||host^`. Matching is case-insensitive on DNS boundaries, with exceptions winning. The parser ignores unsupported syntax. There are no remote list updates, cosmetic rules, scriptlets or third-party classification.
+The list in `assets/blocklist.txt` is bundled at build time. There is no remote update or reputation service. `||host^` matches a host and its subdomains. Identity exceptions (`@@||host^`) win for both the destination and the top page. Only third-party HTTP(S) loads qualify. Never list a shared sign-in SDK as a tracker. The narrow cosmetic selectors cover Google ad slots. They never hide generic banners or dialogs.
 
-- **Windows** installs WebResourceRequested on each page before loading its first URL. It checks all resource contexts and uses all request-source kinds when the runtime supports them. Matching requests receive a local 403 with no-store.
-- **macOS** compiles the same list as ordered WKContentRuleList rules. The completion block attaches the result to the page's user content controller before Rust starts navigation. A compilation failure leaves the page paused.
-- Filters can break sites. The list is deliberately small and the adapters depend on which requests the OS exposes. **30–50% page RAM savings** is a hypothesis to test on ad-heavy pages. No such savings are claimed for the current list.
+The address shield and Settings → Security share one policy. `shield.json` contains the global switch and exact canonical paused hosts. It is a local, unencrypted file written atomically alongside preferences. Only trusted chrome can submit a change. Rust checks the tab and native URL again before saving a pause. Changes apply to subsequent requests without replaying a form or redirect. Reload to retry a blocked load or refresh WebKit's cosmetic rules. The session tally stays in memory and includes popups. It counts only native ad or tracker denials, excluding cosmetic matches and transport enforcement.
+
+- **Windows** installs `WebResourceRequested` before loading a page or popup, for all contexts and all available request-source kinds. Suffix lookups use hash sets. Every blocked domain in the curated list has a single-label public suffix. Revisit the owner comparison before adding a multi-label suffix. `NavigationStarting` identifies the top document so an embedded frame can receive a local no-store 403 without cancelling a top-level login. A small stylesheet on tab pages respects site CSP. The shared WebView2 environment requests background networking suppression to avoid Edge configuration lookups on startup. OS services can still connect independently.
+- **macOS** compiles the rules once per policy through `WKContentRuleListStore`. Pages wait for the first compilation. Related views share the result. On changes, the current policy remains until compilation and persistence succeed. The optional private navigation-delegate action notification supplies the count. If a WebKit version omits it, the tally can undercount. Blocking uses public WebKit APIs and requires no page script.
+- **Limits** include first-party tracking, unlisted services, explicitly exempt sites, cached content and requests the engine does not expose. A web engine may start DNS or speculative connections before returning a local block. Turning off ad blocking never turns off the remote HTTP and WS guard.
+- Run `tools/perf.py --shield --security` on Windows with the built executable. A loopback proxy refuses external tunnels while the probe checks local 403s, counts, CSS, persisted pauses and controls. The macOS `webkit_rules` test sends the generated JSON for default, paused and disabled states to the native compiler in a temporary store.
 
 ## Verification plan
 
@@ -123,7 +126,7 @@ Use release builds on each machine with the same display size, idle period and f
 
 1. Measure a blank window after 30 seconds. Open one static page, then a second pane. Compare with the palette visible and after dismissal.
 2. Open 20 deterministic fixture pages. Record live views, memory and request counts at peak and after 130 seconds. Repeat with an edited form, playing media and split view. Wake the oldest unloaded tab and check the restored offset.
-3. Replay identical fixtures with the starter list and a locally built empty-list control. Compare page-process memory and actual requests at the same load milestone. Repeat cold and warm runs, report medians and variability, and count broken pages.
+3. Replay identical fixtures with the bundled list and a locally built empty-list control. Compare page-process memory and actual requests at the same load milestone. Repeat cold and warm runs, report medians and variability, and count broken pages.
 4. Check high DPI, narrow windows, increased contrast, reduced motion, keyboard navigation, macOS VoiceOver and Windows Narrator. Verify the address display across redirects and same-document navigation before relying on the browser for sensitive work.
 
 ## Site icons

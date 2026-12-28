@@ -109,7 +109,7 @@ def wait_for(fn, timeout=10):
 
 
 class App:
-    def __init__(self, exe, root, url, setup=False, port=None, keep=False):
+    def __init__(self, exe, root, url, setup=False, port=None, keep=False, proxy=None):
         self.root = root
         settings = root / "floe"
         settings.mkdir(exist_ok=True)
@@ -131,6 +131,8 @@ class App:
             # Never the real folder.
             FLOE_DOWNLOADS=str(root / f"files-{root.name}"),
         )
+        if proxy:
+            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] += f" --proxy-server={proxy}"
         # LOCALAPPDATA isolates this run. A process-wide WebView2 override
         # would force every container back into a single environment.
         env.pop("WEBVIEW2_USER_DATA_FOLDER", None)
@@ -189,6 +191,9 @@ class App:
         self.ws.send(json.dumps({"id": self.seq, "method": method, "params": params}))
         while True:
             response = json.loads(self.ws.recv())
+            if response.get("method") == "Network.responseReceived" and hasattr(self, "responses"):
+                reply = response["params"]["response"]
+                self.responses[reply["url"]] = reply["status"]
             if response.get("method") == "Runtime.exceptionThrown":
                 self.errors.append(response["params"]["exceptionDetails"])
             if response.get("id") == self.seq:
@@ -4107,6 +4112,86 @@ def migration(exe, _url):
             app.cleanup()
 
 
+def shield(exe, url):
+    """A refusing loopback proxy distinguishes native blocks from failed loads."""
+    connections = []
+
+    class Sink(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            connections.append(self.path)
+            self.send_error(502)
+
+        def do_CONNECT(self):
+            connections.append(self.path)
+            self.send_error(502)
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Sink) as sink, \
+            tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        threading.Thread(target=sink.serve_forever, daemon=True).start()
+        root = Path(folder)
+        proxy = f"127.0.0.1:{sink.server_port}"
+        app = App(exe, root, url, proxy=proxy)
+        try:
+            app.attach()
+            app.check("active().title==='Local fixture' && !active().loading && !active().fresh")
+            assert not connections, ("Unexpected startup tunnels", connections)
+            print("PASS no external startup tunnels through the loopback proxy")
+            page = Beside(app, lambda p: p["url"] == url)
+            statuses = {}
+            with page:
+                app.responses = statuses
+                app.rpc("Network.enable")
+                app.js("""document.body.insertAdjacentHTML("beforeend",
+                    '<ins class="adsbygoogle">ad</ins><div class="banner">content</div>')""")
+                app.check("getComputedStyle(document.querySelector('ins')).display==='none'")
+                assert app.js("document.querySelector('.banner').offsetHeight>0")
+                app.js("""document.body.insertAdjacentHTML("beforeend",
+                    '<img src="https://pixel.doubleclick.net/p"><iframe src="https://ad.doubleclick.net/frame"></iframe>')""")
+            app.check("state.shield.count===2 && document.querySelector('#shield span').textContent==='2'")
+            # A document navigation can speculatively preconnect before the
+            # native callback. Require the local 403 for the frame itself.
+            assert "pixel.doubleclick.net:443" not in connections, connections
+            with page:
+                wait_for(lambda: app.js("document.readyState==='complete'") and
+                         all(key in statuses for key in ("https://ad.doubleclick.net/frame", "https://pixel.doubleclick.net/p")))
+                assert statuses.get("https://ad.doubleclick.net/frame") == 403, statuses
+                assert statuses.get("https://pixel.doubleclick.net/p") == 403, statuses
+            print("PASS pixel and frame stopped locally, live count, narrow cosmetics")
+            click(app, "#shield")
+            app.check("state.shield.paused")
+            with page:
+                app.check("document.querySelector('ins').offsetHeight>0")
+                app.js("new Image().src='https://pixel.doubleclick.net/resume'")
+            wait_for(lambda: "pixel.doubleclick.net:443" in connections)
+            assert app.js("state.shield.count") == 2
+            page.close()
+            app.close()
+            app = App(exe, root, None, keep=True, proxy=proxy)
+            app.attach()
+            app.check("state.shield.paused && state.shield.count===0 && !active().fresh")
+            click(app, "#shield")
+            app.check("!state.shield.paused")
+            print("PASS pause releases requests, pause persists, tally resets, shield resumes")
+            app.js("send('settings')")
+            settings_ready(app)
+            click(app, ".set [data-to=security]")
+            for paused in ("true", "false"):
+                click(app, ".site-shield .line")
+                app.check(f"state.shield.paused==={paused}")
+            for enabled in ("false", "true"):
+                click(app, ".protection .line")
+                app.check(f"state.shield.enabled==={enabled}")
+                assert json.loads((root / "floe/shield.json").read_text())["enabled"] == (enabled == "true")
+            assert not app.errors, app.errors
+            print("PASS global switch saves both states")
+        finally:
+            app.cleanup()
+            sink.shutdown()
+
+
 def security(exe, url):
     """Settings, "How we secure your data": steps, pauses, layout and pictures."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -4257,6 +4342,7 @@ def main():
     parser.add_argument("--pins", action="store_true")
     parser.add_argument("--sound", action="store_true")
     parser.add_argument("--downloads", action="store_true")
+    parser.add_argument("--shield", action="store_true")
     parser.add_argument("--security", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
@@ -4266,7 +4352,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (autocomplete, ui, migration, address, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, swipe, pins, sound, downloads, security)
+        for f in (autocomplete, ui, migration, address, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, swipe, pins, sound, downloads, shield, security)
         if getattr(args, f.__name__)
     ]
     if chosen:

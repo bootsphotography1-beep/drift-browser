@@ -1,11 +1,11 @@
 use super::{Event, Proxy, Result, TabId};
-use floe::filter::Filter;
+use floe::filter::{site, SLOTS};
 use std::rc::Rc;
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ExecuteScriptCompletedHandler,
     FaviconChangedEventHandler, FrameCreatedEventHandler, GetFaviconCompletedHandler,
     IsDocumentPlayingAudioChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
-    SourceChangedEventHandler, WebResourceRequestedEventHandler,
+    NavigationStartingEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::{
     core::{w, Interface, BOOL, HSTRING, PWSTR},
@@ -298,9 +298,9 @@ pub fn shortcuts(view: &WebView, proxy: Proxy) -> Result<()> {
     Ok(())
 }
 
-pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> Result<()> {
+pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
     shortcuts(view, proxy.clone())?;
-    block(view, filter)?;
+    block(view, proxy.clone())?;
     // currententrychange fires before WebView2 updates Source.
     let location = proxy.clone();
     unsafe {
@@ -329,8 +329,16 @@ pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> R
     Ok(())
 }
 
+fn top_url(view: Option<ICoreWebView2>) -> Option<String> {
+    let mut source = PWSTR::null();
+    unsafe {
+        view?.Source(&mut source).ok()?;
+    }
+    Some(take_pwstr(source))
+}
+
 /// Answer blocked requests of a page or popup before they leave.
-pub fn block(view: &WebView, filter: Rc<Filter>) -> Result<()> {
+pub fn block(view: &WebView, proxy: Proxy) -> Result<()> {
     let core = view.webview();
     let environment = view.environment();
     // The controller owns its handlers. Do not capture the controller or
@@ -345,14 +353,47 @@ pub fn block(view: &WebView, filter: Rc<Filter>) -> Result<()> {
         } else {
             core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
         }
+        // WebView2 calls both top navigations and frames DOCUMENT and can
+        // omit Sec-Fetch-Dest. Only NavigationStarting identifies the main
+        // frame. Keep just its destination host through redirects and POSTs.
+        let destination = Rc::new(std::cell::RefCell::new(None));
+        let pending = destination.clone();
+        core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                pending.replace(site(&take_pwstr(uri)));
+                Ok(())
+            })),
+            &mut 0,
+        )?;
         core.add_WebResourceRequested(
-            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut uri = PWSTR::null();
                 let request = args.Request()?;
                 request.Uri(&mut uri)?;
                 let uri = take_pwstr(uri);
-                if floe::address::plaintext_remote(&uri) || filter.blocks(&uri) {
+                // WebView2 supplies a canonical URI. Avoid parsing normal
+                // HTTPS traffic twice while preserving the HTTP/WS guard.
+                let plaintext =
+                    !uri.starts_with("https://") && floe::address::plaintext_remote(&uri);
+                let shield = &proxy.shield;
+                let ad = !plaintext
+                    && shield
+                        .filter
+                        .blocks_request(&uri, &shield.policy.borrow(), || {
+                            let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                            args.ResourceContext(&mut context).ok()?;
+                            if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+                                && site(&uri) == *destination.borrow()
+                            {
+                                return None;
+                            }
+                            top_url(sender)
+                        });
+                if plaintext || ad {
                     let response = environment.CreateWebResourceResponse(
                         None,
                         403,
@@ -360,6 +401,9 @@ pub fn block(view: &WebView, filter: Rc<Filter>) -> Result<()> {
                         w!("Cache-Control: no-store"),
                     )?;
                     args.SetResponse(&response)?;
+                    if ad {
+                        proxy.blocked();
+                    }
                 } else {
                     // Leave the engine's referrer policy intact for web requests.
                     // A same-origin preload can still carry a callback secret.
@@ -380,6 +424,30 @@ pub fn block(view: &WebView, filter: Rc<Filter>) -> Result<()> {
             &mut 0,
         )?;
     }
+    Ok(())
+}
+
+/// One small stylesheet per document. A site CSP can decline it. Never
+/// publish the list of paused sites, observe the DOM or run a polling loop.
+pub fn cosmetics(view: &WebView, proxy: &Proxy) -> Result<()> {
+    let Some(host) = site(&view.url()?) else {
+        return Ok(());
+    };
+    let shield = &proxy.shield;
+    let active = shield.filter.active(&host, &shield.policy.borrow());
+    let host = serde_json::to_string(&host)?;
+    view.evaluate_script(&format!(
+        r#"(() => {{
+        if (location.hostname.replace(/\.$/, "") !== {host}) return;
+        const old = document.querySelector("style[data-floe-slots]");
+        if (!{active}) {{ old?.remove(); return; }}
+        if (old || !document.head) return;
+        const style = document.createElement("style");
+        style.dataset.floeSlots = "";
+        style.textContent = "{SLOTS} {{display:none!important}}";
+        document.head.append(style);
+    }})()"#
+    ))?;
     Ok(())
 }
 
@@ -486,6 +554,9 @@ pub fn browser(context: &mut wry::WebContext) -> wry::WebViewBuilder<'_> {
     use wry::WebViewBuilderExtWindows;
     wry::WebViewBuilder::new_with_web_context(context).with_additional_browser_args(concat!(
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,SkiaGraphite",
+        // Suppress WebView2's own background startup traffic, including
+        // Edge configuration lookups. Page traffic still uses native TLS.
+        " --disable-background-networking",
         " --autoplay-policy=no-user-gesture-required",
     ))
 }

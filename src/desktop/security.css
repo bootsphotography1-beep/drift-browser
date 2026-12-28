@@ -25,7 +25,7 @@
 .route .tag svg { width: 13px; height: 13px }
 .node { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--raised); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent), 0 1px 3px var(--shadow); transition: box-shadow .28s var(--s), color .2s var(--s) }
 .route .node svg { width: 20px; height: 20px; stroke-width: 1.75 }
-.route .node .word { width: 32px; height: 15px; fill: currentColor }
+
 .h0 { left: 11cqi }
 .h1 { left: 34cqi }
 .h2 { left: 61cqi; top: 46px; width: calc(54cqi - 76px); margin-left: calc(38px - 27cqi); height: 76px; align-content: start }
@@ -61,4 +61,35 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .tunnel, .tag, .node, .seen, .told > div, .told > [inert] { transition: none }
+}
+
+/* The same shield in the address field and on the settings sheet. */
+#bar #shield { display: flex; width: auto; min-width: 32px; padding: 0 6px; gap: 4px; height: 28px; border-radius: 6px; font: 500 12px/16px var(--fu); font-variant-numeric: tabular-nums }
+#bar #shield[hidden] { display: none }
+#bar #shield[aria-checked=true] svg, .protection [aria-checked=true] .ic { color: var(--accent) }
+#bar #shield:disabled { color: var(--faint) }
+#bar #address { min-width: 0 }
+.protection .line { grid-template-columns: var(--ic) minmax(0,1fr) auto; height: auto; min-height: 62px; padding: 8px 0; gap: var(--gap) }
+.protection .line .name { white-space: normal }
+.site-shield .line { grid-template-columns: var(--ic) minmax(0,1fr) auto; font-size: 14px }
+.site-shield .line .value { font-size: 13px }
+.site-shield .line:enabled:hover .value { color: var(--accent) }
+.protection small { display: block; font: var(--fw) 13px/19px var(--fu); font-variant-numeric: tabular-nums; color: var(--muted) }
+.protection .switch { display: block; width: 36px; height: 22px; padding: 3px; border-radius: 11px; background: var(--control); box-shadow: inset 0 0 0 var(--hair) var(--stroke) }
+.protection .switch::after { content: ""; display: block; width: 16px; height: 16px; border-radius: 8px; background: white; box-shadow: 0 1px 3px #0003 }
+.protection [aria-checked=true] .switch { background: var(--accent) }
+.protection [aria-checked=true] .switch::after { transform: translateX(14px) }
+.intercept { position: absolute; left: 11cqi; top: 126px; width: 23cqi; height: 20px; display: flex; align-items: center; justify-content: flex-end; gap: 4px; color: var(--accent); opacity: 0; pointer-events: none }
+.intercept b { font: 500 12px/18px var(--fu) }
+.intercept i { position: absolute; width: 6px; height: 6px; right: 6px; border-radius: 50%; background: currentColor; opacity: 0 }
+.route .intercept svg { width: 16px; height: 16px; padding: 2px; fill: none; stroke: var(--on-accent); stroke-width: 2.5; stroke-linecap: round; background: var(--accent); border-radius: 50%; margin-right: -8px }
+[data-step="1"]:not(.unfiltered) .intercept { opacity: 1 }
+[data-step="1"]:not(.unfiltered) .bend { height: 40px; border-bottom: none; border-radius: 0 }
+.intercept b { white-space: nowrap }
+.intercept b::first-letter { text-transform: uppercase }
+.unfiltered .h1 .node svg path + path { display: none }
+@container (max-width: 380px) { .intercept b span { display: none } }
+@media (prefers-reduced-motion: no-preference) {
+  .protection .switch, .intercept { transition: background-color .24s var(--s), opacity .24s var(--s) }
+  .protection .switch::after { transition: transform .24s var(--s) }
 }
