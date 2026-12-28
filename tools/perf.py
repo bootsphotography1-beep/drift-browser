@@ -1640,21 +1640,37 @@ def popups(exe, url):
                     popup.click(50, 50)
                     gone()
                     signed_in(site, port, user, count)
-                # Without a size it is a tab, and closing it leads back.
-                before = app.js("state.tabs.length")
-                site.click(20, 125)
+                # "popup" alone is a window as well.
+                site.click(20, 225)
                 popup = Target(where, "/idp")
-                app.check(f"state.tabs.length==={before + 1} && state.active!=={opener} && active().title==='Account'")
-                assert not named()
+                wait_for(named)
                 popup.click(50, 50)
+                gone()
                 signed_in(site, port, user, 3)
+                # Without either it is a tab, also when its address comes later.
+                # It has its opener, and closing it leads back.
+                before = app.js("state.tabs.length")
+                for count, y in ((4, 125), (5, 275)):
+                    site.click(20, y)
+                    popup = Target(where, "/idp")
+                    app.check(f"state.tabs.length==={before + 1} && state.active!=={opener} && active().title==='Account'")
+                    assert not named() and popup.js("!!opener")
+                    popup.click(50, 50)
+                    signed_in(site, port, user, count)
+                    app.check(f"state.tabs.length==={before} && state.active==={opener}")
+                # A page without an address is seen too.
+                site.click(20, 325)
+                app.check(f"state.tabs.length==={before + 1} && active().title==='Receipt' && !active().loading")
+                app.check("views.length===1 && views[0].kind==='web' && !active().fresh && !address.value && active().url==='about:blank#page'")
+                assert not named()
+                app.js(f"send({{close:state.active}});send({{select:{opener}}})")
                 app.check(f"state.tabs.length==={before} && state.active==={opener}")
                 # The page notices when the user closes the window.
                 site.click(20, 25)
                 Target(where, "/idp")
                 ctypes.windll.user32.PostMessageW(wait_for(named), 0x10, 0, 0)
                 gone()
-                site.check("popup.closed && answers.length===3")
+                site.check("popup.closed && answers.length===5")
                 # A plain link gets a tab.
                 site.click(20, 175)
                 app.check(f"state.tabs.length==={before + 1} && active().url.endsWith('/fixture-link') && !active().loading")
@@ -1666,7 +1682,7 @@ def popups(exe, url):
                 wait_for(named)
                 app.js(f"send({{close:{opener}}})")
                 gone()
-                print(f"PASS popups in {name}: opener, message, close, tab, link and ownership")
+                print(f"PASS popups in {name}: opener, message, close, tab, written page, link and ownership")
             # Erasing a container must not be stopped by its open popup.
             app.js(f"send({{go:'{base}/site'}})")
             app.check("active().title==='Site' && !active().loading")

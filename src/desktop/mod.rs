@@ -337,8 +337,10 @@ enum Event {
     /// Pages wait for windows they asked for.
     #[cfg(windows)]
     Asked,
+    /// WebKit has made the page of a new tab for another page.
+    #[cfg(target_os = "macos")]
+    Opened(TabId),
     /// The page called `window.close()`.
-    #[cfg(windows)]
     Shut(TabId),
 }
 
@@ -434,6 +436,9 @@ struct Page {
     revealed: Option<Instant>,
     /// It has replaced its skeleton.
     settled: bool,
+    /// Another page opened this one without an address, to write into it or to
+    /// send it somewhere later. What was written cannot be loaded again.
+    blank: bool,
     /// A document has taken the place of the empty one the view began with.
     committed: bool,
     loading: bool,
@@ -444,6 +449,44 @@ struct Page {
 }
 
 impl Page {
+    fn new(
+        view: WebView,
+        ears: Option<platform::Ears>,
+        downloads: downloads::Watch,
+        #[cfg(target_os = "macos")] host: objc2::rc::Retained<popup::Host>,
+    ) -> Result<Self> {
+        Ok(Self {
+            ears,
+            closed: None,
+            frame: platform::Frame::new(&view)?,
+            opener: None,
+            #[cfg(target_os = "macos")]
+            _host: host,
+            _downloads: downloads,
+            #[cfg(windows)]
+            last_sample: None,
+            view,
+            ready: false,
+            drawn: false,
+            revealed: None,
+            settled: false,
+            blank: false,
+            committed: false,
+            loading: true,
+            dirty: false,
+            playing: false,
+            scroll: 0,
+            restore: None,
+        })
+    }
+
+    /// Nothing is on its way to a page without an address. It is shown as it is.
+    fn unaddressed(&mut self) {
+        self.blank = true;
+        self.drawn = true;
+        self.loading = false;
+    }
+
     /// The page takes over from its skeleton. A page out of sight waits until
     /// it is looked at, because it draws nothing before that. Returns whether
     /// it begins to come in now.
@@ -471,6 +514,37 @@ impl Page {
         self.frame.unveil(&self.view)?;
         Ok(true)
     }
+}
+
+/// What every page in a tab may do, and what it reports to the shell.
+fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBuilder<'a> {
+    let (title, load, page) = (route.clone(), route.clone(), route.clone());
+    builder
+        .with_visible(false)
+        .with_focused(false)
+        .with_navigation_handler(|url| {
+            url == BLANK || Url::parse(&url).is_ok_and(|u| address::permitted(&u))
+        })
+        .with_download_started_handler(|_, _| false)
+        .with_document_title_changed_handler(move |s| {
+            let _ = title.send_event(Event::Title(id, s.chars().take(180).collect()));
+        })
+        .with_on_page_load_handler(move |phase, url| {
+            // An empty document may be written into before the shell hears of it.
+            if Url::parse(&url).is_ok_and(|u| address::permitted(&u)) {
+                let _ =
+                    load.send_event(Event::Loaded(id, matches!(phase, PageLoadEvent::Finished)));
+            }
+        })
+        .with_initialization_script(include_str!("observe.js"))
+        .with_ipc_handler(move |request| {
+            let body = request.body();
+            if body.len() <= 80 {
+                if let Ok(event) = serde_json::from_str::<Observation>(body) {
+                    let _ = page.send_event(Event::Page(id, event));
+                }
+            }
+        })
 }
 
 /// Tell the chrome that a page is coming in, so its skeleton stays as it is.
@@ -541,9 +615,6 @@ impl Shell {
     /// loads it, so that both can talk to each other.
     fn create(&self, id: TabId, bounds: Bounds, opener: Option<TabId>) -> Result<Page> {
         let route = self.proxy.for_window(self.window.id());
-        let title = route.clone();
-        let load = route.clone();
-        let page = route.clone();
         let profile = self.model.current().profile;
         if profile.is_some() && !platform::containers(&self.chrome) {
             return Err("Isolated profiles unavailable".into());
@@ -586,29 +657,7 @@ impl Shell {
         // The skeleton shows through until the page has come in.
         #[cfg(windows)]
         let builder = builder.with_transparent(true);
-        let builder = builder
-            .with_bounds(bounds.rect())
-            .with_visible(false)
-            .with_focused(false)
-            .with_navigation_handler(|url| {
-                url == BLANK || Url::parse(&url).is_ok_and(|u| address::permitted(&u))
-            })
-            .with_document_title_changed_handler(move |s| {
-                let _ = title.send_event(Event::Title(id, s.chars().take(180).collect()));
-            })
-            .with_on_page_load_handler(move |phase, _| {
-                let _ =
-                    load.send_event(Event::Loaded(id, matches!(phase, PageLoadEvent::Finished)));
-            })
-            .with_initialization_script(include_str!("observe.js"))
-            .with_ipc_handler(move |request| {
-                let body = request.body();
-                if body.len() <= 80 {
-                    if let Ok(event) = serde_json::from_str::<Observation>(body) {
-                        let _ = page.send_event(Event::Page(id, event));
-                    }
-                }
-            });
+        let builder = page(builder.with_bounds(bounds.rect()), id, &route);
         let view = builder.build_as_child(&self.window)?;
         platform::verify_store(&view, profile)?;
         let from = downloads::Origin {
@@ -629,29 +678,18 @@ impl Shell {
             Event::Shut(id)
         })?;
         let ears = platform::Ears::new(&view, route.clone(), id);
+        let watch = downloads::listen(&view, &self.desk, route.clone(), from)?;
         platform::install(&view, self.filter.clone(), route, id)?;
         Ok(Page {
-            ears,
-            closed: None,
-            frame: platform::Frame::new(&view)?,
             opener,
-            #[cfg(target_os = "macos")]
-            _host: host,
-            _downloads: downloads::listen(&view, &self.desk, route, from)?,
-            committed: false,
-            #[cfg(windows)]
-            last_sample: None,
-            view,
-            ready: false,
-            drawn: false,
-            revealed: None,
-            settled: false,
-            committed: false,
-            loading: true,
-            dirty: false,
-            playing: false,
-            scroll: 0,
             restore: self.snapshots.get(&id).copied(),
+            ..Page::new(
+                view,
+                ears,
+                watch,
+                #[cfg(target_os = "macos")]
+                host,
+            )?
         })
     }
 
@@ -802,12 +840,16 @@ impl Shell {
                 continue;
             }
             let bounds = self.placed.first().map(|p| p.bounds).unwrap_or_default();
-            let id = self.model.new_tab(ask.url.clone());
+            let blank = ask.url.is_empty() || ask.url == BLANK;
+            let id = (self.model).new_tab(if blank { BLANK.into() } else { ask.url.clone() });
             let made = self
                 .create(id, bounds, Some(ask.opener))
                 .and_then(|page| ask.answer(&page.view).map(|()| page));
             match made {
-                Ok(page) => {
+                Ok(mut page) => {
+                    if blank {
+                        page.unaddressed();
+                    }
                     self.pages.insert(id, page);
                 }
                 Err(error) => {
@@ -819,6 +861,39 @@ impl Shell {
             self.sync()?;
         }
         Ok(())
+    }
+
+    /// Give a page that WebKit has made for another one its tab.
+    #[cfg(target_os = "macos")]
+    fn opened(&mut self, id: TabId) -> Result<()> {
+        self.popups.reserve(|| self.model.fresh_tab_id());
+        let Some(made) = self.popups.opened(id) else {
+            return Ok(());
+        };
+        if !(self.model.current().tabs.iter()).any(|t| t.id == made.opener) {
+            return Ok(());
+        }
+        let blank = made.url.is_empty() || made.url == BLANK;
+        let ears = platform::Ears::new(&made.view, self.proxy.clone(), id);
+        let watch = downloads::listen(
+            &made.view,
+            &self.desk,
+            self.proxy.clone(),
+            downloads::Origin {
+                tab: id,
+                popup: None,
+            },
+        )?;
+        let mut page = Page::new(made.view, ears, watch, made.host)?;
+        page.opener = Some(made.opener);
+        // The rules came with it, and WebKit loads it.
+        page.ready = true;
+        if blank {
+            page.unaddressed();
+        }
+        (self.model).open_tab(id, if blank { BLANK.into() } else { made.url });
+        self.pages.insert(id, page);
+        self.sync()
     }
 
     fn popup(&mut self, id: u32, news: popup::News) -> Result<()> {
@@ -846,6 +921,7 @@ impl Shell {
             .filter(|(id, p)| {
                 p.playing
                     || p.dirty
+                    || p.blank
                     || !p.ready
                     || self.awaited(**id)
                     || self.sound.needs(**id)
@@ -975,8 +1051,13 @@ impl Shell {
                 .map(|t| {
                     let page = self.pages.get(&t.id);
                     let web = t.url != BLANK && t.url != SETTINGS;
+                    // A page that was opened without an address is no start page.
+                    let url = match page {
+                        Some(p) if p.blank && t.url == BLANK => "about:blank#page",
+                        _ => &t.url,
+                    };
                     json!({
-                        "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned,
+                        "id": t.id, "title": t.title, "url": url, "pinned": t.pinned,
                         "folder": t.folder,
                         "icon": self.icons.key(t.id, &t.url),
                         "loading": page.is_some_and(|p| p.loading),
@@ -1839,9 +1920,10 @@ impl Shell {
                 }
                 return Ok(());
             }
-            #[cfg(windows)]
+            #[cfg(target_os = "macos")]
+            Event::Opened(id) => return self.opened(id),
             Event::Shut(id) => {
-                // Only a tab that a page opened. WebView2 keeps others open.
+                // Only a tab that a page opened. Others stay open.
                 let opener = self.pages.get(&id).and_then(|p| p.opener);
                 if let (Some(opener), Some(_)) = (opener, self.model.tab(id)) {
                     let active = self.model.current().active == id;
@@ -1949,11 +2031,17 @@ impl Shell {
                 }
             }
             Event::Loaded(_, finished) if page.ready => {
+                // WebKit gives a page that was written into the address of the one
+                // that wrote it. Only a document of its own has begun to load.
+                if page.blank && finished {
+                    return Ok(());
+                }
                 let url = page.view.url()?;
                 if !Url::parse(&url).is_ok_and(|u| address::permitted(&u)) {
                     return Ok(());
                 }
                 tab.url = url;
+                page.blank = false;
                 page.committed = true;
                 page.loading = !finished;
                 if finished {
@@ -2098,9 +2186,12 @@ fn new_shell(
         .collect();
     let material = platform::Material::new(&window, &chrome);
     let desk = Rc::new(downloads::Desk::load());
+    let popups = Rc::new(popup::Popups::new(desk.clone()));
+    #[cfg(target_os = "macos")]
+    popups.reserve(|| model.fresh_tab_id());
     Ok(Shell {
         canvas: None,
-        popups: Rc::new(popup::Popups::new(desk.clone())),
+        popups,
         desk,
         polled: Instant::now(),
         parked: HashMap::new(),

@@ -626,3 +626,18 @@ Three things failed now and then:
 - Earlier in the work the first download of `--downloads` ended several times with WebView2's reason 1, a file error, although every byte had arrived. The cause was not found. It has not come back in the last 14 or more runs, nine of them directly after a build. floe shows such a file as "Didn't finish".
 
 Not checked: the look of the list on the Mac's screen, a download that needs a sign-in on a real site, very large files, a full disk, a Downloads folder moved to another drive or to OneDrive, macOS before 26, reduced transparency, VoiceOver and Narrator.
+
+## Popup or tab, 27 December 2026
+
+Branch `feat/floe-popup-vs-tab-routing-2026-12-27` · parent `836f3d1`
+
+On macOS every `window.open()` without a size became a bare window, YouTube Studio among them. Now only a page that asks for a popup, or the answering step of a sign-in at Google, Apple, Microsoft or GitHub, gets one. The rest are tabs in the same container that keep their opener. See `docs/architecture.md`.
+
+- **Before the change** the new tests failed on both systems: on macOS a plain `window.open()` made no tab, on Windows `popup` without a size made no window.
+- **Tabs**, in Personal and in a container on both systems: `window.open(url)`, an address set after `open("")`, and a page written into. The first two sign in through `window.opener` with the container's cookie, close themselves and lead back.
+- **Windows**, the same way: `popup,width=500,height=600`, an empty one with a later address, and `popup` alone.
+- **Found on the way.** WebKit gives a page that was written into the address of the page that wrote it. floe would have shown that address and later loaded it over the written page.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (90 + 25 on Windows, 90 + 30 on macOS 27). `tools/macos-popups.sh live` passes: Google's sign-in opened as a window without asking for a size and showed its form. 17 of the 18 UI suites pass on a Windows debug build.
+
+Not checked: YouTube Studio itself and a real account, the popup on the Mac's real screen, `--passkeys` (a Windows Security dialog of an earlier run was open, and Windows shows one at a time), and a release build.

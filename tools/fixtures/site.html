@@ -1,12 +1,21 @@
 <title>Site</title><style>*{margin:0}button,a{display:block;width:300px;height:50px}</style>
 <button id=sized>Sign in</button><button id=empty>Sign in, address later</button>
 <button id=plain>Sign in, no size</button><a id=link target=_blank href=/fixture-link>Link</a>
+<button id=bare>Popup, no size</button><button id=later>New tab, address later</button>
+<button id=written>New tab, written here</button>
 <script>
 const idp = `http://localhost:${location.port}/idp`, size = "popup,width=500,height=600";
 let popup, answers = [];
 sized.onclick = () => popup = open(idp, "signin", size);
 empty.onclick = () => { popup = open("", "later", size); setTimeout(() => popup.location = idp, 50); };
 plain.onclick = () => popup = open(idp, "_blank");
+bare.onclick = () => popup = open(idp, "_blank", "popup");
+later.onclick = () => { popup = open(""); setTimeout(() => popup.location = idp, 50); };
+written.onclick = () => {
+  popup = open("");
+  popup.document.write("<title>Receipt</title><p>Paid");
+  popup.document.close();
+};
 onmessage = e => {
   answers.push({ origin: e.origin, from: e.source === popup, ...e.data });
   document.title = `${answers.length} ${e.data.cookie}`;

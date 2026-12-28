@@ -35,6 +35,24 @@ static WKWebView *signIn(WKWebView *site, double y, NSSize size) {
     expect(@"the popup has an opener", [js(popup, @"!!opener") boolValue]);
     return popup;
 }
+// The same sign-in in a tab beside the site.
+static WKWebView *signInTab(WKWebView *chrome, WKWebView *site, double y, long tabs, long opener) {
+    press(site, 20, y);
+    check(chrome, [NSString stringWithFormat:@"state.tabs.length===%ld && state.active!==%ld && active().title==='Account' && !active().loading", tabs + 1, opener]);
+    __block WKWebView *tab;
+    until(@"the tab is on screen", ^BOOL {
+        tab = find(mainWindow, ^BOOL(WKWebView *v) {
+            return [v.title isEqual:@"Account"] && !v.hiddenOrHasHiddenAncestor && v.superview.alphaValue == 1; });
+        return tab != nil; });
+    onMain(^{
+        expect(@"no window for a tab", popupWindow() == nil);
+        expect(@"the tab uses the container's store", site.configuration.websiteDataStore == tab.configuration.websiteDataStore
+            || [tab.configuration.websiteDataStore.identifier isEqual:site.configuration.websiteDataStore.identifier]);
+        expect(@"the tab fills the pane", NSEqualSizes(tab.bounds.size, site.bounds.size));
+    });
+    expect(@"the tab has an opener", [js(tab, @"!!opener") boolValue]);
+    return tab;
+}
 static void gone(void) { until(@"the popup is gone", ^BOOL { return popupWindow() == nil; }); }
 
 static void lifecycle(WKWebView *chrome, NSString *user, NSString *place) {
@@ -52,15 +70,19 @@ static void lifecycle(WKWebView *chrome, NSString *user, NSString *place) {
     expect(@"no window without a click", [js(site, @"uninvited") isEqual:@"null"]);
     onMain(^{ expect(@"no popup yet", popupWindow() == nil); });
 
+    // With a size, with an address that comes later and with "popup" alone it is a
+    // window. Without any of these it is a tab, also when its address comes later.
     NSSize sizes[] = {{500, 600}, {500, 600}, {980, 760}};
-    for (int i = 0; i < 3; i++) {
+    int rows[] = {25, 75, 225, 125, 275};
+    for (int i = 0; i < 5; i++) {
         __weak WKWebView *left;
         @autoreleasepool {
-            WKWebView *popup = signIn(site, 25 + 50 * i, sizes[i]);
+            WKWebView *popup = i < 3 ? signIn(site, rows[i], sizes[i]) : signInTab(chrome, site, rows[i], tabs, opener);
             left = popup;
             press(popup, 50, 50);
             gone();
         }
+        check(chrome, [NSString stringWithFormat:@"state.tabs.length===%ld && state.active===%ld", tabs, opener]);
         check(site, [NSString stringWithFormat:@"answers.length===%d && popup.closed", i + 1]);
         NSDictionary *got = js(site, @"answers.at(-1)");
         expect([NSString stringWithFormat:@"answer %@", got],
@@ -82,9 +104,20 @@ static void lifecycle(WKWebView *chrome, NSString *user, NSString *place) {
                 charactersIgnoringModifiers:@"w" isARepeat:NO keyCode:13] atStart:NO];
         });
         gone();
-        check(site, @"popup.closed && answers.length===3");
+        check(site, @"popup.closed && answers.length===5");
         expect(@"the tab stays", [js(chrome, @"state.tabs.length") longValue] == tabs);
     }
+    // A page without an address is seen too.
+    press(site, 20, 325);
+    check(chrome, [NSString stringWithFormat:@"state.tabs.length===%ld && active().title==='Receipt' && !active().loading && !address.value", tabs + 1]);
+    until(@"the written page is on screen", ^BOOL {
+        return find(mainWindow, ^BOOL(WKWebView *v) {
+            return [v.title isEqual:@"Receipt"] && !v.hiddenOrHasHiddenAncestor && v.superview.alphaValue == 1 && v.bounds.size.width > 300; }) && !popupWindow(); });
+    // WebKit gives it the address of the site a moment later, which it must not keep.
+    usleep(300000);
+    check(chrome, @"active().url==='about:blank#page' && !address.value");
+    js(chrome, [NSString stringWithFormat:@"send({close:state.active});send({select:%ld});0", opener]);
+    check(chrome, [NSString stringWithFormat:@"state.tabs.length===%ld && state.active===%ld", tabs, opener]);
     // A plain link gets a tab.
     press(site, 20, 175);
     check(chrome, [NSString stringWithFormat:@"state.tabs.length===%ld && active().url.endsWith('/fixture-link') && !active().loading", tabs + 1]);
@@ -94,7 +127,7 @@ static void lifecycle(WKWebView *chrome, NSString *user, NSString *place) {
     @autoreleasepool { signIn(site, 25, sizes[0]); }
     js(chrome, [NSString stringWithFormat:@"send({close:%ld});0", opener]);
     gone();
-    printf("PASS popups in %s: opener, message, close, store, user agent, link and ownership\n", place.UTF8String);
+    printf("PASS popups in %s: opener, message, close, tab, written page, store, user agent, link and ownership\n", place.UTF8String);
 }
 
 // The app never becomes active, so the window with the keyboard is named here.
@@ -319,7 +352,9 @@ static void live(WKWebView *chrome) {
         @"apple.com": @"https://appleid.apple.com/sign-in",
     };
     for (NSString *host in pages) {
-        js(site, [NSString stringWithFormat:@"sized.onclick=()=>popup=open('%@','live',size);0", pages[host]]);
+        // Google's needs no size to be a window.
+        NSString *features = [host hasPrefix:@"accounts"] ? @"''" : @"size";
+        js(site, [NSString stringWithFormat:@"sized.onclick=()=>popup=open('%@','live',%@);0", pages[host], features]);
         press(site, 20, 25);
         until(@"the live popup", ^BOOL { return popupWindow() != nil; });
         __block WKWebView *popup;

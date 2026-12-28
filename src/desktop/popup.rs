@@ -42,6 +42,12 @@ pub struct Popups {
     next: Cell<u32>,
     #[cfg(windows)]
     asked: RefCell<Vec<native::Ask>>,
+    /// Tabs whose page WebKit already holds, on their way to the window.
+    #[cfg(target_os = "macos")]
+    opened: RefCell<Vec<native::Opened>>,
+    /// Ids for the next of them. WebKit does not wait for the window to give one.
+    #[cfg(target_os = "macos")]
+    spare: RefCell<Vec<TabId>>,
 }
 
 impl Popups {
@@ -53,6 +59,10 @@ impl Popups {
             next: Cell::default(),
             #[cfg(windows)]
             asked: RefCell::default(),
+            #[cfg(target_os = "macos")]
+            opened: RefCell::default(),
+            #[cfg(target_os = "macos")]
+            spare: RefCell::default(),
         }
     }
 
@@ -121,11 +131,52 @@ fn allowed(url: &str) -> bool {
     url.is_empty() || url == BLANK || Url::parse(url).is_ok_and(|u| address::permitted(&u))
 }
 
+/// What a page asked of its window besides the address.
+#[derive(Debug, Default, Clone, Copy)]
+struct Features {
+    /// The engine reads the features as those of a popup, as with `popup` alone.
+    popup: bool,
+    width: Option<f64>,
+    height: Option<f64>,
+}
+
+impl Features {
+    /// A window of its own is for a page that asks for one, and for a sign-in.
+    /// Everything else is a tab, as in any browser.
+    fn window(&self, url: &str) -> bool {
+        self.popup || self.width.is_some() || self.height.is_some() || signs_in(url)
+    }
+}
+
+/// The step of a sign-in that answers the page that opened it. Other pages of
+/// the same hosts, such as a list of accounts that leads on to a site, are not.
+fn signs_in(url: &str) -> bool {
+    let Ok(url) = Url::parse(url) else {
+        return false;
+    };
+    let path = url.path();
+    let under = |roots: &[&str]| roots.iter().any(|root| path.starts_with(root));
+    url.scheme() == "https"
+        && match url.host_str().unwrap_or_default() {
+            "accounts.google.com" => under(&["/o/oauth2/", "/gsi/", "/signin/oauth"]),
+            "appleid.apple.com" => under(&["/auth/"]),
+            "login.microsoftonline.com" | "login.live.com" => {
+                path.contains("/oauth2/") || under(&["/oauth20_"])
+            }
+            "github.com" => under(&["/login/oauth/"]),
+            _ => false,
+        }
+}
+
 /// The size a page asked for, kept usable and on the screen.
-fn fit(asked: Option<(f64, f64)>, room: (f64, f64)) -> (f64, f64) {
-    let (w, h) = asked
-        .filter(|(w, h)| *w > 0. && *h > 0.)
-        .unwrap_or((980., 760.));
+fn fit(asked: &Features, url: &str, room: (f64, f64)) -> (f64, f64) {
+    let usual = if signs_in(url) {
+        (520., 680.)
+    } else {
+        (980., 760.)
+    };
+    let w = asked.width.filter(|w| *w > 0.).unwrap_or(usual.0);
+    let h = asked.height.filter(|h| *h > 0.).unwrap_or(usual.1);
     (
         w.max(360.).min(room.0.max(360.)),
         h.max(320.).min(room.1.max(320.)),
@@ -179,12 +230,12 @@ pub use native::{owner, Host};
 #[cfg(target_os = "macos")]
 mod native {
     use super::*;
-    use crate::desktop::platform;
+    use crate::desktop::{page, platform};
     use objc2::{
         define_class, msg_send,
         rc::{Retained, Weak as WeakRef},
         runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel},
-        DefinedClass, MainThreadMarker, MainThreadOnly,
+        sel, DefinedClass, MainThreadMarker, MainThreadOnly,
     };
     use objc2_app_kit::{
         NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent, NSView, NSWindow, NSWindowDelegate,
@@ -197,10 +248,11 @@ mod native {
     };
     use std::{ptr::NonNull, rc::Weak};
     use wry::{
+        dpi::{LogicalPosition, LogicalSize},
         raw_window_handle::{
             AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle,
         },
-        WebView, WebViewBuilderExtMacos, WebViewExtMacOS,
+        Rect, WebView, WebViewBuilderExtMacos, WebViewExtMacOS,
     };
 
     pub struct Native {
@@ -208,6 +260,31 @@ mod native {
         window: Retained<NSWindow>,
         parent: WeakRef<NSWindow>,
         _host: Retained<Host>,
+    }
+
+    /// The page of a tab that another page opened. WebKit loads it by itself.
+    pub struct Opened {
+        pub id: TabId,
+        pub opener: TabId,
+        pub url: String,
+        // Declared first, so the view goes before its delegate.
+        pub view: WebView,
+        pub host: Retained<Host>,
+    }
+
+    impl Popups {
+        /// Ids for tabs that pages will open.
+        pub fn reserve(&self, mut id: impl FnMut() -> TabId) {
+            let mut spare = self.spare.borrow_mut();
+            while spare.len() < 4 {
+                spare.push(id());
+            }
+        }
+        pub fn opened(&self, id: TabId) -> Option<Opened> {
+            let mut opened = self.opened.borrow_mut();
+            let at = opened.iter().position(|o| o.id == id)?;
+            Some(opened.remove(at))
+        }
     }
 
     impl Native {
@@ -341,9 +418,10 @@ mod native {
         /// The view is still on the stack here, so it goes on the next turn.
         fn closed(&self) {
             let me = self.ivars();
-            if let Some(id) = me.popup {
-                let _ = me.proxy.send_event(Event::Popup(id, News::Closed));
-            }
+            let _ = me.proxy.send_event(match me.popup {
+                Some(id) => Event::Popup(id, News::Closed),
+                None => Event::Shut(me.opener),
+            });
         }
 
         fn open(
@@ -361,23 +439,23 @@ mod native {
                         .and_then(|url| url.absoluteString())
                         .map_or_else(String::new, |url| url.to_string()),
                     action.navigationType() == WKNavigationType::LinkActivated,
-                    features
-                        .width()
-                        .zip(features.height())
-                        .map(|(w, h)| (w.doubleValue(), h.doubleValue())),
+                    Features {
+                        popup: wants_popup(features),
+                        width: features.width().map(|w| w.doubleValue()),
+                        height: features.height().map(|h| h.doubleValue()),
+                    },
                 )
             };
             if !allowed(&url) {
                 return Ok(None);
             }
-            if link && asked.is_none() {
+            if link {
                 // A link to a new window is a tab, and it gets no opener.
                 let _ = me.proxy.send_event(Event::Link(me.opener, url));
                 return Ok(None);
             }
             let popups = me.popups.upgrade().ok_or("The window is closing")?;
             let parent = view.window().ok_or("The page is not on screen")?;
-            let id = popups.id();
 
             // Everything WebKit put in the configuration stays: the store, the
             // process group and the opener. Only the scripts of the tab, which
@@ -385,10 +463,18 @@ mod native {
             let controller = unsafe { WKUserContentController::new(main) };
             platform::block(&controller)?;
             unsafe { config.setUserContentController(&controller) };
+            if !asked.window(&url) {
+                let window = match me.popup {
+                    Some(_) => parent.parentWindow().ok_or("The window is closing")?,
+                    None => parent,
+                };
+                return self.tab(&popups, &window, view, config, url).map(Some);
+            }
+            let id = popups.id();
 
             let around = parent.frame();
             let room = parent.screen().map_or(around, |s| s.visibleFrame());
-            let (w, h) = fit(asked, (room.size.width, room.size.height - 28.));
+            let (w, h) = fit(&asked, &url, (room.size.width, room.size.height - 28.));
             let middle = |from: f64, length: f64, own: f64, low: f64, space: f64| {
                 (from + (length - own) / 2.).clamp(low, low + (space - own).max(0.))
             };
@@ -473,6 +559,60 @@ mod native {
             });
             Ok(Some(Retained::into_super(page)))
         }
+
+        /// A tab for a page that `view` opens. WebKit wants its view now, or
+        /// the page is told that its window was blocked. The shell gives it a
+        /// place in the window on the next turn.
+        fn tab(
+            &self,
+            popups: &Popups,
+            window: &NSWindow,
+            view: &WKWebView,
+            config: &WKWebViewConfiguration,
+            url: String,
+        ) -> Result<Retained<WKWebView>> {
+            let me = self.ivars();
+            let id = (popups.spare.borrow_mut().pop()).ok_or("Too many tabs at once")?;
+            let content = window.contentView().ok_or("No content view")?;
+            let size = view.frame().size;
+            let builder = WebViewBuilder::new()
+                .with_webview_configuration(config.into())
+                .with_user_agent(platform::DESKTOP)
+                // Only then does wry turn a response into a download. Desk decides.
+                .with_download_started_handler(|_, _| false)
+                .with_initialization_script_for_main_only(platform::passkeys(), false)
+                .with_bounds(Rect {
+                    position: LogicalPosition::new(0., 0.).into(),
+                    size: LogicalSize::new(size.width.max(1.), size.height.max(1.)).into(),
+                });
+            let built = page(builder, id, &me.proxy).build_as_child(&Anchor(content))?;
+            platform::verify_store(&built, me.profile)?;
+            let host = Self::attach(
+                &built,
+                me.popups.clone(),
+                me.proxy.clone(),
+                id,
+                me.profile,
+                None,
+            )?;
+            let page = built.webview();
+            popups.opened.borrow_mut().push(Opened {
+                id,
+                opener: me.opener,
+                url,
+                view: built,
+                host,
+            });
+            let _ = me.proxy.send_event(Event::Opened(id));
+            Ok(Retained::into_super(page))
+        }
+    }
+
+    /// WebKit's public features say nothing about `popup` without a size. Its
+    /// own reading of them does, and is left alone should it ever go away.
+    fn wants_popup(features: &WKWindowFeatures) -> bool {
+        let name = sel!(_wantsPopup);
+        features.respondsToSelector(name) && unsafe { msg_send![features, _wantsPopup] }
     }
 
     /// The popup an event was sent to.
@@ -540,16 +680,14 @@ mod native {
     pub struct Ask {
         args: ICoreWebView2NewWindowRequestedEventArgs,
         deferral: ICoreWebView2Deferral,
-        size: Option<(f64, f64)>,
+        features: Features,
         pub opener: TabId,
         pub url: String,
     }
 
     impl Ask {
-        /// Without a size it is a tab, as in any browser. An empty page has no
-        /// address to keep in a tab.
         pub fn is_tab(&self) -> bool {
-            self.size.is_none() && !self.url.is_empty() && self.url != BLANK
+            !self.features.window(&self.url)
         }
         pub fn answer(&self, view: &WebView) -> Result<()> {
             unsafe { self.args.SetNewWindow(&view.webview())? };
@@ -592,8 +730,10 @@ mod native {
                         return Ok(());
                     }
                     let features = args.WindowFeatures()?;
-                    let mut sized = Default::default();
+                    let (mut sized, mut bar) = Default::default();
                     features.HasSize(&mut sized)?;
+                    // A popup is a window without the bars of a browser.
+                    features.ShouldDisplayToolbar(&mut bar)?;
                     let (mut w, mut h) = (0, 0);
                     features.Width(&mut w)?;
                     features.Height(&mut h)?;
@@ -601,7 +741,11 @@ mod native {
                     popups.asked.borrow_mut().push(Ask {
                         args,
                         deferral,
-                        size: sized.as_bool().then_some((w.into(), h.into())),
+                        features: Features {
+                            popup: !bar.as_bool(),
+                            width: sized.as_bool().then_some(w.into()),
+                            height: sized.as_bool().then_some(h.into()),
+                        },
                         opener,
                         url,
                     });
@@ -658,7 +802,11 @@ mod native {
         let scale = owner.scale_factor();
         let screen = owner.current_monitor().ok_or("No screen")?;
         let room = screen.size().to_logical::<f64>(screen.scale_factor());
-        let (w, h) = fit(ask.size, (room.width - 40., room.height - 100.));
+        let (w, h) = fit(
+            &ask.features,
+            &ask.url,
+            (room.width - 40., room.height - 100.),
+        );
         let (at, around) = (owner.outer_position()?, owner.outer_size());
         let middle = |from: i32, length: u32, own: f64, low: i32, space: u32| {
             let own = (own * scale) as i32;
@@ -739,11 +887,13 @@ mod native {
 mod tests {
     use super::*;
 
+    const SITE: &str = "https://studio.youtube.com/";
+    const GOOGLE: &str = "https://accounts.google.com/o/oauth2/v2/auth?client_id=1";
+
     #[test]
     fn a_popup_names_its_site_first() {
-        let google = "https://accounts.google.com/o/oauth2/v2/auth?client_id=1";
-        assert_eq!(caption(google, "Sign in"), "accounts.google.com · Sign in");
-        assert_eq!(caption(google, " \n"), "accounts.google.com");
+        assert_eq!(caption(GOOGLE, "Sign in"), "accounts.google.com · Sign in");
+        assert_eq!(caption(GOOGLE, " \n"), "accounts.google.com");
         assert_eq!(caption("http://example.org/", ""), "http://example.org");
         assert_eq!(caption(BLANK, "accounts.google.com"), "floe");
         let long = format!(
@@ -758,12 +908,79 @@ mod tests {
     #[test]
     fn a_popup_fits_the_screen() {
         let room = (1440., 860.);
-        assert_eq!(fit(Some((500., 600.)), room), (500., 600.));
-        assert_eq!(fit(Some((1., 1.)), room), (360., 320.));
-        assert_eq!(fit(Some((9000., 9000.)), room), room);
-        assert_eq!(fit(Some((0., 0.)), room), fit(None, room));
+        let fit = |w: Option<f64>, h: Option<f64>, url, room| {
+            let asked = Features {
+                popup: true,
+                width: w,
+                height: h,
+            };
+            super::fit(&asked, url, room)
+        };
+        assert_eq!(fit(Some(500.), Some(600.), SITE, room), (500., 600.));
+        assert_eq!(fit(Some(1.), Some(1.), SITE, room), (360., 320.));
+        assert_eq!(fit(Some(9000.), Some(9000.), SITE, room), room);
+        assert_eq!(fit(Some(0.), Some(0.), SITE, room), (980., 760.));
+        assert_eq!(fit(Some(500.), None, SITE, room), (500., 760.));
+        assert_eq!(fit(None, None, GOOGLE, room), (520., 680.));
         // A screen smaller than the minimum must not panic.
-        assert_eq!(fit(None, (100., 100.)), (360., 320.));
+        assert_eq!(fit(None, None, SITE, (100., 100.)), (360., 320.));
+    }
+
+    #[test]
+    fn a_page_without_popup_features_opens_as_a_tab() {
+        for url in [
+            SITE,
+            "",
+            BLANK,
+            "https://docs.example.org/guide",
+            // These lead on to a site and answer nobody.
+            "https://accounts.google.com/ServiceLogin?continue=https://studio.youtube.com/",
+            "https://accounts.google.com/AccountChooser",
+            "https://github.com/login",
+            "https://github.com/tauri-apps/wry",
+            // Not the hosts they look like.
+            "https://accounts.google.com.evil.example/o/oauth2/v2/auth",
+            "http://accounts.google.com/o/oauth2/v2/auth",
+        ] {
+            assert!(!Features::default().window(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn popup_features_open_a_window() {
+        let sized = |width, height| Features {
+            popup: false,
+            width,
+            height,
+        };
+        let popup = Features {
+            popup: true,
+            ..Features::default()
+        };
+        for asked in [
+            sized(Some(500.), Some(600.)),
+            sized(Some(500.), None),
+            sized(None, Some(600.)),
+            popup,
+        ] {
+            for url in [SITE, "", BLANK, GOOGLE] {
+                assert!(asked.window(url), "{asked:?} {url}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sign_in_opens_a_window_without_features() {
+        for url in [
+            GOOGLE,
+            "https://accounts.google.com/gsi/select?client_id=1",
+            "https://appleid.apple.com/auth/authorize?client_id=1",
+            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            "https://login.live.com/oauth20_authorize.srf",
+            "https://github.com/login/oauth/authorize?client_id=1",
+        ] {
+            assert!(Features::default().window(url), "{url}");
+        }
     }
 
     #[test]
