@@ -17,7 +17,10 @@ Each window has a local chrome view, zero to four visible page views, and one op
 
 - **macOS** asks for the view inside `createWebViewWithConfiguration`. `Host` is the UI delegate of every page and popup. It builds the view from the configuration WebKit passes and replaces only the content controller, whose scripts report to the tab. It passes every other delegate call on to wry, which has no `webViewDidClose:`.
 - **Windows** defers `NewWindowRequested`. The event loop then builds the window in the environment and profile of the tab and hands it over with `SetNewWindow`.
-- A link with `target=_blank` opens a tab. A `window.open()` without a size opens a tab that keeps its opener on Windows, and a larger popup on macOS.
+- **Popup or tab.** `Features::window` decides for both systems. A window of its own is for `window.open()` with a width, a height or other popup features, as the engine reads them, and for the step of a sign-in at Google, Apple, Microsoft or GitHub that answers its opener. Everything else is a tab in the same container. Other pages of those hosts, such as Google's list of accounts, are tabs too, since they lead on to a site. A link with `target=_blank` is a tab without an opener on macOS.
+- **Opened tabs** keep `window.opener`, so a sign-in that asks for no size still works, and `window.close()` leads back to the tab that opened them. WebKit wants the view at once and otherwise tells the page that its window was blocked. `Host` therefore makes it with an id reserved by the shell, and `Event::Opened` gives it a place on the next turn.
+- **A tab without an address** (`open("")`) is shown as it is, because the page may write into it. It stays `about:blank` in the session, is not put to sleep, and takes an address when a document of its own begins to load. WebKit reports the address of the writing page for it, which is ignored.
+- WebKit's public `WKWindowFeatures` say nothing about `popup` without a size. `_wantsPopup` does, and is only asked if it exists.
 
 `tools/perf.py --popups` and `tools/macos-popups.sh` press the buttons of `tools/fixtures/site.html` in the real app on each system.
 

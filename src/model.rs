@@ -446,6 +446,13 @@ impl Browser {
     /// is, out of sight. Returns the new tab's id.
     pub fn new_tab(&mut self, url: String) -> TabId {
         let id = self.fresh_tab_id();
+        self.open_tab(id, url);
+        id
+    }
+
+    /// The same for a tab whose id was taken with [`Browser::fresh_tab_id`]
+    /// before there was anything to show in it.
+    pub fn open_tab(&mut self, id: TabId, url: String) {
         let tab = Tab {
             id,
             title: title_for(&url),
@@ -456,7 +463,6 @@ impl Browser {
         let ws = self.current_mut();
         ws.tabs.push(tab);
         ws.focus(id);
-        id
     }
 
     /// Focus the tab `id`, switching `current` to its workspace first when
@@ -993,7 +999,7 @@ impl Browser {
             .to_string()
     }
 
-    fn fresh_tab_id(&mut self) -> TabId {
+    pub fn fresh_tab_id(&mut self) -> TabId {
         let id = self.next_tab_id;
         self.next_tab_id = self.next_tab_id.wrapping_add(1);
         id
@@ -1227,6 +1233,18 @@ mod tests {
         assert_eq!(ws.tabs[1].title, "example.com");
         assert_eq!(ws.tabs[1].url, "https://example.com/x");
         assert_eq!(b.panes(), &[id]);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn a_tab_can_take_its_id_before_it_opens() {
+        let mut b = Browser::default();
+        let kept = b.fresh_tab_id();
+        let other = b.new_tab("https://a.example/".to_string());
+        b.open_tab(kept, "https://b.example/".to_string());
+        assert_ne!(kept, other);
+        assert_eq!(b.current().active, kept);
+        assert_eq!(b.panes(), &[kept]);
         assert_invariants(&b);
     }
 

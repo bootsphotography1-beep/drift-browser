@@ -53,7 +53,7 @@ const panes = $("panes"),
   vertical = $("vertical"),
   horizontal = $("horizontal");
 const active = () => state.tabs.find((t) => t.id === state.active);
-const locationText = () => (active().url === "about:blank" ? "" : active().url);
+const locationText = () => (active().url.startsWith("about:blank") ? "" : active().url);
 
 const noted = S(
   0,

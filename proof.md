@@ -552,3 +552,18 @@ Branch `feat/floe-splits-folders-skeleton-passkeys-2026-12-27` · parent `9d0546
 `--passkeys` passed completely once, with the request reaching the Windows dialog and being called back. That last step could not be repeated: a dialog left by an earlier, interrupted run was still open, and Windows shows one at a time. `tools/macos-popups.sh` passes on macOS 27, now with a page fading in, panes moved by dots and menu, the life of a split and a pinned folder. Links handed over by macOS opened in new tabs, both when they started floe and while it ran.
 
 Not checked: passkeys on a Mac with the real entitlement, signing with a certificate and a profile, making a passkey with a real face, finger or PIN, screens above 100% scaling, a physical trackpad and screen readers.
+
+## Popup or tab, 27 December 2026
+
+Branch `feat/floe-popup-vs-tab-routing-2026-12-27` · parent `836f3d1`
+
+On macOS every `window.open()` without a size became a bare window, YouTube Studio among them. Now only a page that asks for a popup, or the answering step of a sign-in at Google, Apple, Microsoft or GitHub, gets one. The rest are tabs in the same container that keep their opener. See `docs/architecture.md`.
+
+- **Before the change** the new tests failed on both systems: on macOS a plain `window.open()` made no tab, on Windows `popup` without a size made no window.
+- **Tabs**, in Personal and in a container on both systems: `window.open(url)`, an address set after `open("")`, and a page written into. The first two sign in through `window.opener` with the container's cookie, close themselves and lead back.
+- **Windows**, the same way: `popup,width=500,height=600`, an empty one with a later address, and `popup` alone.
+- **Found on the way.** WebKit gives a page that was written into the address of the page that wrote it. floe would have shown that address and later loaded it over the written page.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (90 + 25 on Windows, 90 + 30 on macOS 27). `tools/macos-popups.sh live` passes: Google's sign-in opened as a window without asking for a size and showed its form. 17 of the 18 UI suites pass on a Windows debug build.
+
+Not checked: YouTube Studio itself and a real account, the popup on the Mac's real screen, `--passkeys` (a Windows Security dialog of an earlier run was open, and Windows shows one at a time), and a release build.
