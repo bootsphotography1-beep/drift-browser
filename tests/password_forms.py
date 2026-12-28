@@ -66,7 +66,7 @@ def chrome(browser):
     files = Path("target/debug/build").glob("floe*/**/out/chrome.html")
     html = max(files, key=lambda f: f.stat().st_mtime).read_text(encoding="utf8")
     html = html.replace("__FLOE_NONCE__", "Zm9vYmFy").replace("__FLOE_CHANNEL__", "chrome")
-    page = browser.new_page(viewport={"width": 352, "height": 212})
+    page = browser.new_page(viewport={"width": 352, "height": 252})
     page.set_default_timeout(3000)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -80,12 +80,27 @@ def chrome(browser):
             login:{save,site:"https://example.test",token:"nonce",user:"alice",users:["alice"]}})""", save)
         control = page.locator(".verify" if save else ".login-choices button")
         if save:
+            assert control.inner_text() == "Update password"
+            assert page.get_by_label("Username", exact=True).input_value() == "alice"
+            assert page.get_by_role("img", name="Masked password").inner_text() == "\u2022" * 8
+            page.evaluate("window.dispatchEvent(new Event('blur'))")
+            page.wait_for_timeout(350)
+            assert not page.evaluate("calls.includes('dismiss')")
+            assert page.locator(".login-offer").evaluate("n => n.scrollHeight <= n.clientHeight")
             assert page.locator("#login-title").inner_text() == "Update password?"
         control.click()
         page.wait_for_function("calls.some(c => c.password)")
         assert page.evaluate("calls.find(c => c.password).password") == (
             {"save": ["nonce", "alice"]} if save else {"fill": ["nonce", 0]})
         page.evaluate("calls.length = 0")
+    page.evaluate("""window.render({active:1,current:1,prefs:{theme:"gunjo"},
+        login:{save:true,site:"https://example.test",token:"nonce",user:"",users:[]}})""")
+    assert page.locator(".verify").is_disabled()
+    page.get_by_label("Username", exact=True).fill("alice@example.test")
+    assert page.locator(".verify").inner_text() == "Save password"
+    page.locator(".verify").click()
+    page.wait_for_function("calls.some(c => c.password)")
+    assert page.evaluate("calls.find(c => c.password).password") == {"save": ["nonce", "alice@example.test"]}
     page.set_viewport_size({"width": 900, "height": 700})
     page.evaluate("""() => {
         document.body.className = "";

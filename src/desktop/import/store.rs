@@ -157,7 +157,7 @@ impl Store {
         ))
     }
 
-    pub fn save_login(&self, _: &Verified, origin: &str, user: &str, password: &str) -> Result<()> {
+    pub fn save_login(&self, origin: &str, user: &str, password: &str) -> Result<()> {
         self.change_login(origin, user, true, || {
             Ok(self.entry(origin, user)?.set_password(password)?)
         })

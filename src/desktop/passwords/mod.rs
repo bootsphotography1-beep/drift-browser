@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 
 type Secret = Zeroizing<String>;
 type Account = (String, String);
+const SAVE_LIFETIME: Duration = Duration::from_secs(300);
 const LIFETIME: Duration = Duration::from_secs(60);
 
 fn origin(raw: &str) -> Option<String> {
@@ -105,6 +106,17 @@ struct Offer {
     users: Vec<String>,
 }
 
+impl Offer {
+    fn expired(&self) -> bool {
+        let limit = if self.form.kind == Kind::Save {
+            SAVE_LIFETIME
+        } else {
+            LIFETIME
+        };
+        self.since.elapsed() >= limit
+    }
+}
+
 struct List {
     tab: TabId,
     space: u64,
@@ -119,7 +131,6 @@ enum Operation {
     Reveal(String, usize),
     Copy,
     Delete,
-    Save(Secret),
     Fill(String),
 }
 
@@ -137,9 +148,7 @@ pub(super) struct Verified(());
 impl Request {
     fn matches_destination(&self, url: &str) -> bool {
         match self.op {
-            Operation::Save(_) | Operation::Fill(_) => {
-                origin(url).as_ref() == Some(&self.account.0)
-            }
+            Operation::Fill(_) => origin(url).as_ref() == Some(&self.account.0),
             _ => url == SETTINGS,
         }
     }
@@ -185,7 +194,7 @@ impl Vault {
     pub fn height(&self) -> Option<u32> {
         let o = self.offer.as_ref()?;
         Some(if o.form.kind == Kind::Save {
-            212
+            252
         } else {
             128 + o.users.len().min(4) as u32 * 38
         })
@@ -225,7 +234,9 @@ impl Shell {
             tab != active || space != current || since.elapsed() >= LIFETIME
         };
         if self.vault.offer.as_ref().is_some_and(|o| {
-            gone(o.tab, o.space, o.since)
+            o.tab != active
+                || o.space != current
+                || o.expired()
                 || (navigation == Some(o.tab) && o.form.kind == Kind::Focus)
                 || self.vault_url(o.tab).and_then(|u| origin(&u)).as_ref() != Some(&o.form.site)
         }) {
@@ -349,7 +360,15 @@ impl Shell {
                     && user != *o.form.secret
                     && (o.form.user.is_empty() || o.form.user == user) =>
             {
-                self.verify_password(Operation::Save(o.form.secret), (site, user))
+                // This write can only consume the submitted secret. It grants
+                // no Verified capability to read an existing credential.
+                let store = Store::for_profile(self.model.current().profile)?;
+                if !store.blocked(&site)? {
+                    store.save_login(&site, &user, &o.form.secret)?;
+                    self.chrome
+                        .evaluate_script("window.notice('Password saved')")?;
+                }
+                Ok(())
             }
             Action::Fill(token, i) if token == o.token && o.form.kind == Kind::Focus => {
                 let Some(user) = o.users.get(i) else {
@@ -376,7 +395,6 @@ impl Shell {
         let reason = match op {
             Operation::Unlock => "View saved logins".into(),
             Operation::Import => "Import passwords".into(),
-            Operation::Save(_) => format!("Save a password for {}", account.0),
             Operation::Fill(_) => format!("Fill a password on {}", account.0),
             Operation::Copy => format!("Copy a password for {}", account.0),
             Operation::Delete => format!("Delete a password for {}", account.0),
@@ -432,13 +450,6 @@ impl Shell {
             Operation::Delete => {
                 store.delete_login(&proof, site, user)?;
                 self.show_logins(&store)?;
-            }
-            Operation::Save(secret) => {
-                if !store.blocked(site)? {
-                    store.save_login(&proof, site, user, &secret)?;
-                    self.chrome
-                        .evaluate_script("window.notice('Password saved')")?;
-                }
             }
             Operation::Copy => {
                 native::copy(&store.read_login(&proof, site, user)?)?;
