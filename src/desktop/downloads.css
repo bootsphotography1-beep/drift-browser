@@ -1,0 +1,47 @@
+/* The button. A ring runs around it while files arrive. */
+#downloads { position: relative }
+#downloads[aria-expanded=true] { background: var(--hover); color: var(--ink) }
+#downloads.fresh, #downloads.busy { color: var(--accent) }
+#downloads > svg[data-i] { grid-area: 1/1; transition: scale .24s var(--s) }
+#downloads.busy > svg[data-i] { scale: .8 }
+#downloads .ring { position: absolute; inset: 0; margin: auto; width: 28px; height: 28px; opacity: 0; pointer-events: none; transition: opacity .24s var(--s) }
+#downloads.busy .ring { opacity: 1 }
+.ring circle { fill: none; stroke: var(--stroke); stroke-width: 2.25 }
+.ring .arc { stroke: var(--accent); stroke-dasharray: var(--part, 0) 100; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dasharray .24s linear }
+/* Without a length there is nothing to fill, so a short arc goes around. */
+.blind .ring .arc { stroke-dasharray: 24 100; animation: around 1.8s linear infinite }
+@keyframes around { from { transform: rotate(-90deg) } to { transform: rotate(270deg) } }
+
+/* The list. The slab under it is the one the container menu has. */
+#files { left: 12px; right: 12px; bottom: 54px; height: 0 }
+.popup #files { left: 6px; right: 6px; top: 0; bottom: auto }
+/* Over a white page the words, and the red ones above all, need some paper. */
+.popup:not(.mac) #files .ice { --tint: color-mix(in srgb, var(--raised) clamp(92%, 100% + var(--tint-shift), 100%), transparent) }
+/* The floating view ends close to the slab, and a longer shade would be cut. */
+.popup #files .fall { box-shadow: 0 1px 2px var(--shadow), 0 4px 8px -3px var(--fall), 0 10px 16px -12px var(--fall) }
+#files .panel { outline: 0 }
+.files { font: var(--fw) 14px/20px var(--fu); color: var(--ink); padding-bottom: 6px }
+.files header { display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 2px 6px 0 14px }
+.files h2 { margin: 0; font: 600 14px/20px var(--fu) }
+.files header button { height: 28px; padding: 0 8px; border-radius: 8px; font: var(--fw) 12px/16px var(--fu); color: var(--secondary) }
+.files p { margin: 0; padding: 4px 14px 10px; color: var(--secondary) }
+.files .list { position: relative; overflow: hidden auto; scrollbar-width: none }
+.dl { position: relative; display: flex; align-items: center; gap: 6px; height: 52px; padding: 0 6px 0 14px }
+.dl.going { position: absolute; left: 0; right: 0 }
+.what { flex: 1; min-width: 0 }
+.dl .name { display: flex; white-space: pre }
+.dl .name span:first-child { overflow: hidden; text-overflow: ellipsis }
+.dl .name span:last-child { flex: none }
+.much { font-size: 12px; line-height: 16px; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.dl:is([data-state=failed], [data-state=canceled], [data-state=gone]) .name { color: var(--secondary) }
+.dl[data-state=failed] .much { color: var(--danger) }
+.dl .acts { display: flex; flex: none }
+.dl .acts button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--secondary) }
+.dl .bar { position: absolute; left: 14px; right: 14px; bottom: 2px; height: 3px; border-radius: 2px; overflow: hidden; background: var(--stroke); opacity: 0; transition: opacity .24s var(--s) }
+.dl[data-state=in_progress] .bar { opacity: 1 }
+.bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transform: scaleX(0); transform-origin: 0 50%; transition: transform .24s linear }
+.bar.blind i { width: 30%; transform: none; animation: along 1.8s var(--s) infinite alternate }
+@keyframes along { to { transform: translateX(233%) } }
+@media (hover: hover) and (pointer: fine) {
+  .files header button:hover, .dl .acts button:hover { background: var(--hover); color: var(--ink) }
+}

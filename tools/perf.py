@@ -19,6 +19,8 @@ from pathlib import Path
 import psutil
 import websocket
 
+from fixtures import files as fixture_files
+
 # site.html signs in with idp.html, which is on another host.
 PAGES = Path(__file__).parent / "fixtures"
 ICON = Path(__file__).parent.parent / "assets/sites/youtube.png"
@@ -27,6 +29,8 @@ ICON = Path(__file__).parent.parent / "assets/sites/youtube.png"
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if fixture_files.serve(self):
+            return
         if self.path in ("/site", "/idp"):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -98,6 +102,8 @@ class App:
             LOCALAPPDATA=str(root),
             WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={self.port}",
             FLOE_DIAGNOSTICS="1",
+            # Never the real folder.
+            FLOE_DOWNLOADS=str(root / f"files-{root.name}"),
         )
         # LOCALAPPDATA isolates this run. A process-wide WebView2 override
         # would force every container back into a single environment.
@@ -345,9 +351,9 @@ def verify(app):
     ]
     assert all(abs(a - b) <= 0.1 for a, b in zip(actual, expected)), (actual, expected)
     assert app.js(
-        "Object.keys(LUCIDE).length===24 && !$('scenery').dataset.phase"
+        "Object.keys(LUCIDE).length===26 && !$('scenery').dataset.phase"
     )
-    print("PASS sidebar 24 dimensions, 24 icons and scenery cleared", actual)
+    print("PASS sidebar 24 dimensions, 26 icons and scenery cleared", actual)
 
 
 def stress(app, url, rounds, soak):
@@ -1087,7 +1093,7 @@ def craft(exe, url):
                 "tabsUp.value===1 && plates.length===3 && boxAt()===2 && swipe.value===2000"
             )
             assert j(
-                "!document.getElementById('toggle') && document.querySelectorAll('#bar button').length===6"
+                "!document.getElementById('toggle') && document.querySelectorAll('#bar button').length===7"
             ), "sidebar toggle in the top bar"
             time.sleep(0.6)
             x, y = j(
@@ -2191,6 +2197,254 @@ def widgets(exe, url):
             app.cleanup()
 
 
+def downloads(exe, url):
+    """Real files through WebView2: names, progress, ends, the ring and the list."""
+    import ctypes
+
+    base = url.removesuffix("/fixture")
+    spot = {n: (20, 20 + 40 * i) for i, n in enumerate(
+        ("attached", "named", "blob", "data", "slow", "endless", "broken", "tab", "popup", "sly"))}
+
+    def gate(way):
+        urllib.request.urlopen(f"{base}/gate/{way}").read()
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        root = Path(folder)
+        # Its window is closed again, so no other folder may have this name.
+        files = root / f"files-{root.name}"
+        app = App(exe, root, None, port=0)
+        app.port = port_of(root / "floe" / "WebView2")
+        j = app.js
+
+        def on_disk():
+            return sorted(p.name for p in files.iterdir()) if files.exists() else []
+
+        def visit():
+            j(f"send({{go:'{base}/files'}})")
+            app.check("active().title==='Files' && !active().loading")
+            return Target(app.port, "/files")
+
+        def newest(name, state):
+            app.check(f"downloads.list[0]?.name==={json.dumps(name)} && downloads.list[0].state==='{state}'")
+            return j("downloads.list[0]")
+
+        def act(name):
+            click(app, f"#files .dl:first-child [data-act={name}]")
+
+        def explorer(title):
+            """The Explorer window with this title, closed again."""
+            user32, found = ctypes.windll.user32, []
+
+            @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+            def each(hwnd, _):
+                kind, text = ctypes.create_unicode_buffer(80), ctypes.create_unicode_buffer(300)
+                user32.GetClassNameW(ctypes.c_void_p(hwnd), kind, 80)
+                user32.GetWindowTextW(ctypes.c_void_p(hwnd), text, 300)
+                if kind.value == "CabinetWClass" and title in text.value:
+                    found.append(hwnd)
+                return True
+
+            def look():
+                user32.EnumWindows(each, None)
+                return found
+
+            wait_for(look, 20)
+            for hwnd in set(found):
+                user32.PostMessageW(ctypes.c_void_p(hwnd), 0x10, None, None)
+
+        try:
+            app.attach()
+            app.check("downloads.list?.length===0 && $('downloads').closest('#foot') && !$('downloads').matches('.busy,.fresh')")
+            j("send('closeAll')")
+            app.check("state.tabs.length===1")
+            page = visit()
+            gate("shut")
+
+            # Every way a page can hand over a file.
+            j("""window.pulses=0;{const go=Element.prototype.animate;
+              Element.prototype.animate=function(k,o){if(o?.id==='pulse')pulses++;return go.call(this,k,o)}}0""")
+            for name, file in [("attached", "report.pdf"), ("attached", "report (1).pdf"), ("named", "notes.txt"),
+                               ("blob", "made.txt"), ("data", "table.csv"), ("sly", None)]:
+                count = j("downloads.list.length")
+                page.click(*spot[name])
+                app.check(f"downloads.list.length==={count + 1} && downloads.list[0].state==='completed'")
+                got = j("downloads.list[0]")
+                assert file in (None, got["name"]), got
+                assert (files / got["name"]).stat().st_size == got["received"] == got["total"], got
+            sly = got["name"]
+            assert "\\" not in sly and not sly.upper().startswith("CON."), sly
+            assert len(on_disk()) == 6 and not (root / "CON.txt").exists(), on_disk()
+            assert (files / "report.pdf").read_bytes() == (files / "report (1).pdf").read_bytes()
+            assert (files / "made.txt").read_text() == "made in the page"
+            assert (files / "table.csv").read_text().split() == ["a,b", "1,2"]
+            assert "ZoneId=3" in (Path(str(files / "report.pdf") + ":Zone.Identifier")).read_text()
+            app.check("pulses===6 && $('downloads').matches('.fresh:not(.busy)')")
+            assert j("active().title") == "Files" and page.js("location.pathname") == "/files"
+            print("PASS attachment, download attribute, blob, data, collision, safe name", on_disk())
+
+            # Progress on the ring, then in the list.
+            page.click(*spot["slow"])
+            app.check("downloads.list[0].received===524288")
+            assert newest("slow.bin", "in_progress")["total"] == 1048576
+            app.check("$('downloads').matches('.busy:not(.blind)') && $('downloads').title==='Downloads, 1 in progress, 50%'")
+            app.check("Math.abs(parseFloat(getComputedStyle(document.querySelector('.ring .arc')).strokeDasharray)-50)<.2")
+            app.snap("downloads-ring")
+            click(app, "#downloads")
+            app.check("downloads.on && floeCurve.resting")
+            seen = j("""(()=>{const r=document.querySelector('.dl'),b=r.querySelector('.bar'),q=n=>n.getBoundingClientRect(),
+              s=q(document.querySelector('#files .slab')),a=q(sidebar),o=q($('downloads'));
+              return {much:r.querySelector('.much').textContent,now:b.getAttribute('aria-valuenow'),
+                acts:[...r.querySelectorAll('.acts button')].map(b=>b.title),focus:document.activeElement===document.querySelector('#files .panel'),
+                inside:s.left>=a.left&&s.right<=a.right&&s.top>=a.top&&s.bottom<=o.top,
+                tall:new Set([...document.querySelectorAll('.dl')].map(n=>n.offsetHeight)).size,
+                rows:document.querySelectorAll('.dl').length,fresh:$('downloads').matches('.fresh')}})()""")
+            assert seen == {"much": "0.5 of 1 MB", "now": "50", "acts": ["Cancel"], "focus": True,
+                            "inside": True, "tall": 1, "rows": 7, "fresh": False}, seen
+            app.snap("downloads-side")
+            act("cancel")
+            newest("slow.bin", "canceled")
+            app.check("!$('downloads').matches('.busy') && document.querySelector('.dl .much').textContent==='Canceled'")
+            wait_for(lambda: len(on_disk()) == 6)
+            assert j("document.activeElement===document.querySelector('#files .panel')")
+            print("PASS ring and row at 50%, cancel leaves no file")
+
+            # The same row goes from running to finished while the list is open.
+            j("document.querySelector('#files .panel').blur()")
+            page.click(*spot["slow"])
+            app.check("downloads.list[0].received===524288")
+            j("downloads.on||send('downloads')")
+            app.check("downloads.on && document.querySelectorAll('.dl').length===8 && floeCurve.resting")
+            j("window.sameRow=document.querySelector('.dl');0")
+            gate("open")
+            newest("slow.bin", "completed")
+            app.check("document.querySelector('.dl')===sameRow && sameRow.dataset.state==='completed'")
+            assert j("[...sameRow.querySelectorAll('.acts button')].map(b=>b.title)") == ["Open", "Show in Explorer"]
+            assert (files / "slow.bin").read_bytes() == b"a" * 524288 + b"b" * 524288
+            key(app, "Escape", 27)
+            app.check("!downloads.on && document.activeElement===$('downloads') && floeCurve.resting")
+            gate("shut")
+            page.click(*spot["endless"])
+            app.check("downloads.list[0].received===524288 && downloads.list[0].total===null && $('downloads').matches('.blind.busy')")
+            gate("open")
+            assert newest("endless.bin", "completed")["total"] == 1048576
+            page.click(*spot["broken"])
+            # WebView2 tries it several times. It stays one row.
+            newest("broken.bin", "failed")
+            assert j("downloads.list.filter(d=>d.name.startsWith('broken')).length===1 && !$('downloads').matches('.busy')")
+            wait_for(lambda: "broken.bin" not in on_disk())
+            print("PASS completion in place, Escape, unknown length, broken connection")
+
+            # The view that asked goes away. The file still arrives.
+            gate("shut")
+            j("send('new')")
+            app.check("state.tabs.length===2 && active().url==='about:blank'")
+            extra = j("state.active")
+            page.ws.close()
+            j(f"send({{close:state.tabs.find(t=>t.id!=={extra}).id}})")
+            app.check("state.tabs.length===1")
+            page = visit()
+            page.click(*spot["slow"])
+            app.check("downloads.list[0].name==='slow (1).bin' && downloads.list[0].received===524288")
+            j("send('new')")
+            app.check("state.tabs.length===2")
+            j(f"send({{close:{extra}}})")
+            app.check("state.tabs.length===1")
+            page.ws.close()
+            time.sleep(0.6)
+            assert j("downloads.list[0].state") == "in_progress"
+            gate("open")
+            newest("slow (1).bin", "completed")
+            assert (files / "slow (1).bin").stat().st_size == 1048576
+            page = visit()
+            tab = j("state.active")
+            page.click(*spot["tab"])
+            newest("tab.zip", "completed")
+            app.check(f"state.tabs.length===1 && state.active==={tab}")
+            before = windows_of(app)
+            page.click(*spot["popup"])
+            newest("floe-popup.zip", "completed")
+            wait_for(lambda: windows_of(app) == before)
+            print("PASS closed tab keeps its download, new tab and popup leave nothing behind")
+
+            # What the system does with a file.
+            click(app, "#downloads")
+            app.check("downloads.on && floeCurve.resting")
+            act("open")
+            explorer("floe-popup")
+            j("downloads.on||send('downloads')")
+            app.check("downloads.on && floeCurve.resting")
+            act("show")
+            explorer(files.name)
+            # Its window is gone before the file is selected, which is no error here.
+            time.sleep(0.5)
+            assert "could not be completed" not in j("document.body.innerText")
+            (files / "floe-popup.zip").unlink()
+            j("downloads.close()")
+            app.check("!downloads.on && floeCurve.resting")
+            j("downloads.on||send('downloads')")
+            app.check("downloads.on && document.querySelector('.dl').dataset.state==='gone' && document.querySelector('.dl .much').textContent==='Moved or deleted'")
+            assert not j("document.querySelector('.dl .acts button')")
+            print("PASS open, show in Explorer, missing file")
+
+            # Top tabs: the list lies over the page, in the floating view.
+            j("downloads.close();send({preferences:change('tabs','top')})")
+            app.check("TOP() && $('downloads').parentNode===topBar && floeCurve.resting")
+            before = app.link
+            click(app, "#downloads")
+
+            def link():
+                with urllib.request.urlopen(f"http://127.0.0.1:{app.port}/json/list") as r:
+                    return next((x["webSocketDebuggerUrl"] for x in json.load(r)
+                                 if x["title"] == "floe" and x["webSocketDebuggerUrl"] != before), None)
+
+            over = Target.__new__(Target)
+            over.ws = websocket.create_connection(wait_for(link), suppress_origin=True, timeout=20)
+            over.seq, over.seen = 0, []
+            # The target is listed before its script has run.
+            over.check("typeof downloads==='object' && downloads.on && floeCurve.resting")
+            assert over.js("document.querySelectorAll('.dl').length") == j("downloads.list.length")
+            fits = over.js("(()=>{const r=document.querySelector('#files .slab').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=32&&r.bottom<=innerHeight})()")
+            assert fits
+            window_shot(app, "downloads-top")
+            click(over, "#files header button")
+            over.check("downloads.list.length===0 && !document.querySelector('.dl') && !document.querySelector('.files p').hidden")
+            app.check("downloads.list.length===0")
+            assert "report.pdf" in on_disk() and "slow.bin" in on_disk()
+            key(over, "Escape", 27)
+            over.check("document.visibilityState==='hidden' && !downloads.on")
+            print("PASS top tabs, clear completed keeps the files")
+
+            # History, and what a restart leaves of a running download.
+            page.click(*spot["attached"])
+            newest("report (2).pdf", "completed")
+            gate("shut")
+            page.click(*spot["slow"])
+            app.check("downloads.list[0].received===524288")
+            page.ws.close()
+            app.close()
+            assert "slow (2).bin" not in on_disk(), on_disk()
+            (root / "floe/WebView2/EBWebView/DevToolsActivePort").unlink(missing_ok=True)
+            app = App(exe, root, None, port=0)
+            app.port = port_of(root / "floe" / "WebView2")
+            j = app.js
+            app.attach()
+            app.check("downloads.list?.length===2")
+            assert j("downloads.list.map(d=>[d.name,d.state])") == [["slow (2).bin", "failed"], ["report (2).pdf", "completed"]]
+            assert not j("$('downloads').matches('.busy,.fresh')")
+            assert not app.errors, app.errors[:1]
+            print("PASS history after a restart, unfinished file removed")
+            app.close()
+        except Exception:
+            print("\n".join(app.lines), app.errors[-1:], on_disk())
+            with contextlib.suppress(Exception):
+                print(app.js("JSON.stringify(downloads.list.slice(0,3))"), app.js("[state.tabs.length,downloads.on,document.hasFocus(),document.querySelector('.dl')?.dataset.state,downloads.n.style.visibility].join()"))
+                app.snap("downloads-failed")
+            raise
+        finally:
+            gate("open")
+            app.cleanup()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", default="target/release/floe.exe")
@@ -2213,6 +2467,7 @@ def main():
     parser.add_argument("--scenery", action="store_true")
     parser.add_argument("--popups", action="store_true")
     parser.add_argument("--widgets", action="store_true")
+    parser.add_argument("--downloads", action="store_true")
     args = parser.parse_args()
     exe = Path(args.exe).resolve()
     print("bytes", exe.stat().st_size)
@@ -2221,7 +2476,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets)
+        for f in (ui, lifecycle, setup, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, popups, widgets, downloads)
         if getattr(args, f.__name__)
     ]
     if chosen:

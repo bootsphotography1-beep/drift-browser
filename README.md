@@ -7,7 +7,7 @@
 
 An experimental desktop browser built in Rust with [Tao](https://github.com/tauri-apps/tao) and [Wry](https://github.com/tauri-apps/wry). floe uses WKWebView on macOS and WebView2 on Windows. It ships no bundled browser engine.
 
-**v0.2 is a development build.** Use it for testing. The main window restores containers, pins, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Pop-ups and downloads are disabled. There are no extensions. See the [architecture and limits](docs/architecture.md).
+**v0.2 is a development build.** Use it for testing. The main window restores containers, pins, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Files go to the system's Downloads folder. There are no extensions. See the [architecture and limits](docs/architecture.md).
 
 ## Run
 

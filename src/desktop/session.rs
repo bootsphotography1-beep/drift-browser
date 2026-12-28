@@ -60,7 +60,7 @@ fn decode_pins(bytes: &[u8]) -> Option<Vec<ContainerPins>> {
     Some(entries)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;

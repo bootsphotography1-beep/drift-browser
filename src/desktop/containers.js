@@ -77,6 +77,13 @@ function boxForm(item, close) {
 }
 
 /* ---------- the menu ---------- */
+// What lies under an open slab goes a little out of focus and away.
+const hushed = {};
+function hush(who, t) {
+  hushed[who] = t;
+  const most = Math.max(...Object.values(hushed));
+  put($("scroll"), { filter: most ? `blur(${(2.4 * most).toFixed(2)}px)` : "", opacity: 1 - 0.5 * most });
+}
 /* The panel is cut to the label it came from and opens from there, so there is
    never a second surface that appears out of nowhere. "New container" does the
    same inside the panel: its row travels to the top and the form unfolds below. */
@@ -111,7 +118,7 @@ const containers = (() => {
       full = Math.max(size.list, size.form);
     put(n, { visibility: v > 0.004 ? "visible" : "hidden" });
     if (v <= 0.004) {
-      if (!floating) put($("scroll"), { filter: "", opacity: 1 });
+      if (!floating) hush("boxes", 0);
       else if (state?.menu) underlay(0, 0, 0, 0, 0, 0);
       return;
     }
@@ -121,8 +128,7 @@ const containers = (() => {
       full - mix(from.y + from.h, tall, t),
       mix(from.x, 0, t),
     ];
-    // What lies under the slab goes a little out of focus and away.
-    if (!floating) put($("scroll"), { filter: t ? `blur(${(2.4 * t).toFixed(2)}px)` : "", opacity: 1 - 0.5 * t });
+    if (!floating) hush("boxes", t);
     put(slab, {
       transform: at2(cut[3], cut[0]),
       width: Math.max(0, size.w - cut[1] - cut[3]) + "px",
