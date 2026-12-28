@@ -244,6 +244,7 @@ function fillView(v, quietly) {
   if (kind === "start") v.page = startPage(v.id);
   if (kind === "settings") {
     stay(settings);
+    if (macBrowser) send("browserStatus");
     v.page = settings;
     for (const f of ["work", "book", "pencil"]) needFont(f);
   }

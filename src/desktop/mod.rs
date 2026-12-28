@@ -271,6 +271,12 @@ enum Command {
     /// Something is dragged across the pages, and nothing in them gets marked.
     Hold(bool),
     Settings,
+    #[cfg(target_os = "macos")]
+    BrowserStatus,
+    #[cfg(target_os = "macos")]
+    SetDefaultBrowser,
+    #[cfg(target_os = "macos")]
+    BrowserSettings,
     Blocking(bool),
     PauseSite(TabId, String, bool),
     Preferences(Preferences),
@@ -385,6 +391,8 @@ enum Observation {
 
 #[derive(Debug)]
 enum Event {
+    #[cfg(target_os = "macos")]
+    BrowserChanged(bool),
     Browsers(Vec<import::Profile>),
     Login(TabId, Box<passwords::Form>),
     Verified(uuid::Uuid, bool),
@@ -1001,9 +1009,13 @@ impl Shell {
             return Ok(());
         };
         self.model.new_tab(url.into());
-        // Before the chrome is there, its first request shows the new tab too.
-        if self.motion.is_some() {
+        // Init syncs links delivered by application:openURLs: during launch.
+        // Motion and Init can arrive in either order.
+        if self.heard {
             self.sync()?;
+        }
+        if self.motion.is_some() {
+            self.window.set_minimized(false);
             self.window.set_focus();
         }
         Ok(())
@@ -1506,6 +1518,14 @@ impl Shell {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    fn browser_status(&self, finished: bool) -> Result<()> {
+        let current = platform::handles("http") && platform::handles("https");
+        self.chrome
+            .evaluate_script(&format!("window.browserStatus({current}, {finished})"))?;
+        Ok(())
+    }
+
     fn command(&mut self, command: Command) -> Result<()> {
         if let Command::Daylight(minute, scene) = command {
             let light = serde_json::to_string(&daylight::at(minute, scene))?;
@@ -1756,6 +1776,19 @@ impl Shell {
                 }
             }
             Command::Font(font) => Self::send_font(&self.chrome, font)?,
+            #[cfg(target_os = "macos")]
+            Command::BrowserStatus => self.browser_status(false)?,
+            #[cfg(target_os = "macos")]
+            Command::SetDefaultBrowser => {
+                let scheme = if platform::handles("http") {
+                    "https"
+                } else {
+                    "http"
+                };
+                platform::set_default_browser(&self.proxy, scheme);
+            }
+            #[cfg(target_os = "macos")]
+            Command::BrowserSettings => platform::open_browser_settings(),
             Command::Settings => {
                 if self
                     .model
@@ -2179,6 +2212,15 @@ impl Shell {
 
     fn handle(&mut self, event: Event) -> Result<()> {
         let id = match event {
+            #[cfg(target_os = "macos")]
+            Event::BrowserChanged(try_https) => {
+                if try_https && !platform::handles("https") {
+                    platform::set_default_browser(&self.proxy, "https");
+                } else {
+                    self.browser_status(true)?;
+                }
+                return Ok(());
+            }
             Event::Browsers(items) => return self.browsers_found(items),
             Event::Login(tab, form) => return self.offer_password(tab, *form),
             Event::Verified(id, ok) => {

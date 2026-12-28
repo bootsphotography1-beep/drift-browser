@@ -155,6 +155,9 @@
 .line .ic .dab { width: 14px; height: 14px }
 .line .value { display: flex; align-items: center; gap: 8px; justify-self: end; color: var(--muted); transition: color .14s var(--s) }
 .line .value .sw { width: 14px; height: 14px }
+#default-browser button:enabled .value { color: var(--accent) }
+#default-browser .line { min-height: 60px; height: auto }
+#default-browser small { display: block; color: var(--muted); font-size: 12px; white-space: normal }
 .line .value .mark { display: grid; width: 16px; height: 16px }
 .line .value .mark:empty { display: none }
 .line .value .k { font-size: 18px; line-height: 24px; color: var(--ink) }
