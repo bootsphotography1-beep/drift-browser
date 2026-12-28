@@ -56,7 +56,7 @@ window.placed = () => {
 
 /* ---------- when the sidebar opens ---------- */
 function expanded() {
-  return !state.setup && (railMode === "wide" || hovering || containers.on || menus.on || naming || mode === "url");
+  return !state.setup && (railMode === "wide" || hovering || containers.on || downloads.on || menus.on || naming || mode === "url");
 }
 function updateWidth() {
   if (!state || floating) return;
@@ -68,14 +68,15 @@ function updateWidth() {
     if (topBar.parentNode !== sidebar) {
       topBar.prepend(toggle);
       sidebar.prepend(topBar);
-      $("foot").prepend($("settings"));
+      $("foot").prepend($("settings"),$("downloads"));
       $("foot").append($("split"));
       tabList.append(space,newTab);
       sidebar.prepend($("controls"));
     }
   } else if (topBar.parentNode === sidebar) {
+    downloads.reset();
     document.body.prepend(topBar,$("controls"));
-    $("drag-area").before($("split"),$("settings"));
+    $("drag-area").before($("downloads"),$("split"),$("settings"));
     sidebar.prepend(space);
     $("scroll").after(newTab);
   }
@@ -91,6 +92,7 @@ window.cycleSidebar = () => {
   mode = "";
   address.blur();
   containers.close();
+  downloads.close();
   menus.close();
   updateWidth();
   send({preferences:change("side",railMode === "wide" ? "push" : "overlay")});
@@ -124,6 +126,7 @@ sidebar.onfocusout = () => requestAnimationFrame(updateWidth);
 window.addEventListener("blur", () => {
   if (!floating) {
     containers.close();
+    downloads.close();
     menus.close();
     hovering = false;
     updateWidth();

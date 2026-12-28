@@ -8,7 +8,7 @@ Each window has a local chrome view, zero to four visible page views, and one op
 
 - The local document allows one initial navigation. WebView2 reports its in-memory HTML as a data URL. The local content security policy forbids network assets, frames, forms and base URL changes. Tab titles and labels go into text nodes. Only local documents can submit browser commands.
 - Native callbacks post events to Tao. A page can report only document readiness, its arrival on screen, focus, scroll, media activity and possible edits. Treat these as untrusted hints. A report is scoped to its source tab. A hidden view cannot take focus. Remote documents never receive the local command handler.
-- Navigation accepts HTTP and HTTPS without embedded credentials. Explicit searches use Google unless Settings names Bing, DuckDuckGo or Brave. floe sends no suggestions while typing. Page-initiated downloads are disabled in this scaffold. A page can open a window only for a click or a key press. The engine owns certificates, site storage, process isolation and web compatibility. Each container has a dedicated persistent profile.
+- Navigation accepts HTTP and HTTPS without embedded credentials. Explicit searches use Google unless Settings names Bing, DuckDuckGo or Brave. floe sends no suggestions while typing. A page can open a window only for a click or a key press. The engine owns certificates, site storage, process isolation and web compatibility. Each container has a dedicated persistent profile.
 - The library contains state and policy modules. A workspace always has a tab. Each workspace owns one to four distinct visible tab IDs including the active tab, and any number of splits. A tab is in one split at most. Selecting a tab of a split shows the whole split, and any other tab has the window to itself. A new tab therefore opens alone and the split stays in the list as it was. Closing a tab of a split leaves the rest of it, and a split that is down to one tab is none. Closing the last tab creates a fresh blank tab. Pins affect presentation within a workspace.
 
 ### Windows opened by a page
@@ -30,6 +30,19 @@ Closing a tab silences its page before anything else happens: media pauses, full
 Play, pause and next go to `observe.js` as a `floe:media` event. It uses the site's own Media Session handler, then YouTube's next button, then the media element. On Windows the frames of other sites are asked as well. On macOS a script cannot reach those frames: they can be paused and muted, but not resumed or skipped. The player is not shown with tabs on top.
 
 `tools/perf.py --sound` and `tools/macos-popups.sh audio` close playing tabs in every way and press each button.
+
+### Downloads
+
+`downloads.rs` in the library holds the list: safe names, free paths, states and history. `desktop/downloads.rs` holds the running native downloads and the part of each system. Links to files, the `download` attribute, `Content-Disposition: attachment`, `blob:` and `data:` all arrive there, from tabs and from popups.
+
+- **Windows** handles `DownloadStarting`, chooses the path and hides the list of WebView2. WebView2 marks each file as one from the internet.
+- **macOS** puts `FloeDownloadGate` in front of wry's navigation delegate. It takes both `didBecomeDownload` calls and forwards everything else. `FloeDownload` is the delegate of one `WKDownload`. WebKit writes to the final path, so floe removes what a canceled or failed download leaves, and sets the quarantine mark on a finished one.
+- A name never leaves the folder. Separators, control characters, reserved Windows names and overlong names are changed, and a taken name gets a number, as in `file (1).pdf`.
+- A download ends with its view on Windows. A closed tab or popup that still downloads is therefore kept, hidden and blank, until the file is there. Such a tab is not put to sleep. A tab that only started a download closes again.
+- One page can run ten downloads at once. Deleting a container cancels its downloads. Closing floe ends all that are running, and they are listed as not finished.
+- The last 50 are kept in `downloads.json` beside the preferences. The chrome asks to open, show or cancel by number. It never receives a path, and pages cannot send these commands.
+
+The list is one slab of glass that grows out of the button in the sidebar. With tabs on top it uses the floating view of the container menu. `FLOE_DOWNLOADS` names another folder for tests. `tools/perf.py --downloads` and `tools/macos-downloads.sh` download the files of `tools/fixtures/files.py` in the real app on each system.
 
 ## Chrome and window layout
 

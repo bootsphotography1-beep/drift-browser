@@ -97,7 +97,7 @@ body:not(.top) #tabs #space { font:var(--fw) 12px/16px var(--fu); height:38px; p
 #space:is(:hover,:focus-visible,[aria-expanded=true]) .chev { opacity:1 }
 #new kbd { opacity:0!important }
 #new:hover kbd { opacity:1!important }
-body:not(.top) #foot { display:grid; align-items:center; grid-template-columns:32px 1fr 32px; height:36px; flex:none }
+body:not(.top) #foot { display:grid; align-items:center; grid-template-columns:32px 32px 1fr 32px; height:36px; flex:none }
 #marks { display:flex; justify-content:center; overflow:auto; scrollbar-width:none }
 #marks button { flex:none; width:28px }
 #marks button:after { content:""; width:8px; height:8px; border-radius:6px; background:var(--dot); opacity:.55; transition:width .24s var(--s),opacity .24s var(--s) }

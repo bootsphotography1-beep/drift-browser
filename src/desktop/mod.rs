@@ -10,6 +10,7 @@ mod windows;
 use windows as platform;
 
 mod canvas;
+mod downloads;
 mod icons;
 #[cfg_attr(windows, path = "windows_gust.rs")]
 #[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
@@ -171,6 +172,13 @@ fn window_bounds(window: &Window) -> Rect {
 #[serde(rename_all = "camelCase")]
 enum Command {
     Canvas(canvas::Request),
+    /// Open the list of downloads, wherever the tabs are.
+    Downloads,
+    /// Send the list again. Files may have been moved in the meantime.
+    DownloadList,
+    DownloadMenu(Menu),
+    Download(FileAction, u64),
+    ClearDownloads,
     Init,
     DarkMode(bool),
     ShowPalette,
@@ -257,6 +265,14 @@ fn ask(action: &str) -> String {
     format!("!dispatchEvent(new CustomEvent('floe:media',{{cancelable:true,detail:'{action}'}}))")
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum FileAction {
+    Cancel,
+    Open,
+    Show,
+}
+
 fn shortcut(c: char) -> Option<Command> {
     Some(match c.to_ascii_uppercase() {
         ',' => Command::Settings,
@@ -290,6 +306,8 @@ enum Observation {
 #[derive(Debug)]
 enum Event {
     Canvas(canvas::Reply),
+    /// A download began, or it ended.
+    Download(downloads::Origin, bool),
     #[cfg(target_os = "macos")]
     Swipe(f64, f64, i8),
     /// The pointer reached the left edge, or left the sidebar behind.
@@ -357,7 +375,7 @@ enum About {
 }
 
 /// A menu that opens over the pages and the rectangle it grows out of: the
-/// container label in the top bar, or whatever `about` names.
+/// container label or downloads button in the top bar, or whatever `about` names.
 #[derive(Debug, Copy, Clone, Deserialize, Serialize)]
 struct Menu {
     x: i32,
@@ -371,6 +389,8 @@ struct Menu {
     create: bool,
     #[serde(default)]
     about: Option<About>,
+    #[serde(default)]
+    downloads: bool,
 }
 
 /// Where the chrome wants one page. A page that is absent is hidden.
@@ -401,6 +421,9 @@ struct Page {
     opener: Option<TabId>,
     #[cfg(target_os = "macos")]
     _host: objc2::rc::Retained<popup::Host>,
+    _downloads: downloads::Watch,
+    /// It has shown a page. One that only started a download has not.
+    committed: bool,
     #[cfg(windows)]
     last_sample: Option<Instant>,
     view: WebView,
@@ -477,6 +500,13 @@ struct Shell {
     canvas: Option<std::sync::mpsc::Sender<canvas::Request>>,
     // Dropped first: these windows are attached to the main one.
     popups: Rc<popup::Popups>,
+    desk: Rc<downloads::Desk>,
+    polled: Instant,
+    /// Pages of closed tabs that still have a download running.
+    parked: HashMap<TabId, Page>,
+    /// The tab whose link opened this one.
+    #[cfg(target_os = "macos")]
+    linked: HashMap<TabId, TabId>,
     transition: Option<Transition>,
     peek: u32,
     motion: Option<bool>,
@@ -544,6 +574,8 @@ impl Shell {
             use wry::WebViewBuilderExtDarwin;
             let builder = WebViewBuilder::new()
                 .with_user_agent(platform::DESKTOP)
+                // Only then does wry turn a response into a download. Desk decides.
+                .with_download_started_handler(|_, _| false)
                 .with_initialization_script_for_main_only(platform::passkeys(), false);
             platform::ask_for_passkeys();
             match profile {
@@ -561,7 +593,6 @@ impl Shell {
             .with_navigation_handler(|url| {
                 url == BLANK || Url::parse(&url).is_ok_and(|u| address::permitted(&u))
             })
-            .with_download_started_handler(|_, _| false)
             .with_document_title_changed_handler(move |s| {
                 let _ = title.send_event(Event::Title(id, s.chars().take(180).collect()));
             })
@@ -580,6 +611,10 @@ impl Shell {
             });
         let view = builder.build_as_child(&self.window)?;
         platform::verify_store(&view, profile)?;
+        let from = downloads::Origin {
+            tab: id,
+            popup: None,
+        };
         #[cfg(target_os = "macos")]
         let host = popup::Host::attach(
             &view,
@@ -602,6 +637,8 @@ impl Shell {
             opener,
             #[cfg(target_os = "macos")]
             _host: host,
+            _downloads: downloads::listen(&view, &self.desk, route, from)?,
+            committed: false,
             #[cfg(windows)]
             last_sample: None,
             view,
@@ -662,8 +699,66 @@ impl Shell {
                 page.settle()?;
             }
             if self.model.tab(id).is_none() {
-                self.pages.remove(&id);
+                self.drop_page(id)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Let go of a page. One that still downloads stays, out of sight and empty.
+    fn drop_page(&mut self, id: TabId) -> Result<()> {
+        let Some(page) = self.pages.remove(&id) else {
+            return Ok(());
+        };
+        if self.desk.holds(id) {
+            platform::silence(&page.view);
+            page.frame.show(&page.view, false)?;
+            page.view.load_url(BLANK)?;
+            self.parked.insert(id, page);
+        }
+        Ok(())
+    }
+
+    fn download(&mut self, from: downloads::Origin, began: bool) -> Result<()> {
+        self.desk.sweep();
+        let tab = from.tab;
+        if let Some(id) = from.popup {
+            if began && self.popups.unused(id) {
+                self.popups.close(id);
+            }
+        } else if began && self.pages.get(&tab).is_some_and(|p| !p.committed) {
+            // The address was a file, so this tab has nothing to show.
+            let opener = self.pages[&tab].opener;
+            #[cfg(target_os = "macos")]
+            let opener = opener.or(self.linked.remove(&tab));
+            self.drop_page(tab)?;
+            let active = self.model.current().active == tab;
+            if let Some(opener) = opener {
+                self.model.close(tab);
+                if active && self.model.tab(opener).is_some() {
+                    self.model.select(opener);
+                }
+            } else if let Some(t) = self.model.tab_mut(tab) {
+                t.url = BLANK.into();
+                t.title = "New tab".into();
+            }
+            self.sync()?;
+        }
+        self.unpark();
+        self.show_downloads()
+    }
+
+    fn unpark(&mut self) {
+        let desk = &self.desk;
+        self.parked.retain(|id, _| desk.holds(*id));
+        self.popups.unpark();
+    }
+
+    fn show_downloads(&self) -> Result<()> {
+        let script = format!("window.receiveDownloads({})", self.desk.state());
+        self.chrome.evaluate_script(&script)?;
+        if let Some(palette) = self.palette.as_ref().filter(|p| p.ready) {
+            palette.view.evaluate_script(&script)?;
         }
         Ok(())
     }
@@ -749,7 +844,12 @@ impl Shell {
             .pages
             .iter()
             .filter(|(id, p)| {
-                p.playing || p.dirty || !p.ready || self.awaited(**id) || self.sound.needs(**id)
+                p.playing
+                    || p.dirty
+                    || !p.ready
+                    || self.awaited(**id)
+                    || self.sound.needs(**id)
+                    || self.desk.holds(**id)
             })
             .map(|(&id, _)| id)
             .collect();
@@ -796,8 +896,12 @@ impl Shell {
     fn sync(&mut self) -> Result<()> {
         self.persist()?;
         let placed = &self.placed;
-        self.pages
-            .retain(|id, _| self.model.tab(*id).is_some() || placed.iter().any(|p| p.id == *id));
+        let gone: Vec<TabId> = (self.pages.keys().copied())
+            .filter(|id| self.model.tab(*id).is_none() && !placed.iter().any(|p| p.id == *id))
+            .collect();
+        for id in gone {
+            self.drop_page(id)?;
+        }
         // The others still glide away, and nobody wants to hear them do it.
         for (id, page) in &mut self.pages {
             if page.closed.is_none() && self.model.tab(*id).is_none() {
@@ -805,6 +909,8 @@ impl Shell {
                 platform::silence(&page.view);
             }
         }
+        #[cfg(target_os = "macos")]
+        self.linked.retain(|id, _| self.model.tab(*id).is_some());
         self.snapshots.retain(|id, _| self.model.tab(*id).is_some());
         self.popups.retain(|id| self.model.tab(id).is_some());
         let open: HashSet<TabId> = (self.model.workspaces.iter())
@@ -985,12 +1091,16 @@ impl Shell {
             .to_logical::<i32>(self.window.scale_factor());
         if let Some(menu) = self.menu {
             // One that hangs lower may also have to open upwards.
-            let tall = if menu.about.is_some() { i32::MAX } else { 480 };
+            let (y, tall) = if menu.about.is_some() {
+                (0, i32::MAX)
+            } else {
+                (menu.y, 480)
+            };
             return Bounds {
                 x: self.menu_left(),
-                y: 0,
+                y,
                 width: 280,
-                height: (size.height - 4).clamp(1, tall) as u32,
+                height: (size.height - 4 - y).clamp(1, tall) as u32,
                 ..Default::default()
             }
             .rect();
@@ -1085,6 +1195,7 @@ impl Shell {
         }
         // Model changes are persisted synchronously. Never await a web process
         // here. A stalled renderer must not keep the window alive.
+        self.desk.close();
         self.popups.retain(|_| false);
         for page in self.pages.values() {
             platform::silence(&page.view);
@@ -1184,6 +1295,9 @@ impl Shell {
                 | Command::Font(_)
                 | Command::Hold(_)
                 | Command::Warm
+                | Command::DownloadList
+                | Command::Download(..)
+                | Command::ClearDownloads
         ) {
             self.hide_palette()?;
         }
@@ -1205,6 +1319,37 @@ impl Shell {
                     tx
                 });
                 worker.send(request).map_err(|_| "Canvas unavailable")?;
+            }
+            Command::Downloads => {
+                self.chrome.focus()?;
+                self.chrome.evaluate_script("window.openDownloads()")?;
+            }
+            Command::DownloadList => self.show_downloads()?,
+            Command::DownloadMenu(menu) => {
+                self.menu = Some(Menu {
+                    downloads: true,
+                    ..menu
+                });
+                self.open_palette()?;
+            }
+            Command::Download(action, id) => {
+                let found = match action {
+                    FileAction::Cancel => {
+                        self.desk.cancel(id);
+                        self.unpark();
+                        true
+                    }
+                    FileAction::Open => self.desk.open(id)?,
+                    FileAction::Show => self.desk.show(id)?,
+                };
+                // Without a file the list changes: it is not there any more.
+                if !found || matches!(action, FileAction::Cancel) {
+                    self.show_downloads()?;
+                }
+            }
+            Command::ClearDownloads => {
+                self.desk.clear();
+                self.show_downloads()?;
             }
             Command::Layout(next) => {
                 let result = self.layout(next);
@@ -1231,6 +1376,7 @@ impl Shell {
                 } else {
                     self.sync()?;
                 }
+                self.show_downloads()?;
                 #[cfg(target_os = "macos")]
                 if std::env::var_os("FLOE_DIAGNOSTICS").is_some() {
                     // Use the tab's computed family in the running WKWebView.
@@ -1354,6 +1500,7 @@ impl Shell {
                         // Nothing may hold the profile while it is erased.
                         (self.popups).retain(|id| ws.tabs.iter().all(|t| t.id != id));
                         for tab in &ws.tabs {
+                            self.desk.cancel_from(tab.id);
                             self.pages.remove(&tab.id);
                         }
                         platform::delete_store(
@@ -1464,6 +1611,8 @@ impl Shell {
                 if let Some(palette) = &mut self.palette {
                     palette.ready = true;
                     Self::send_font(&palette.view, self.prefs.font)?;
+                    let list = format!("window.receiveDownloads({})", self.desk.state());
+                    palette.view.evaluate_script(&list)?;
                     if std::mem::take(&mut palette.shown) {
                         self.open_palette()?;
                     }
@@ -1630,6 +1779,7 @@ impl Shell {
                     .evaluate_script(&format!("window.receiveCanvas({data})"))?);
             }
             Event::Command(action) => return self.command(action),
+            Event::Download(from, began) => return self.download(from, began),
             #[cfg(target_os = "macos")]
             Event::Swipe(x, y, step) => return self.swipe(x, y, step),
             #[cfg(target_os = "macos")]
@@ -1683,7 +1833,8 @@ impl Shell {
                 if self.model.current().tabs.iter().any(|t| t.id == opener)
                     && Url::parse(&url).is_ok_and(|u| address::permitted(&u))
                 {
-                    self.model.new_tab(url);
+                    let id = self.model.new_tab(url);
+                    self.linked.insert(id, opener);
                     self.sync()?;
                 }
                 return Ok(());
@@ -1803,8 +1954,8 @@ impl Shell {
                     return Ok(());
                 }
                 tab.url = url;
-                page.loading = !finished;
                 page.committed = true;
+                page.loading = !finished;
                 if finished {
                     trace("page load finished");
                     platform::icon(&page.view, &self.proxy, id)?;
@@ -1946,9 +2097,15 @@ fn new_shell(
         .map(|t| t.id)
         .collect();
     let material = platform::Material::new(&window, &chrome);
+    let desk = Rc::new(downloads::Desk::load());
     Ok(Shell {
         canvas: None,
-        popups: Rc::default(),
+        popups: Rc::new(popup::Popups::new(desk.clone())),
+        desk,
+        polled: Instant::now(),
+        parked: HashMap::new(),
+        #[cfg(target_os = "macos")]
+        linked: HashMap::new(),
         transition: None,
         peek: 0,
         motion: None,
@@ -2052,6 +2209,15 @@ pub fn run() -> Result<()> {
                 } else {
                     wake = wake.min(t.next);
                 }
+            }
+            if shell.desk.busy() {
+                if now >= shell.polled + downloads::PACE {
+                    shell.polled = now;
+                    if shell.desk.poll() {
+                        let _ = shell.show_downloads();
+                    }
+                }
+                wake = wake.min(shell.polled + downloads::PACE);
             }
             true
         });
@@ -2185,6 +2351,23 @@ mod tests {
             assert!(serde_json::from_str::<Observation>(input).is_err());
             assert!(serde_json::from_str::<Command>(input).is_ok());
         }
+    }
+
+    #[test]
+    fn only_the_chrome_can_touch_files() {
+        for input in [
+            r#"{"download":["open",3]}"#,
+            r#"{"download":["show",3]}"#,
+            r#"{"download":["cancel",3]}"#,
+            r#""clearDownloads""#,
+            r#""downloadList""#,
+            r#"{"downloadMenu":{"x":4,"y":50,"width":32}}"#,
+        ] {
+            assert!(serde_json::from_str::<Observation>(input).is_err());
+            assert!(serde_json::from_str::<Command>(input).is_ok(), "{input}");
+        }
+        // An id, never a path.
+        assert!(serde_json::from_str::<Command>(r#"{"download":["open","C:/a"]}"#).is_err());
     }
 
     #[test]

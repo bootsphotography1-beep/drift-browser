@@ -606,3 +606,23 @@ Branch `feat/floe-audio-mini-player-2026-12-27` · parent `9d0546f`
 `cargo fmt --check`, clippy with `-D warnings` and tests pass (85 + 20 on Windows, 85 + 25 on macOS 27). All 15 UI suites pass on the Windows debug build, `--sound` being new. `--ui`, `--tiling` and `--scenery` each failed at least once with others running beside them. `--ui` did so on `9d0546f` too. `tools/macos-popups.sh audio` passes. `tools/macos-popups.sh` stops at the size of the popup, on `9d0546f` as well; past that line everything passes.
 
 Not checked: the everyday case in which the sound was noticed, closing during picture in picture or full screen, next on the live YouTube and Spotify sites, runtimes without native mute, the player's look on the Mac, VoiceOver and the Windows release build.
+
+## Downloads, 27 December 2026
+
+Branch `feat/floe-downloads-system-2026-12-27` · parent `9d0546f`
+
+Files now arrive in Downloads, with a ring in the sidebar and a list that opens from it. `docs/architecture.md` describes how.
+
+- **Covered on both systems with real files:** an attachment, the `download` attribute, `blob:`, `data:`, a second file of the same name, a hostile name, a known and an unknown length, cancel, a broken connection, a closed tab, a new tab and a popup that only bring a file, open, show in the folder, a missing file, clear completed, and the history after a restart.
+- **Found by the suite and fixed:** WebView2 tries a broken download again, which made several rows. A popup that only brought a file never finished it. "Show in Explorer" held up the window and reported an error when Explorer was closed quickly.
+- **Looked at on Windows:** the list at the side and on top, light and dark, at clarity 0, 50 and 100. On top at 0 in the dark its words were hard to read, so it has more paper there.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (89 + 20 on Windows, 89 + 25 on macOS). `tools/macos-downloads.sh` and `tools/macos-popups.sh` pass on the Mac. On the Windows release build the default run and all 15 UI suites pass, `--downloads` being new.
+
+Three things failed now and then:
+
+- `--setup` counts a word that has not left yet. It failed 3 of 10 times here and 2 of 10 times on the unchanged parent, run side by side.
+- `tools/macos-popups.sh` sometimes found a popup of the wrong size, also on the unchanged parent. The last two runs passed.
+- Earlier in the work the first download of `--downloads` ended several times with WebView2's reason 1, a file error, although every byte had arrived. The cause was not found. It has not come back in the last 14 or more runs, nine of them directly after a build. floe shows such a file as "Didn't finish".
+
+Not checked: the look of the list on the Mac's screen, a download that needs a sign-in on a real site, very large files, a full disk, a Downloads folder moved to another drive or to OneDrive, macOS before 26, reduced transparency, VoiceOver and Narrator.

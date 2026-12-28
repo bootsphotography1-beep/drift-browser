@@ -129,6 +129,7 @@ function underlay(...shape) {
   if (key !== slabbed) send({ slab: JSON.parse((slabbed = key)) });
 }
 let exiting = false;
+const dropped = () => (state?.menu?.downloads ? downloads : containers);
 function finish(action) {
   if (!floating) {
     dismiss();
@@ -137,11 +138,11 @@ function finish(action) {
   }
   if (exiting) return;
   exiting = true;
-  containers.close();
+  dropped().close();
   menus.close();
   // A hidden view gets no frames. Never let that keep the command waiting.
   const late = new Promise((done) => setTimeout(done, 260));
-  const gone = document.body.classList.contains("popup") ? Promise.all([containers.done, menus.done]) : palette.to(0, "palette");
+  const gone = document.body.classList.contains("popup") ? Promise.all([dropped().done, menus.done]) : palette.to(0, "palette");
   Promise.race([gone, late]).then(() => send(action || "dismiss"));
 }
 function dismiss() {
@@ -197,6 +198,7 @@ function suggestions() {
     ...(state.tabs.some((t) => !t.pinned) ? [["Close all unpinned tabs", "closeAll"]] : []),
     ["Create Folder", { addFolder: [false, null] }],
     ["Pin Folder", { addFolder: [true, null] }],
+    ["Downloads", "downloads"],
     ["Settings", "settings", primary + ","],
     ["Replay setup", "replay"],
     ...(state.containers ? [["New container", "createContainer"]] : []),
@@ -244,7 +246,7 @@ function suggestions() {
       b.setAttribute("role", "option");
       const icon =
         typeof action === "string"
-          ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings",restore:"undo-2" }[action]
+          ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings", downloads: "download", restore:"undo-2" }[action]
           : action.dropTab || action.unsplit || action.tile ? "split" : action.addFolder ? "folder-plus" : action.go ? "external-link" : action.select ? "history" : action.workspace
             ? "layers"
             : action.pin
@@ -427,6 +429,8 @@ window.render = (next) => {
     slabbed = "";
     mode = "";
     containers.reset();
+    containers.reset();
+    downloads.reset();
     menus.reset();
     palette.set(0);
     document.body.classList.toggle("popup", !!state.menu);
@@ -436,6 +440,7 @@ window.render = (next) => {
       if (!menus.open(about, { x, y, w: width, h: height }, { x: 6, y: 4, w: innerWidth - 12, h: innerHeight - 10 })) finish();
     } else if (state.menu) {
       palette.set(1);
+      if (state.menu.downloads) return downloads.open();
       // The label it grows from is under this view, at the same place.
       put(space, { left: state.menu.x - 6 + "px", width: state.menu.width + "px" });
       space.focus({ preventScroll: true });

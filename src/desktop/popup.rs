@@ -2,8 +2,15 @@
 //!
 //! A popup shares the profile, the process group and `window.opener` with the
 //! tab that asked for it. It belongs to that tab and closes with it.
-use super::{address, Event, Proxy, Result, TabId, BLANK};
-use std::cell::{Cell, RefCell};
+use super::{
+    address,
+    downloads::{self, Desk, Origin},
+    Event, Proxy, Result, TabId, BLANK,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use url::Url;
 use wry::{PageLoadEvent, WebViewBuilder};
 
@@ -19,20 +26,58 @@ struct Popup {
     id: u32,
     opener: TabId,
     title: String,
+    /// Another document than the empty first one was shown.
+    used: bool,
     native: native::Native,
+    _downloads: downloads::Watch,
 }
 
 /// The popups of one window. Page callbacks hold it weakly, because the views
 /// that own those callbacks live in here.
-#[derive(Default)]
 pub struct Popups {
+    desk: Rc<Desk>,
     open: RefCell<Vec<Popup>>,
+    /// Closed ones that still have a download running.
+    parked: RefCell<Vec<Popup>>,
     next: Cell<u32>,
     #[cfg(windows)]
     asked: RefCell<Vec<native::Ask>>,
 }
 
 impl Popups {
+    pub fn new(desk: Rc<Desk>) -> Self {
+        Self {
+            desk,
+            open: RefCell::default(),
+            parked: RefCell::default(),
+            next: Cell::default(),
+            #[cfg(windows)]
+            asked: RefCell::default(),
+        }
+    }
+
+    /// Close it now, or as soon as its download has ended.
+    fn put_away(&self, popup: Popup) {
+        if self.desk.holds_popup(popup.id) {
+            popup.native.hide();
+            // WebView2 does not end a download whose window still waits for a page.
+            let _ = popup.native.view.load_url(BLANK);
+            self.parked.borrow_mut().push(popup);
+        }
+    }
+
+    pub fn unpark(&self) {
+        let (stay, gone) =
+            (self.parked.take().into_iter()).partition(|p| self.desk.holds_popup(p.id));
+        self.parked.replace(stay);
+        drop::<Vec<Popup>>(gone);
+    }
+
+    /// Whether it has only ever been empty.
+    pub fn unused(&self, id: u32) -> bool {
+        self.open.borrow().iter().any(|p| p.id == id && !p.used)
+    }
+
     fn id(&self) -> u32 {
         self.next.set(self.next.get().wrapping_add(1));
         self.next.get()
@@ -48,20 +93,24 @@ impl Popups {
     pub fn retain(&self, keep: impl Fn(TabId) -> bool) {
         let (stay, gone) = self.open.take().into_iter().partition(|p| keep(p.opener));
         self.open.replace(stay);
-        drop::<Vec<Popup>>(gone);
+        let gone: Vec<Popup> = gone;
+        gone.into_iter().for_each(|p| self.put_away(p));
     }
 
     /// Returns the tab to go back to, if the popup had the keyboard.
     pub fn close(&self, id: u32) -> Option<TabId> {
         let at = self.open.borrow().iter().position(|p| p.id == id)?;
         let gone = self.open.borrow_mut().remove(at);
-        gone.native.focused().then_some(gone.opener)
+        let back = gone.native.focused().then_some(gone.opener);
+        self.put_away(gone);
+        back
     }
 
     pub fn describe(&self, id: u32, title: String) {
         if let Some(popup) = self.open.borrow_mut().iter_mut().find(|p| p.id == id) {
             popup.title = title;
             let url = popup.native.view.url().unwrap_or_default();
+            popup.used |= !url.is_empty() && url != BLANK;
             popup.native.name(&caption(&url, &popup.title));
         }
     }
@@ -112,7 +161,6 @@ fn dress<'a>(builder: WebViewBuilder<'a>, id: u32, proxy: &Proxy) -> WebViewBuil
     let (title, load) = (proxy.clone(), proxy.clone());
     builder
         .with_navigation_handler(|url| allowed(&url))
-        .with_download_started_handler(|_, _| false)
         .with_document_title_changed_handler(move |text| {
             let _ = title.send_event(Event::Popup(id, News::Title(text)));
         })
@@ -168,6 +216,13 @@ mod native {
         }
         pub fn name(&self, title: &str) {
             self.window.setTitle(&NSString::from_str(title));
+        }
+        pub fn hide(&self) {
+            self.window.setDelegate(None);
+            if let Some(parent) = self.parent.load() {
+                parent.removeChildWindow(&self.window);
+            }
+            self.window.orderOut(None);
         }
     }
 
@@ -375,9 +430,16 @@ mod native {
             let builder = WebViewBuilder::new()
                 .with_webview_configuration(config.into())
                 .with_user_agent(platform::DESKTOP)
+                // Only then does wry turn a response into a download. Desk decides.
+                .with_download_started_handler(|_, _| false)
                 .with_initialization_script_for_main_only(platform::passkeys(), false);
             let built = dress(builder, id, &me.proxy).build_as_child(&Anchor(content.clone()))?;
             platform::verify_store(&built, me.profile)?;
+            let from = Origin {
+                tab: me.opener,
+                popup: Some(id),
+            };
+            let watch = downloads::listen(&built, &popups.desk, me.proxy.clone(), from)?;
             let host = Self::attach(
                 &built,
                 me.popups.clone(),
@@ -400,12 +462,14 @@ mod native {
                 id,
                 opener: me.opener,
                 title: String::new(),
+                used: false,
                 native: Native {
                     view: built,
                     window,
                     parent: WeakRef::from_retained(&parent),
                     _host: host,
                 },
+                _downloads: watch,
             });
             Ok(Some(Retained::into_super(page)))
         }
@@ -465,6 +529,9 @@ mod native {
         }
         pub fn name(&self, title: &str) {
             self.window.set_title(title);
+        }
+        pub fn hide(&self) {
+            self.window.set_visible(false);
         }
     }
 
@@ -619,6 +686,11 @@ mod native {
             .build_as_child(&window)?;
         platform::verify_store(&view, profile)?;
         platform::block(&view, shell.filter.clone())?;
+        let from = Origin {
+            tab: ask.opener,
+            popup: Some(id),
+        };
+        downloads::listen(&view, &popups.desk, proxy.clone(), from)?;
         listen(&view, popups, proxy.clone(), ask.opener, move || {
             Event::Popup(id, News::Closed)
         })?;
@@ -631,7 +703,9 @@ mod native {
             id,
             opener: ask.opener,
             title: String::new(),
+            used: false,
             native: Native { view, window },
+            _downloads: (),
         });
         Ok(())
     }
