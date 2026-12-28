@@ -52,9 +52,11 @@ Start typing in the sidebar, New Tab or the command palette to find visited page
 
 ### Bring data into a container
 
-Switch to the destination container and open **Settings → Import**. Pick a local Chrome, Safari, Arc, Brave, Edge or Firefox profile, select bookmarks or history, then choose **Import selected**. Arc’s saved sidebar appears separately when available. floe reads SQLite data from temporary copies. If the source keeps changing or denies access, close it and scan again. For Safari on macOS, allow floe under **System Settings → Privacy & Security → Full Disk Access** and reopen floe, or choose an exported bookmarks HTML file.
+On the last setup screen, pick a detected profile and choose **Import** to bring over its available bookmarks and history, or continue without importing. For individual choices, switch to the destination container and open **Settings → Import**. Select a profile, choose bookmarks or history, then choose **Import selected**.
 
-Bookmarks become sleeping tabs in a collapsed **Imported bookmarks** folder. The command palette searches imported titles and URLs in the current container. Counts reflect new, distinct web addresses. Local files, scripts and URLs containing credentials are skipped.
+floe checks Chrome (including Beta and Canary), Chromium, Safari, Arc, Brave, Edge, Firefox, Zen, Vivaldi, Opera and Opera GX. It also checks Orion and Dia for Chromium-format profiles. Arc’s saved sidebar appears separately when available. floe reads SQLite data from temporary copies. If the source keeps changing or denies access, close it and scan again. For Safari on macOS, allow floe under **System Settings → Privacy & Security → Full Disk Access** and reopen floe, or choose an exported bookmarks HTML file.
+
+Bookmarks become sleeping tabs in a collapsed **Imported bookmarks** folder. The command palette searches imported titles and URLs in the current container. Before import, counts show readable entries. After import, counts reflect new, distinct web addresses. Local files, scripts and URLs containing credentials are skipped.
 
 **Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and keeps the site and username index with the container’s imported history. It skips accounts already imported for that site. Autofill is unavailable. Delete the unencrypted export after importing.
 

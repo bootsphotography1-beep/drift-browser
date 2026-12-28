@@ -375,6 +375,7 @@ enum Observation {
 
 #[derive(Debug)]
 enum Event {
+    Browsers(Vec<import::Profile>),
     Imported(u64, import::Report),
     History(serde_json::Value),
     Canvas(canvas::Reply),
@@ -1460,6 +1461,8 @@ impl Shell {
             && !matches!(
                 command,
                 Command::Layout(_)
+                    | Command::DetectBrowsers
+                    | Command::Import(_, import::Source::Browser { .. })
                     | Command::Init
                     | Command::DarkMode(_)
                     | Command::Go(_)
@@ -2009,6 +2012,7 @@ impl Shell {
 
     fn handle(&mut self, event: Event) -> Result<()> {
         let id = match event {
+            Event::Browsers(items) => return self.browsers_found(items),
             Event::Imported(id, report) => return self.finish_import(id, report),
             Event::History(data) => {
                 if data[0].as_u64() != Some(self.model.current().id) {

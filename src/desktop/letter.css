@@ -553,3 +553,17 @@
     transition: none;
   }
 }
+
+#letter .setup-import:not([hidden]) {
+  position: absolute; bottom: calc(53.5vh + 50px); width: min(480px, 90vw);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px;
+  padding: 6px; border-radius: 16px; background: color-mix(in srgb, var(--canvas) 88%, transparent);
+  font: var(--fw) 14px/20px var(--fu);
+}
+#letter .setup-import :is(select, button) {
+  min-width: 0; border: 0; border-radius: 10px; padding: 8px 12px;
+  color: var(--ink); font: inherit; background: transparent; text-overflow: ellipsis;
+}
+#letter .setup-import button { background: var(--hover); color: var(--accent) }
+#letter .setup-import button:disabled { opacity: .55 }
+#letter .setup-import output { grid-column: 1 / -1; padding: 0 12px 4px; color: var(--muted); font-size: 13px }

@@ -21,10 +21,12 @@ enum Format {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(super) struct Profile {
+pub(in crate::desktop) struct Profile {
     pub label: String,
     pub bookmarks: bool,
     pub history: bool,
+    bookmark_count: usize,
+    history_count: usize,
     #[serde(skip)]
     format: Format,
     #[serde(skip)]
@@ -45,7 +47,7 @@ fn regular_file(path: &Path) -> bool {
 }
 
 fn directories(base: &Path) -> Vec<PathBuf> {
-    if !fs::symlink_metadata(base).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
+    if !safe_directory(base) {
         return Vec::new();
     }
     let mut dirs: Vec<_> = fs::read_dir(base)
@@ -62,73 +64,193 @@ fn directories(base: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn scan(data: &Path, roaming: &Path, mac: bool) -> Vec<Profile> {
-    let mut profiles = Vec::new();
-    let mut chromium = |name: &str, base: PathBuf| {
-        // Arc stores its saved sidebar separately from Chromium's profiles.
-        // Keep it a distinct choice so a single profile never pulls in others.
-        if name == "Arc" {
-            let root = base.parent().unwrap().join("StorableSidebar.json");
-            if regular_file(&root) {
-                profiles.push(Profile {
-                    label: "Arc · Saved sidebar".into(),
-                    format: Format::ArcSidebar,
-                    root,
-                    bookmarks: true,
-                    history: false,
-                });
-            }
+fn safe_directory(path: &Path) -> bool {
+    path.ancestors()
+        .filter(|p| !p.as_os_str().is_empty())
+        .all(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !is_link(&m)))
+}
+
+fn json(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&read_bounded(path, MAX_JSON_BYTES).ok()?).ok()
+}
+
+fn display_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty() && !name.chars().any(char::is_control))
+        .then(|| name.chars().take(80).collect())
+}
+
+fn chromium(out: &mut Vec<Profile>, name: &str, base: PathBuf) {
+    if name == "Arc" && base.parent().is_some_and(safe_directory) {
+        let file = base.with_file_name("StorableSidebar.json");
+        if regular_file(&file) {
+            out.push(Profile::probe(
+                "Arc · Saved sidebar".into(),
+                file,
+                Format::ArcSidebar,
+            ));
         }
-        for root in directories(&base) {
+    }
+    if !safe_directory(&base) {
+        return;
+    }
+    let state = json(&base.join("Local State")).unwrap_or_default();
+    let cache = &state["profile"]["info_cache"];
+    // Opera stores older profiles directly in the browser directory.
+    for root in std::iter::once(base.clone()).chain(directories(&base)) {
+        let folder = root.file_name().unwrap().to_string_lossy();
+        let info = &cache[folder.as_ref()];
+        if matches!(folder.as_ref(), "Guest Profile" | "System Profile") {
+            continue;
+        }
+        if root != base
+            && folder != "Default"
+            && !folder.starts_with("Profile ")
+            && !info.is_object()
+            && !regular_file(&root.join("Preferences"))
+        {
+            continue;
+        }
+        if !present(&root.join("Bookmarks")) && !present(&root.join("History")) {
+            continue;
+        }
+        let profile = info["name"]
+            .as_str()
+            .and_then(display_name)
+            .or_else(|| {
+                json(&root.join("Preferences"))?["profile"]["name"]
+                    .as_str()
+                    .and_then(display_name)
+            })
+            .unwrap_or_else(|| {
+                if root == base {
+                    "Default".into()
+                } else {
+                    folder.to_string()
+                }
+            });
+        let mut label = format!("{name} · {profile}");
+        if out.iter().any(|p| p.label == label) {
+            label.push_str(&format!(" ({folder})"));
+        }
+        out.push(Profile::probe(label, root, Format::Chromium));
+    }
+}
+
+fn gecko(out: &mut Vec<Profile>, name: &str, base: PathBuf) {
+    if !safe_directory(&base) {
+        return;
+    }
+    // Match metadata to enumerated directories. Never open a path from the INI.
+    let ini =
+        super::read_bounded_to_string(&base.join("profiles.ini"), 1024 * 1024).unwrap_or_default();
+    let mut names = std::collections::HashMap::new();
+    for section in ini.split('[').filter(|s| s.starts_with("Profile")) {
+        let field = |key: &str| {
+            section.lines().find_map(|line| {
+                let (k, v) = line.split_once('=')?;
+                (k.trim() == key).then(|| v.trim())
+            })
+        };
+        if let (Some(path), Some(label)) = (field("Path"), field("Name").and_then(display_name)) {
+            names.insert(path.replace('\\', "/"), label);
+        }
+    }
+    for root in directories(&base.join("Profiles"))
+        .into_iter()
+        .chain(directories(&base))
+    {
+        let relative = root
+            .strip_prefix(&base)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let label = names.get(&relative);
+        if root.parent() == Some(&base) && label.is_none() {
+            continue;
+        }
+        if present(&root.join("places.sqlite")) {
             let folder = root.file_name().unwrap().to_string_lossy();
-            if folder != "Default" && !folder.starts_with("Profile ") {
-                continue;
-            }
-            let bookmarks = present(&root.join("Bookmarks"));
-            let history = present(&root.join("History"));
-            if bookmarks || history {
-                profiles.push(Profile {
-                    label: format!("{name} · {folder}"),
-                    format: Format::Chromium,
-                    root,
-                    bookmarks,
-                    history,
-                });
-            }
+            let profile = label.map_or(folder.as_ref(), String::as_str);
+            out.push(Profile::probe(
+                format!("{name} · {profile}"),
+                root,
+                Format::Firefox,
+            ));
         }
-    };
-    let mut firefox = vec![roaming.join("Mozilla/Firefox/Profiles")];
-    if mac {
-        let support = data.join("Application Support");
-        chromium("Chrome", support.join("Google/Chrome"));
-        chromium("Brave", support.join("BraveSoftware/Brave-Browser"));
-        chromium("Edge", support.join("Microsoft Edge"));
-        chromium("Arc", support.join("Arc/User Data"));
-        firefox = vec![support.join("Firefox/Profiles")];
+    }
+}
+
+fn scan(data: &Path, roaming: &Path, mac: bool) -> Vec<Profile> {
+    let mut out = Vec::new();
+    let support = if mac {
+        data.join("Application Support")
     } else {
-        chromium("Chrome", data.join("Google/Chrome/User Data"));
-        chromium("Brave", data.join("BraveSoftware/Brave-Browser/User Data"));
-        chromium("Edge", data.join("Microsoft/Edge/User Data"));
-        chromium("Arc", data.join("Arc/User Data"));
+        data.to_owned()
+    };
+    for (name, dir) in [
+        ("Chrome", "Google/Chrome"),
+        ("Chrome Beta", "Google/Chrome Beta"),
+        (
+            "Chrome Canary",
+            if mac {
+                "Google/Chrome Canary"
+            } else {
+                "Google/Chrome SxS"
+            },
+        ),
+        ("Chromium", "Chromium"),
+        ("Brave", "BraveSoftware/Brave-Browser"),
+        (
+            "Edge",
+            if mac {
+                "Microsoft Edge"
+            } else {
+                "Microsoft/Edge"
+            },
+        ),
+        ("Arc", "Arc"),
+        ("Vivaldi", "Vivaldi"),
+        ("Orion", "Orion"),
+        ("Dia", "Dia"),
+    ] {
+        let base = support.join(dir);
+        if mac && name != "Arc" {
+            chromium(&mut out, name, base.clone());
+        }
+        if !mac || matches!(name, "Arc" | "Dia" | "Orion") {
+            chromium(&mut out, name, base.join("User Data"));
+        }
+    }
+    if mac {
+        for (name, dir) in [
+            ("Opera", "com.operasoftware.Opera"),
+            ("Opera GX", "com.operasoftware.OperaGX"),
+        ] {
+            chromium(&mut out, name, support.join(dir));
+        }
+        gecko(&mut out, "Firefox", support.join("Firefox"));
+        gecko(&mut out, "Zen", support.join("zen"));
+    } else {
+        for (name, dir) in [("Opera", "Opera Stable"), ("Opera GX", "Opera GX Stable")] {
+            chromium(&mut out, name, roaming.join("Opera Software").join(dir));
+        }
+        gecko(&mut out, "Firefox", roaming.join("Mozilla/Firefox"));
+        gecko(&mut out, "Zen", roaming.join("zen"));
         for package in directories(&data.join("Packages")) {
             let name = package.file_name().unwrap().to_string_lossy();
             if name.starts_with("TheBrowserCompany.Arc_") {
-                chromium("Arc", package.join("LocalCache/Local/Arc/User Data"));
+                chromium(
+                    &mut out,
+                    "Arc",
+                    package.join("LocalCache/Local/Arc/User Data"),
+                );
             } else if name.starts_with("Mozilla.Firefox_") {
-                firefox.push(package.join("LocalCache/Roaming/Mozilla/Firefox/Profiles"));
-            }
-        }
-    }
-    for base in firefox {
-        for root in directories(&base) {
-            if present(&root.join("places.sqlite")) {
-                profiles.push(Profile {
-                    label: format!("Firefox · {}", root.file_name().unwrap().to_string_lossy()),
-                    root,
-                    bookmarks: true,
-                    history: true,
-                    format: Format::Firefox,
-                });
+                gecko(
+                    &mut out,
+                    "Firefox",
+                    package.join("LocalCache/Roaming/Mozilla/Firefox"),
+                );
             }
         }
     }
@@ -137,18 +259,15 @@ fn scan(data: &Path, roaming: &Path, mac: bool) -> Vec<Profile> {
     } else {
         roaming.join("Apple Computer/Safari")
     };
-    let bookmarks = present(&root.join("Bookmarks.plist"));
-    let history = present(&root.join("History.db")) || present(&root.join("History.plist"));
-    if bookmarks || history || (mac && present(&root)) {
-        profiles.push(Profile {
-            label: "Safari".into(),
-            root,
-            bookmarks: bookmarks || !history,
-            history: history || !bookmarks,
-            format: Format::Safari,
-        });
+    if (mac && present(&root))
+        || (safe_directory(&root)
+            && ["Bookmarks.plist", "History.db", "History.plist"]
+                .iter()
+                .any(|f| present(&root.join(f))))
+    {
+        out.push(Profile::probe("Safari".into(), root, Format::Safari));
     }
-    profiles
+    out
 }
 
 pub(super) fn detect() -> Vec<Profile> {
@@ -355,8 +474,62 @@ fn safari(node: &plist::Value, links: &mut Vec<Link>, depth: usize) {
     }
 }
 
+const GECKO_BOOKMARKS: &str = "SELECT p.url,coalesce(b.title,p.title) FROM moz_bookmarks b
+    JOIN moz_places p ON b.fk=p.id WHERE b.type=1 ORDER BY b.id";
+const GECKO_HISTORY: &str =
+    "SELECT url,title FROM moz_places WHERE last_visit_date>0 ORDER BY last_visit_date";
+
 impl Profile {
+    fn probe(label: String, root: PathBuf, format: Format) -> Self {
+        let mut p = Self {
+            label,
+            root,
+            format,
+            bookmarks: false,
+            history: false,
+            bookmark_count: 0,
+            history_count: 0,
+        };
+        // Both Gecko counts must describe the same committed snapshot. A missing
+        // table should only disable its own data type.
+        let (bookmarks, history) = if matches!(format, Format::Firefox) {
+            if p.validate().is_err() {
+                return p;
+            }
+            snapshot(&p.root.join("places.sqlite"), |db| {
+                Ok((
+                    query(db, GECKO_BOOKMARKS).ok().map(|v| v.len()),
+                    query(db, GECKO_HISTORY).ok().map(|v| v.len()),
+                ))
+            })
+            .unwrap_or_default()
+        } else {
+            (
+                p.bookmarks().ok().map(|v| v.len()),
+                p.history().ok().map(|v| v.len()),
+            )
+        };
+        p.bookmarks = bookmarks.is_some();
+        p.history = history.is_some();
+        p.bookmark_count = bookmarks.unwrap_or_default();
+        p.history_count = history.unwrap_or_default();
+        p
+    }
+
+    fn validate(&self) -> Result<()> {
+        let parent = if matches!(self.format, Format::ArcSidebar) {
+            self.root.parent().unwrap()
+        } else {
+            &self.root
+        };
+        if !safe_directory(parent) {
+            return Err("Invalid browser directory".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn bookmarks(&self) -> Result<Vec<Link>> {
+        self.validate()?;
         let mut links = Vec::new();
         match self.format {
             Format::ArcSidebar => {
@@ -381,11 +554,7 @@ impl Profile {
             }
             Format::Firefox => {
                 return snapshot(&self.root.join("places.sqlite"), |db| {
-                    query(
-                        db,
-                        "SELECT p.url,coalesce(b.title,p.title) FROM moz_bookmarks b
-                        JOIN moz_places p ON b.fk=p.id WHERE b.type=1 ORDER BY b.id",
-                    )
+                    query(db, GECKO_BOOKMARKS)
                 })
             }
         }
@@ -393,16 +562,14 @@ impl Profile {
     }
 
     pub(super) fn history(&self) -> Result<Vec<Link>> {
+        self.validate()?;
         let (file, sql) = match self.format {
             Format::ArcSidebar => return Err("Choose an Arc profile for history".into()),
             Format::Chromium => (
                 "History",
                 "SELECT url,title FROM urls WHERE last_visit_time>0 ORDER BY last_visit_time",
             ),
-            Format::Firefox => (
-                "places.sqlite",
-                "SELECT url,title FROM moz_places WHERE last_visit_date>0 ORDER BY last_visit_date",
-            ),
+            Format::Firefox => ("places.sqlite", GECKO_HISTORY),
             Format::Safari if !present(&self.root.join("History.db")) => {
                 let bytes = read_bounded(&self.root.join("History.plist"), MAX_PLIST_BYTES)?;
                 let data: plist::Value = plist::from_bytes(&bytes)?;
@@ -429,6 +596,9 @@ impl Profile {
                  GROUP BY i.id ORDER BY max(v.visit_time)",
             ),
         };
+        if !regular_file(&self.root.join(file)) {
+            return Err("Missing history".into());
+        }
         snapshot(&self.root.join(file), |db| query(db, sql))
     }
 }
