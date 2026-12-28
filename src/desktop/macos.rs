@@ -1,7 +1,11 @@
 use super::{Event, Proxy, Result, TabId};
 use block2::RcBlock;
 use floe::filter::Filter;
-use objc2::MainThreadMarker;
+use objc2::{
+    msg_send,
+    runtime::{AnyObject, NSObject, NSObjectProtocol, Sel},
+    DefinedClass, MainThreadMarker,
+};
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags as Flags};
 use objc2_foundation::{NSError, NSString};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKUserContentController};
@@ -144,6 +148,128 @@ fn imports_one_profile_without_replacing_user_data() {
         "original"
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+/// WebKit has no public word for a page that can be heard, or for muting it.
+/// Safari uses these, so each is asked for before it is used.
+const HEARD: &std::ffi::CStr = c"_isPlayingAudio";
+
+pub struct EarsIvars {
+    view: Retained<WryWebView>,
+    proxy: Proxy,
+    id: TabId,
+}
+
+objc2::define_class!(
+    // SAFETY: NSObject has no subclassing requirements. Drop only removes the
+    // observer and does not touch the superclass.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = EarsIvars]
+    #[name = "FloeEars"]
+    pub struct Listener;
+
+    impl Listener {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn changed(
+            &self,
+            _: Option<&NSString>,
+            _: Option<&AnyObject>,
+            _: Option<&AnyObject>,
+            _: *mut std::ffi::c_void,
+        ) {
+            let me = self.ivars();
+            // Checked when the listener was made.
+            let on: bool = unsafe { msg_send![&*me.view, _isPlayingAudio] };
+            let _ = me.proxy.send_event(Event::Sound(me.id, on));
+        }
+    }
+);
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let key = NSString::from_str(HEARD.to_str().unwrap_or_default());
+        let _: () =
+            unsafe { msg_send![&*self.ivars().view, removeObserver: &*self, forKeyPath: &*key] };
+    }
+}
+
+/// Tells the shell when a page can be heard.
+pub struct Ears {
+    _listener: Retained<Listener>,
+}
+
+impl Ears {
+    pub fn new(view: &WebView, proxy: Proxy, id: TabId) -> Option<Self> {
+        let main = MainThreadMarker::new()?;
+        let view = view.webview();
+        if !view.respondsToSelector(Sel::register(HEARD)) {
+            return None;
+        }
+        let key = NSString::from_str(HEARD.to_str().ok()?);
+        let listener = Listener::alloc(main).set_ivars(EarsIvars { view, proxy, id });
+        let listener: Retained<Listener> = unsafe { msg_send![super(listener), init] };
+        // No options and no context. The value is read when it changes.
+        let _: () = unsafe {
+            msg_send![
+                &*listener.ivars().view,
+                addObserver: &*listener,
+                forKeyPath: &*key,
+                options: 0usize,
+                context: std::ptr::null_mut::<std::ffi::c_void>()
+            ]
+        };
+        Some(Self {
+            _listener: listener,
+        })
+    }
+}
+
+/// Ask the page to do something with its media. A script reaches only the page
+/// itself, so WebKit pauses what plays in its frames.
+pub fn press(
+    view: &WebView,
+    _: Option<&Ears>,
+    name: &'static str,
+    done: impl Fn(bool) + 'static,
+) -> Result<()> {
+    let page = view.webview();
+    let answered = RcBlock::new(move |answer: *mut AnyObject, _: *mut NSError| {
+        // A script that returns a boolean gives an NSNumber.
+        let yes = !answer.is_null() && unsafe { msg_send![answer, boolValue] };
+        if !yes && name == "pause" {
+            unsafe { page.pauseAllMediaPlaybackWithCompletionHandler(None) };
+        }
+        done(yes);
+    });
+    unsafe {
+        view.webview().evaluateJavaScript_completionHandler(
+            &NSString::from_str(&super::ask(name)),
+            Some(&answered),
+        );
+    }
+    Ok(())
+}
+
+/// Mute the whole page, its frames included. False where WebKit cannot.
+pub fn mute(view: &WebView, on: bool) -> bool {
+    let page = view.webview();
+    if !page.respondsToSelector(objc2::sel!(_setPageMuted:)) {
+        return false;
+    }
+    // _WKMediaAudioMuted is the first bit.
+    let _: () = unsafe { msg_send![&*page, _setPageMuted: isize::from(on)] };
+    true
+}
+
+/// For a page that goes away. A picture in picture has a window of its own.
+pub fn silence(view: &WebView) {
+    mute(view, true);
+    let page = view.webview();
+    unsafe {
+        page.pauseAllMediaPlaybackWithCompletionHandler(None);
+        page.closeAllMediaPresentationsWithCompletionHandler(None);
+    }
 }
 
 /// Put a view above its siblings.

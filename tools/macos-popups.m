@@ -81,8 +81,14 @@ static void press(WKWebView *view, double x, double y) {
 }
 
 static void ignore(id self, SEL name, BOOL yes) {}
-static NSUInteger seen(id self, SEL name) { return NSWindowOcclusionStateVisible; }
 static id dialog(id self, SEL name) { return NSAccessibilityDialogSubrole; }
+static BOOL covered;
+static NSUInteger seen(id self, SEL name) { return covered ? 0 : NSWindowOcclusionStateVisible; }
+static void cover(BOOL yes) {
+    onMain(^{ covered = yes;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:mainWindow]; });
+    usleep(400000);
+}
 
 static WKWebView *signIn(WKWebView *site, double y, NSSize size) {
     press(site, 20, y);
@@ -527,6 +533,92 @@ static void panes(WKWebView *chrome) {
     printf("PASS a pinned folder is made from the menu, named, filled and folded\n");
 }
 
+// Private to WebKit, and used here only to look.
+@interface WKWebView (Look)
+- (BOOL)_isPlayingAudio;
+- (pid_t)_webProcessIdentifier;
+@end
+static WKWebView *toneView(void) {
+    return find(mainWindow, ^BOOL(WKWebView *v) { return [v.URL.path isEqual:@"/media"]; });
+}
+static void opens(WKWebView *chrome, NSString *query) {
+    js(chrome, [NSString stringWithFormat:@"send('new');send({go:'http://127.0.0.1:%@/media%@'});0", port, query]);
+    check(chrome, @"active().url.includes('/media') && !active().loading");
+    until(@"the tone is heard", ^BOOL { return toneView()._isPlayingAudio; });
+}
+// A closed tab is silent at once, and its view and web process go.
+static void closing(WKWebView *chrome, NSString *how, NSString *before, NSString *close, BOOL hidden) {
+    __weak WKWebView *left; __block pid_t process;
+    @autoreleasepool {
+        opens(chrome, @"");
+        __block WKWebView *view;
+        onMain(^{ view = toneView(); process = view._webProcessIdentifier; });
+        left = view;
+        view = nil;
+    }
+    js(chrome, [NSString stringWithFormat:@"window.tone=state.active;%@;0", before]);
+    usleep(600000);
+    if (hidden) cover(YES);
+    NSDate *start = NSDate.date;
+    js(chrome, [close stringByAppendingString:@";0"]);
+    double quiet = -1, gone = -1, dead = -1;
+    while (-start.timeIntervalSinceNow < 6 && (quiet < 0 || gone < 0 || dead < 0)) {
+        @autoreleasepool {
+            __block BOOL sounds, there;
+            onMain(^{ WKWebView *v = left; there = v != nil; sounds = v._isPlayingAudio; });
+            double t = -start.timeIntervalSinceNow;
+            if (quiet < 0 && !sounds) quiet = t;
+            if (gone < 0 && !there) gone = t;
+            if (dead < 0 && kill(process, 0)) dead = t;
+        }
+        usleep(10000);
+    }
+    printf("CLOSE %-28s quiet %.2f s, view released %.2f s, web process ended %.2f s\n", how.UTF8String, quiet, gone, dead);
+    if (hidden) cover(NO);
+    expect([how stringByAppendingString:@": the closed tab is silent and released"], quiet >= 0 && quiet < 1 && gone >= 0);
+}
+static void audio(WKWebView *chrome) {
+    closing(chrome, @"the tab in front", @"", @"send({close:tone})", NO);
+    closing(chrome, @"a tab in the background", @"send('new')", @"send({close:tone})", NO);
+    closing(chrome, @"a tile of a split", @"send('split')", @"send({close:tone})", NO);
+    closing(chrome, @"all tabs", @"", @"send('closeAll')", NO);
+    closing(chrome, @"in front, window covered", @"", @"send({close:tone})", YES);
+    // The buttons of the mini player, on a page and on one embedded in it.
+    for (NSString *query in @[@"", @"?embed"]) {
+        BOOL embed = query.length > 0;
+        opens(chrome, query);
+        js(chrome, @"window.tone=state.active;send('new');0");
+        check(chrome, @"state.sound?.id===tone && state.sound.playing && !$('player').hidden && active().url==='about:blank'");
+        __block WKWebView *page; onMain(^{ page = toneView(); });
+        js(chrome, @"$('player').querySelector('.mute').click();0");
+        check(chrome, @"state.sound.muted");
+        usleep(1500000);
+        check(chrome, @"!!state.sound && state.sound.playing");
+        js(chrome, @"$('player').querySelector('.mute').click();0");
+        check(chrome, @"!state.sound.muted");
+        if (!embed) {
+            js(chrome, @"$('player').querySelector('.next').click();0");
+            check(page, @"skipped===1");
+            check(chrome, @"$('player').querySelector('.label').textContent==='Second tone'");
+        }
+        js(chrome, @"$('player').querySelector('.toggle').click();0");
+        until(@"the tone is paused", ^BOOL { return !page._isPlayingAudio; });
+        if (!embed) {
+            usleep(1500000);
+            check(chrome, @"state.sound && !state.sound.playing && !$('player').hidden");
+            js(chrome, @"$('player').querySelector('.toggle').click();0");
+            until(@"the tone plays again", ^BOOL { return page._isPlayingAudio; });
+            check(chrome, @"state.sound.playing");
+            js(chrome, @"$('player').querySelector('.jump').click();0");
+            check(chrome, @"state.active===tone");
+        }
+        js(chrome, @"send({close:tone});0");
+        check(chrome, @"!state.sound && $('player').hidden");
+        printf("PASS mini player on %s\n", embed ? "an embedded player: mute, pause" : "a page: mute, next, pause, play, icon");
+    }
+    closing(chrome, @"in a split, window covered", @"send('split')", @"send({close:tone})", YES);
+}
+
 __attribute__((constructor)) static void begin(void) {
     if (!(port = NSProcessInfo.processInfo.environment[@"FLOE_PORT"])) return;
     // Stay out of the way of whoever uses this Mac, and run on a locked one.
@@ -546,6 +638,7 @@ __attribute__((constructor)) static void begin(void) {
         check(chrome, @"typeof state==='object' && !!state");
         NSString *mode = NSProcessInfo.processInfo.environment[@"FLOE_LIVE"];
         if ([mode isEqual:@"pictures"]) { pose(); pictures(chrome); fflush(stdout); _exit(0); }
+        if ([mode isEqual:@"audio"]) { audio(chrome); fflush(stdout); _exit(0); }
         panes(chrome);
         lifecycle(chrome, @"school", @"Personal");
         js(chrome, @"send({addWorkspace:['work',null]});0");

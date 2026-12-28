@@ -25,6 +25,7 @@ fn main() {
         include_str!("src/desktop/widgets.css"),
         include_str!("src/desktop/settings.css"),
         include_str!("src/desktop/containers.css"),
+        include_str!("src/desktop/player.css"),
         include_str!("src/desktop/letter.css"),
         include_str!("src/desktop/tiles.css")
     );
@@ -75,6 +76,8 @@ fn main() {
         include_str!("src/desktop/letter.js"),
         "\n",
         include_str!("src/desktop/tabs.js"),
+        "\n",
+        include_str!("src/desktop/player.js"),
         "\n",
         include_str!("src/desktop/layout.js"),
         "\n",

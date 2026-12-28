@@ -594,3 +594,15 @@ Branch `feat/floe-container-swipe-smooth-2026-12-27` · parent `9d0546f`
 The new `--swipe` checks every frame of both lists, the curve, echoes, turning round, reduced motion and momentum. It fails on `9d0546f`. `cargo fmt --check`, clippy with `-D warnings` and tests pass (81 + 19 on Windows). All 14 offline UI suites pass on the release build. Some failed at first under the load of other builds and passed when repeated. `--setup` and `--craft` were compared with `9d0546f`, and `--craft` failed there too.
 
 Not checked: anything on a Mac, including the real trackpad, WebKit's drawing of the slide and macOS tests (no Rust changed). Swipes at the side were sent through `containerStep`, the function that the Mac host calls. Also not checked: a physical Windows touchpad, very long lists, `--google` and the memory soak.
+
+## Closed tabs and the mini player, 27 December 2026
+
+Branch `feat/floe-audio-mini-player-2026-12-27` · parent `9d0546f`
+
+- **Closed tabs.** On `9d0546f`, closing a tile of a split while the Mac window was covered left its page playing for as long as it was watched (6 s), view and web process alive. The host waited for a frame that a covered window never draws. Now that page is silent in 0.01 s, its view gone in 0.61 s and its process in 0.64 s. The other closes on the Mac are silent within 0.02 s. They were already released on `9d0546f`.
+- **On Windows** closed pages are gone in 0.23 to 0.43 s, and in 0.79 s when the chrome draws nothing.
+- **Mini player.** Play, pause, next, mute and the jump to the tab work from another tab and another container, and in a player from another site. Its limits are in `docs/architecture.md`.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (85 + 20 on Windows, 85 + 25 on macOS 27). All 15 UI suites pass on the Windows debug build, `--sound` being new. `--ui`, `--tiling` and `--scenery` each failed at least once with others running beside them. `--ui` did so on `9d0546f` too. `tools/macos-popups.sh audio` passes. `tools/macos-popups.sh` stops at the size of the popup, on `9d0546f` as well; past that line everything passes.
+
+Not checked: the everyday case in which the sound was noticed, closing during picture in picture or full screen, next on the live YouTube and Spotify sites, runtimes without native mute, the player's look on the Mac, VoiceOver and the Windows release build.
