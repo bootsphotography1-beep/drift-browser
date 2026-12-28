@@ -20,6 +20,7 @@ mod passwords;
 mod petals;
 mod popup;
 mod session;
+mod shield;
 
 const CLOSE: Duration = Duration::from_millis(380);
 const OPEN: Duration = Duration::from_millis(1100);
@@ -80,7 +81,6 @@ impl Transition {
 }
 use floe::{
     address, backdrop, daylight,
-    filter::Filter,
     idle::Idle,
     layout::{self, Shape},
     model::{Browser, FolderId, TabId, MAX_PANES},
@@ -112,12 +112,14 @@ type Message = (WindowId, Event);
 /// A page's callbacks follow it when its native view changes windows.
 #[derive(Clone)]
 struct Proxy {
+    shield: Rc<shield::Shield>,
     sender: EventLoopProxy<Message>,
     target: Rc<Cell<WindowId>>,
 }
 impl Proxy {
     fn for_window(&self, id: WindowId) -> Self {
         Self {
+            shield: self.shield.clone(),
             sender: self.sender.clone(),
             target: Rc::new(Cell::new(id)),
         }
@@ -265,6 +267,8 @@ enum Command {
     /// Something is dragged across the pages, and nothing in them gets marked.
     Hold(bool),
     Settings,
+    Blocking(bool),
+    PauseSite(TabId, String, bool),
     Preferences(Preferences),
     /// Preferences picked by hand, and which pick of that window it is.
     Choose(Preferences, u32),
@@ -393,6 +397,8 @@ enum Event {
     #[cfg(target_os = "macos")]
     SwipeAllowed(u64, TabId, i8),
     Command(Command),
+    Blocked,
+    ShieldChanged(bool),
     Ready(TabId, bool),
     Page(TabId, Observation),
     Title(TabId, String),
@@ -662,6 +668,7 @@ struct Shell {
     popups: Rc<popup::Popups>,
     desk: Rc<downloads::Desk>,
     polled: Instant,
+    settings_source: Option<TabId>,
     /// Pages of closed tabs that still have a download running.
     parked: HashMap<TabId, Page>,
     transition: Option<Transition>,
@@ -679,7 +686,6 @@ struct Shell {
     idle: Idle,
     sound: Sound,
     icons: icons::Icons,
-    filter: Rc<Filter>,
     placed: Vec<Placement>,
     setup: bool,
     prefs: Preferences,
@@ -782,7 +788,7 @@ impl Shell {
         let ears = platform::Ears::new(&view, route.clone(), id);
         #[allow(clippy::let_unit_value)]
         let watch = downloads::listen(&view, &self.desk, route.clone(), from)?;
-        platform::install(&view, self.filter.clone(), route, id)?;
+        platform::install(&view, route, id)?;
         let mut page = Page::new(
             view,
             ears,
@@ -1179,6 +1185,7 @@ impl Shell {
             }))
         });
         json!({
+            "shield": self.shield_state(),
             "sound": sound,
             "canRestore": self.closed.as_ref().is_some_and(|(id,_)| *id==ws.id),
             "current": ws.id, "active": ws.active, "panes": self.visible(),
@@ -1664,6 +1671,13 @@ impl Shell {
             }
             Command::Font(font) => Self::send_font(&self.chrome, font)?,
             Command::Settings => {
+                if self
+                    .model
+                    .tab(active)
+                    .is_some_and(|tab| tab.url != SETTINGS)
+                {
+                    self.settings_source = Some(active);
+                }
                 let existing = self
                     .model
                     .current()
@@ -1680,6 +1694,30 @@ impl Shell {
                 self.chrome.focus()?;
                 self.sync()?;
             }
+            Command::Blocking(enabled) => {
+                let mut policy = self.proxy.shield.policy.borrow().clone();
+                policy.enabled = enabled;
+                self.change_shield(policy)?;
+            }
+            Command::PauseSite(id, host, paused) if Some(id) == self.shield_target() => {
+                // A click racing a navigation must never change the next site's rules.
+                if let Some(page) = self.pages.get(&id) {
+                    let shield = &self.proxy.shield;
+                    let mut policy = shield.policy.borrow().clone();
+                    if policy.enabled
+                        && !shield.filter.exempt(&host)
+                        && floe::filter::site(&page.view.url()?).as_deref() == Some(&host)
+                    {
+                        if paused {
+                            policy.paused.insert(host);
+                        } else {
+                            policy.paused.remove(&host);
+                        }
+                        self.change_shield(policy)?;
+                    }
+                }
+            }
+            Command::PauseSite(..) => {}
             Command::Replay => {
                 self.setup = true;
                 self.sync()?;
@@ -2011,6 +2049,9 @@ impl Shell {
                 })?;
             }
             Command::Select(id) => {
+                if self.model.tab(id).is_some_and(|tab| tab.url == SETTINGS) && id != active {
+                    self.settings_source = Some(active);
+                }
                 self.refresh_url(id);
                 self.model.select(id);
                 self.sync()?;
@@ -2058,6 +2099,26 @@ impl Shell {
                 if self.verified_password(id, ok).is_err() {
                     self.chrome.evaluate_script(
                         "window.notice('Could not access the system credential store.')",
+                    )?;
+                }
+                return Ok(());
+            }
+            Event::Blocked => {
+                let shield = &self.proxy.shield;
+                shield.queued.set(false);
+                self.chrome
+                    .evaluate_script(&format!("window.blocked?.({})", shield.count.get()))?;
+                return Ok(());
+            }
+            Event::ShieldChanged(success) => {
+                #[cfg(windows)]
+                for page in self.pages.values().filter(|p| p.committed) {
+                    let _ = platform::cosmetics(&page.view, &self.proxy);
+                }
+                self.render()?;
+                if !success {
+                    self.chrome.evaluate_script(
+                        "window.notice('Could not change blocking. Previous settings kept.')",
                     )?;
                 }
                 return Ok(());
@@ -2285,6 +2346,8 @@ impl Shell {
                 page.loading = !finished;
                 if finished {
                     trace("page load finished");
+                    #[cfg(windows)]
+                    let _ = platform::cosmetics(&page.view, &self.proxy);
                     platform::icon(&page.view, &self.proxy, id)?;
                     if page.reveal(on_screen)? {
                         arriving(&self.chrome, id)?;
@@ -2413,6 +2476,7 @@ fn new_shell(
     let window = builder.build(target)?;
 
     let proxy = Proxy {
+        shield: Rc::new(shield::Shield::load()),
         sender,
         target: Rc::new(Cell::new(window.id())),
     };
@@ -2450,6 +2514,7 @@ fn new_shell(
         popups,
         desk,
         polled: Instant::now(),
+        settings_source: None,
         parked: HashMap::new(),
         transition: None,
         peek: 0,
@@ -2463,7 +2528,6 @@ fn new_shell(
         proxy,
         history: history::History::load(&model),
         model,
-        filter: Rc::new(Filter::default()),
         icons: icons::Icons::load(),
         sound: Sound::default(),
         idle: Idle::new(Duration::from_secs(120), 2),

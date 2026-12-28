@@ -535,6 +535,22 @@ mod native {
         pub struct Gate;
 
         impl Gate {
+            // WebKit has no public per-hit API. This optional notification
+            // only supplies feedback. Never intercept navigation or send a
+            // request URL to chrome. Omit cleartext transport-policy denials.
+            #[unsafe(method(_webView:contentRuleListWithIdentifier:performedAction:forURL:))]
+            fn rule_action(&self, _: &WKWebView, identifier: &NSString, action: &NSObject, url: &NSURL) {
+                if !action.respondsToSelector(objc2::sel!(blockedLoad)) {
+                    return;
+                }
+                let blocked: bool = unsafe {msg_send![action, blockedLoad]};
+                if blocked && url.scheme().is_some_and(|s| s.to_string() == "https")
+                    && super::super::macos::RULE_IDS.contains(&identifier.to_string().as_str())
+                {
+                    self.ivars().proxy.blocked();
+                }
+            }
+
             #[unsafe(method(respondsToSelector:))]
             fn responds(&self, name: Sel) -> bool {
                 let own: bool = unsafe { msg_send![super(self), respondsToSelector: name] };

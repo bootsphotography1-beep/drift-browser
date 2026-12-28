@@ -1,5 +1,7 @@
 /* Lucide icons (ISC, see icons/LICENSE.txt). Made by tools/icons.cjs from icons/*.svg */
 const LUCIDE = {
+ "shield": '<path d="M12 2c2.4 2 5 3 8 3.6v6.2c0 5-3.9 8.2-8 10.2-4.1-2-8-5.2-8-10.2V5.6C7 5 9.6 4 12 2Z"/>',
+ "shield-check": '<path d="M12 2c2.4 2 5 3 8 3.6v6.2c0 5-3.9 8.2-8 10.2-4.1-2-8-5.2-8-10.2V5.6C7 5 9.6 4 12 2Z"/><path d="m8.5 11.8 2.4 2.4 4.8-5"/>',
  "arrow-left": "<path d=\"m12 19-7-7 7-7\" /><path d=\"M19 12H5\" />",
  "arrow-left-right": "<path d=\"M8 3 4 7l4 4\" /><path d=\"M4 7h16\" /><path d=\"m16 21 4-4-4-4\" /><path d=\"M20 17H4\" />",
  "arrow-right": "<path d=\"M5 12h14\" /><path d=\"m12 5 7 7-7 7\" />",

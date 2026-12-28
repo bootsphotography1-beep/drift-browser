@@ -1,6 +1,6 @@
 use super::{Event, Proxy, Result, TabId};
 use block2::RcBlock;
-use floe::filter::Filter;
+use floe::filter::Policy;
 use objc2::{
     msg_send,
     runtime::{AnyObject, NSObject, NSObjectProtocol, Sel},
@@ -811,38 +811,103 @@ pub const DESKTOP: &str = concat!(
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 );
 
-thread_local! {
-    /// The compiled list. A popup loads as soon as it exists and cannot wait.
-    static RULES: std::cell::RefCell<Option<Retained<WKContentRuleList>>> = const { std::cell::RefCell::new(None) };
+// Alternate identifiers so a new list (including the transport guard) can
+// be installed before removing the previous one from a running view.
+pub const RULE_IDS: [&str; 2] = ["org.floe.browser.shield-a", "org.floe.browser.shield-b"];
+
+/// Compile once, including when several restored pages start together.
+/// Weak controllers cover related tabs and native popups without keeping
+/// closed pages (or their message handlers) alive.
+#[derive(Default)]
+pub struct Rules {
+    current: Option<Retained<WKContentRuleList>>,
+    slot: usize,
+    views: Vec<objc2::rc::Weak<WKUserContentController>>,
+    waiting: Vec<(Proxy, TabId)>,
 }
 
-/// Block requests in a popup. Its tab has compiled the list before.
-pub fn block(controller: &WKUserContentController) -> Result<()> {
-    RULES.with_borrow(|rules| {
-        let rules = rules.as_ref().ok_or("Content rules are not ready")?;
-        unsafe { controller.addContentRuleList(rules) };
-        Ok(())
-    })
+impl Rules {
+    fn track(&mut self, controller: &WKUserContentController) {
+        self.views.retain(|view| view.load().is_some());
+        self.views.push(objc2::rc::Weak::new(controller));
+    }
 }
 
-pub fn install(view: &WebView, filter: Rc<Filter>, proxy: Proxy, id: TabId) -> Result<()> {
+/// A popup loads synchronously, after its opener has installed the rules.
+pub fn block(controller: &WKUserContentController, proxy: &Proxy) -> Result<()> {
+    let mut rules = proxy.shield.rules.borrow_mut();
+    let list = rules
+        .current
+        .as_ref()
+        .ok_or("Content rules are not ready")?;
+    unsafe { controller.addContentRuleList(list) };
+    rules.track(controller);
+    Ok(())
+}
+
+pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
+    let controller = unsafe { view.webview().configuration().userContentController() };
+    if proxy.shield.rules.borrow().current.is_some() {
+        block(&controller, &proxy)?;
+        let _ = proxy.send_event(Event::Ready(id, true));
+        return Ok(());
+    }
+    if !proxy.shield.updating.get() {
+        compile(&proxy, None)?;
+    }
+    let mut rules = proxy.shield.rules.borrow_mut();
+    rules.track(&controller);
+    rules.waiting.push((proxy.clone(), id));
+    Ok(())
+}
+
+pub fn change_rules(proxy: &Proxy, next: Policy) -> Result<()> {
+    compile(proxy, Some(next))
+}
+
+fn compile(proxy: &Proxy, next: Option<Policy>) -> Result<()> {
     let main = MainThreadMarker::new().ok_or("WebKit requires the main thread")?;
-    // WKWebView and its content controller are used only on the main
-    // thread. Keep the controller alive until WebKit completes compilation.
-    unsafe {
-        let store = WKContentRuleListStore::defaultStore(main).ok_or("No WebKit rule store")?;
-        let controller = view.webview().configuration().userContentController();
-        let finished = RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
-            let success = !list.is_null() && error.is_null();
-            if success {
-                controller.addContentRuleList(&*list);
-                RULES.set(Retained::retain(list));
+    let store =
+        unsafe { WKContentRuleListStore::defaultStore(main) }.ok_or("No WebKit rule store")?;
+    let proxy = proxy.clone();
+    let policy = next
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| proxy.shield.policy.borrow().clone());
+    let json = proxy.shield.filter.webkit_policy(&policy);
+    let slot = 1 - proxy.shield.rules.borrow().slot;
+    proxy.shield.updating.set(true);
+    let finished = RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
+        let shield = &proxy.shield;
+        // Keep the previous compiled list in force until both compilation
+        // and the atomic settings write have succeeded. Never reload a POST.
+        let mut rules = shield.rules.borrow_mut();
+        let success = error.is_null()
+            && !list.is_null()
+            && next.as_ref().is_none_or(|p| shield.save(p.clone()).is_ok());
+        if success {
+            let previous = rules.current.take();
+            for controller in rules.views.iter().filter_map(|v| v.load()) {
+                unsafe {
+                    controller.addContentRuleList(&*list);
+                    if let Some(old) = previous.as_ref() {
+                        controller.removeContentRuleList(old);
+                    }
+                }
             }
-            let _ = proxy.send_event(Event::Ready(id, success));
-        });
+            rules.current = unsafe { Retained::retain(list) };
+            rules.slot = slot;
+        }
+        shield.updating.set(false);
+        for (route, id) in rules.waiting.drain(..) {
+            let _ = route.send_event(Event::Ready(id, success));
+        }
+        let _ = proxy.send_event(Event::ShieldChanged(success));
+    });
+    unsafe {
         store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-            Some(&NSString::from_str("org.floe.browser.starter-v0")),
-            Some(&NSString::from_str(&filter.webkit_rules())),
+            Some(&NSString::from_str(RULE_IDS[slot])),
+            Some(&NSString::from_str(&json)),
             Some(&finished),
         );
     }

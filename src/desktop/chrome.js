@@ -599,6 +599,7 @@ window.render = (next) => {
     }
     return;
   }
+  security.update(state.shield);
   state.slots = placesIn(state.shape, state.panes.length);
   maximized(state.maximized);
   if (prev?.setup !== state.setup) setup(state.setup);
