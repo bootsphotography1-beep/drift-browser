@@ -129,6 +129,19 @@ impl Profile {
         storage::write_atomic(path, &data)
     }
 
+    /// Move a damaged store, byte for byte, out of the way of a clean one.
+    /// Call this only when its content fails to authenticate or decode. If it
+    /// cannot be moved, `write` keeps refusing to replace it.
+    pub fn set_aside(&self, path: &Path) -> io::Result<()> {
+        self.failed.lock().unwrap().insert(path.into());
+        let folder = path.with_file_name("quarantine");
+        storage::directory(&folder)?;
+        let name = format!("{}.{}", purpose(path)?, uuid::Uuid::new_v4());
+        fs::rename(path, folder.join(name))?;
+        self.failed.lock().unwrap().remove(path);
+        Ok(())
+    }
+
     // The event loop owns the only long-lived reference. Dropping it releases
     // the profile lock and wipes the master after outstanding writes finish.
     pub fn activate(self) -> io::Result<Arc<Self>> {

@@ -10,10 +10,17 @@ mod windows;
 use windows as platform;
 
 mod canvas;
+#[cfg(target_os = "macos")]
+mod dialogs;
 mod downloads;
+mod handoff;
 mod history;
 mod icons;
 mod import;
+// Run by `tests/mac_pages.rs`, which has the main thread. Unused elsewhere.
+#[cfg(all(test, target_os = "macos"))]
+#[allow(dead_code)]
+pub mod page_test;
 mod passwords;
 #[cfg_attr(windows, path = "windows_gust.rs")]
 #[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
@@ -94,6 +101,10 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tao::{
@@ -296,6 +307,8 @@ enum Command {
     MoveTab(TabId, u64),
     EditContainer(u64, String, String),
     DeleteContainer(u64),
+    /// History, cookies, site data and cache of one container.
+    ClearData(u64),
     Move,
     Resize(String),
     Minimize,
@@ -403,6 +416,10 @@ enum Event {
     Suggestions(search::Request, String),
     History(search::Request, String),
     SaveFailed,
+    /// A later launch of floe, with or without a link.
+    Link(Option<Url>),
+    /// The engine has erased the data of this container, or could not.
+    Cleared(u64, bool),
     Canvas(canvas::Reply),
     /// A download began, or it ended.
     Download(downloads::Origin, bool),
@@ -437,6 +454,9 @@ enum Event {
     /// WebKit has made the page of a new tab for another page.
     #[cfg(target_os = "macos")]
     Opened(TabId),
+    /// A page asks something, or it was answered.
+    #[cfg(target_os = "macos")]
+    Dialog,
     /// The page called `window.close()`.
     Shut(TabId),
 }
@@ -715,6 +735,21 @@ struct Shell {
     startup_url: Option<String>,
     /// The chrome has loaded and asked for its state.
     heard: bool,
+    /// Said once, as soon as somebody can read it.
+    lost: Option<&'static str>,
+    clearing: Option<Clearing>,
+    /// This window is closing, so a later launch must open its own.
+    leaving: Arc<AtomicBool>,
+}
+
+/// While the data of a container is erased, none of its pages may run.
+struct Clearing {
+    workspace: u64,
+    since: Instant,
+    /// What floe itself keeps is gone.
+    clean: bool,
+    /// The engine needs a view of the profile that it erases.
+    _view: Option<WebView>,
 }
 
 /// An explicit launch address gets its own tab unless New Tab is already
@@ -950,6 +985,11 @@ impl Shell {
         let Some(page) = self.pages.remove(&id) else {
             return Ok(());
         };
+        #[cfg(target_os = "macos")]
+        self.popups.dialogs.forget(downloads::Origin {
+            tab: id,
+            popup: None,
+        });
         if self.desk.holds(id) {
             platform::silence(&page.view);
             page.frame.show(&page.view, false)?;
@@ -1007,13 +1047,15 @@ impl Shell {
         self.model.tab(id).is_some() && self.model.current().tabs.iter().all(|t| t.id != id)
     }
 
-    /// An address from another application, or from a click on a link in one.
-    #[cfg(target_os = "macos")]
-    fn open(&mut self, url: Url) -> Result<()> {
-        let Some(url) = address::destination(url) else {
-            return Ok(());
-        };
-        self.model.new_tab(url.into());
+    /// An address from another application, from a click on a link in one or
+    /// from a second launch. Without one the window only comes forward.
+    fn open(&mut self, url: Option<Url>) -> Result<()> {
+        if let Some(url) = url {
+            let Some(url) = address::destination(url) else {
+                return Ok(());
+            };
+            self.model.new_tab(url.into());
+        }
         // Init syncs links delivered by application:openURLs: during launch.
         // Motion and Init can arrive in either order.
         if self.heard {
@@ -1024,6 +1066,58 @@ impl Shell {
             self.window.set_focus();
         }
         Ok(())
+    }
+
+    /// Forget what was done in a container. Its tabs, pins, saved passwords and
+    /// files stay. Its pages go first, or they would write it all back.
+    fn clear_data(&mut self, id: u64) -> Result<()> {
+        let Some(ws) = self.model.workspaces.iter().find(|w| w.id == id) else {
+            return Ok(());
+        };
+        if self.clearing.is_some() || (ws.profile.is_some() && !platform::containers(&self.chrome))
+        {
+            return Err("Browsing data cannot be cleared now".into());
+        }
+        let (profile, tabs) = (ws.profile, ws.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+        let imported = self.forget_imports(id, profile);
+        if imported.is_err() {
+            eprintln!("floe: imported history was not cleared");
+        }
+        self.closed.take_if(|(ws, _)| *ws == id);
+        self.popups.retain(|tab| !tabs.contains(&tab));
+        for tab in tabs {
+            self.drop_page(tab)?;
+            self.snapshots.remove(&tab);
+        }
+        let clean = self.search.forget(profile) && imported.is_ok();
+        let (sender, window) = (self.proxy.sender.clone(), self.window.id());
+        let view = platform::clear_store(&self.window, &self.chrome, profile, move |done| {
+            let _ = sender.send_event((window, Event::Cleared(id, done)));
+        });
+        let failed = view.is_err();
+        self.clearing = Some(Clearing {
+            workspace: id,
+            since: Instant::now(),
+            clean,
+            _view: view.unwrap_or_default(),
+        });
+        if failed {
+            return self.cleared(id, false);
+        }
+        self.sync()
+    }
+
+    fn cleared(&mut self, id: u64, erased: bool) -> Result<()> {
+        let Some(done) = self.clearing.take_if(|c| c.workspace == id) else {
+            return Ok(());
+        };
+        let script = if erased && done.clean {
+            "window.notice('Browsing data cleared.')"
+        } else {
+            "window.notice('Some browsing data could not be cleared. Try again.',8000)"
+        };
+        self.chrome.evaluate_script(script)?;
+        self.sync()
     }
 
     /// Whether a window or tab that this one opened may still answer it.
@@ -1107,7 +1201,13 @@ impl Shell {
     fn popup(&mut self, id: u32, news: popup::News) -> Result<()> {
         match news {
             popup::News::Title(title) => self.popups.describe(id, title),
-            popup::News::Page => self.popups.describe(id, String::new()),
+            popup::News::Page => {
+                #[cfg(target_os = "macos")]
+                if let Some(from) = self.popups.origin(id) {
+                    self.popups.dialogs.renew(from);
+                }
+                self.popups.describe(id, String::new());
+            }
             popup::News::Closed => {
                 if let Some(tab) = self.popups.close(id) {
                     if let Some(page) = self.pages.get(&tab).filter(|_| self.on_screen(tab)) {
@@ -1117,6 +1217,17 @@ impl Shell {
             }
         }
         Ok(())
+    }
+
+    /// Ask what a page wants to know, once its tab or its window can be seen.
+    #[cfg(target_os = "macos")]
+    fn dialogs(&self) {
+        use wry::WebViewExtMacOS;
+        dialogs::next(&self.popups, &self.proxy, |from| match from.popup {
+            Some(id) => self.popups.window(id),
+            None if self.setup || !self.visible().contains(&from.tab) => None,
+            None => self.chrome.webview().window(),
+        });
     }
 
     fn sleep_hidden(&mut self) -> bool {
@@ -1139,6 +1250,7 @@ impl Shell {
                         Url::parse(&tab.url).is_ok_and(|url| address::sensitive(&url))
                     })
                     || self.awaited(**id)
+                    || self.popups.asks(**id)
                     || self.sound.needs(**id)
                     || self.desk.holds(**id)
             })
@@ -1208,8 +1320,13 @@ impl Shell {
         if self.setup {
             return self.render();
         }
+        #[cfg(target_os = "macos")]
+        self.dialogs();
+        let here = self.model.current().id;
+        let cleared = (self.clearing.as_ref()).is_none_or(|c| c.workspace != here);
         for &id in self.model.panes() {
-            if !self.pages.contains_key(&id)
+            if cleared
+                && !self.pages.contains_key(&id)
                 && self
                     .model
                     .tab(id)
@@ -1510,6 +1627,7 @@ impl Shell {
         if self.transition.as_ref().is_some_and(|t| t.closing) {
             return true;
         }
+        self.leaving.store(true, Ordering::Relaxed);
         // The writer drains on drop. Never await a web process
         // here. A stalled renderer must not keep the window alive.
         self.desk.close();
@@ -1760,6 +1878,10 @@ impl Shell {
                     self.sync()?;
                 }
                 self.show_downloads()?;
+                if let Some(text) = self.lost.take() {
+                    self.chrome
+                        .evaluate_script(&format!("window.notice('{text}',12000)"))?;
+                }
                 #[cfg(target_os = "macos")]
                 if std::env::var_os("FLOE_DIAGNOSTICS").is_some() {
                     // Use the tab's computed family in the running WKWebView.
@@ -1869,7 +1991,15 @@ impl Shell {
             }
             Command::Preferences(prefs) => {
                 let path = preferences::path().ok_or("No preferences directory")?;
-                preferences::save(&path, prefs)?;
+                if preferences::save(&path, prefs).is_err() {
+                    // Never hold anybody in the setup. It asks again next time.
+                    if !(self.setup && prefs.onboarded) {
+                        return Err("Preferences could not be saved".into());
+                    }
+                    self.chrome.evaluate_script(
+                        "window.notice('Your choices could not be saved. floe will ask again next time.',8000)",
+                    )?;
+                }
                 self.adopt(prefs)?;
                 if self.setup && prefs.onboarded {
                     self.setup = false;
@@ -1939,11 +2069,12 @@ impl Shell {
                         )?;
                         self.model.remove_workspace(id);
                         self.persist();
-                        self.search.forget(profile);
+                        self.search.forget(Some(profile));
                         self.sync()?;
                     }
                 }
             }
+            Command::ClearData(id) => self.clear_data(id)?,
             Command::Minimize => self.window.set_minimized(true),
             Command::Maximize => self.window.set_maximized(!self.window.is_maximized()),
             Command::Move => {
@@ -2278,6 +2409,8 @@ impl Shell {
                     .evaluate_script("window.notice('Session changes could not be saved.')")?;
                 return Ok(());
             }
+            Event::Link(url) => return self.open(url),
+            Event::Cleared(id, clean) => return self.cleared(id, clean),
             Event::History(request, ref data) | Event::Suggestions(request, ref data) => {
                 let ws = self.model.current();
                 if !self.search.current(request)
@@ -2360,6 +2493,11 @@ impl Shell {
             }
             #[cfg(target_os = "macos")]
             Event::Opened(id) => return self.opened(id),
+            #[cfg(target_os = "macos")]
+            Event::Dialog => {
+                self.dialogs();
+                return Ok(());
+            }
             Event::Shut(id) => {
                 // Only a tab that a page opened. Others stay open.
                 let opener = self.pages.get(&id).and_then(|p| p.opener);
@@ -2397,6 +2535,13 @@ impl Shell {
             Event::Loaded(..) | Event::Page(_, Observation::Location)
         ) {
             self.expire_passwords(matches!(event, Event::Loaded(_, false)).then_some(id));
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(event, Event::Loaded(_, false)) {
+            self.popups.dialogs.renew(downloads::Origin {
+                tab: id,
+                popup: None,
+            });
         }
         let visible = self.visible().contains(&id);
         let on_screen = self.on_screen(id);
@@ -2627,6 +2772,7 @@ fn new_shell(
     sender: EventLoopProxy<Message>,
     mut model: Browser,
     startup_url: Option<String>,
+    lost_session: bool,
 ) -> Result<Shell> {
     let builder = WindowBuilder::new()
         .with_visible(false)
@@ -2672,8 +2818,9 @@ fn new_shell(
     trace("chrome view created");
     #[cfg(windows)]
     platform::shortcuts(&chrome, proxy.clone())?;
-    let prefs = preferences::path()
-        .map(|path| preferences::load_current(&path))
+    let known = model != Browser::first_run();
+    let (prefs, lost_prefs) = preferences::path()
+        .map(|path| preferences::start(&path, known))
         .unwrap_or_default();
     // Keep any stores from a newer OS intact, but never open their tabs
     // against the default profile on a host that cannot isolate them.
@@ -2719,6 +2866,25 @@ fn new_shell(
         setup: !prefs.onboarded,
         startup_url,
         heard: false,
+        lost: lost_notice(lost_session, lost_prefs),
+        clearing: None,
+        leaving: Arc::default(),
+    })
+}
+
+/// What to say, once, about files that had to be set aside.
+fn lost_notice(session: bool, settings: bool) -> Option<&'static str> {
+    Some(match (session, settings) {
+        (false, false) => return None,
+        (true, false) => {
+            "Your last tabs were damaged and could not be opened. floe kept a copy and brought back the pins it could read."
+        }
+        (false, true) => {
+            "Your settings were damaged. floe kept a copy and started with the defaults."
+        }
+        (true, true) => {
+            "Your last tabs and settings were damaged. floe kept a copy of both and brought back the pins it could read."
+        }
     })
 }
 
@@ -2737,32 +2903,64 @@ fn local_profile() -> std::io::Result<std::sync::Arc<floe::profile::Profile>> {
 pub fn run() -> Result<()> {
     trace("main");
     let root = backdrop_folder().ok_or("No application storage")?;
-    let opened = floe::profile::Profile::unlock(&root).and_then(|p| p.activate());
-    let mut profile = Some(opened.inspect_err(|_| {
+    let link = std::env::args()
+        .nth(1)
+        .and_then(|s| Url::parse(&s).ok())
+        .and_then(address::destination);
+    let explain = |title: &str, text: &str| {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("floe couldn't open your local profile")
-            .set_description(concat!(
-                "Close other copies of floe and check access to your system credential store ",
-                "and profile folder. Keep the original profile and key together, then try again."
-            ))
+            .set_title(title)
+            .set_description(text)
             .show();
-    })?);
+    };
+    let opened = handoff::claim(&root, link.as_ref())
+        .and_then(|p| p.map(|p| p.activate()).transpose())
+        .inspect_err(|e| {
+            trace(&format!("profile not opened: {e:?}"));
+            explain(
+                "floe couldn't open your local profile",
+                concat!(
+                    "Close other copies of floe and check access to your system credential store ",
+                    "and profile folder. Keep the original profile and key together, then try again."
+                ),
+            );
+        })?;
+    let Some(opened) = opened else {
+        trace("handed over");
+        return Ok(());
+    };
+    let mut profile = Some(opened);
+    // Damaged content was set aside already. This is a file out of reach.
+    let unreadable = |e: &dyn std::fmt::Debug| {
+        trace(&format!("profile not read: {e:?}"));
+        explain(
+            "floe couldn't read your saved tabs",
+            concat!(
+                "Another app may be using the file, or floe may not have access to its folder. ",
+                "Nothing was changed. Check the floe profile folder, then try again."
+            ),
+        );
+    };
+    let (model, lost) = session::load().inspect_err(|e| unreadable(e))?;
+    trace("session loaded");
     #[cfg(target_os = "macos")]
     {
-        platform::migrate_webkit()?;
+        platform::migrate_webkit().inspect_err(|e| unreadable(e))?;
         platform::plain_pictures();
     }
     let events = EventLoopBuilder::<Message>::with_user_event().build();
-    let startup = std::env::args()
-        .nth(1)
-        .and_then(|s| Url::parse(&s).ok())
-        .and_then(address::destination)
-        .map(String::from);
-    let model = session::load()?;
-    trace("session loaded");
-    let mut first = new_shell(&events, events.create_proxy(), model, startup)?;
+    let startup = link.map(String::from);
+    let mut first = new_shell(&events, events.create_proxy(), model, startup, lost)?;
     trace("shell prepared");
+    let (sender, window) = (events.create_proxy(), first.window.id());
+    let leaving = first.leaving.clone();
+    let listening = handoff::listen(&root, move |url| {
+        !leaving.load(Ordering::Relaxed) && sender.send_event((window, Event::Link(url))).is_ok()
+    });
+    if listening.is_err() {
+        eprintln!("floe: later launches cannot be heard");
+    }
     first.launch()?;
     #[cfg(target_os = "macos")]
     let shortcuts = first.proxy.for_window(first.window.id());
@@ -2813,6 +3011,13 @@ pub fn run() -> Result<()> {
                             Some(_) => {}
                         }
                     }
+                }
+                // An engine that never answers must not keep the pages away.
+                if let Some(late) = (shell.clearing.as_ref())
+                    .filter(|c| c.since.elapsed() >= Duration::from_secs(20))
+                    .map(|c| c.workspace)
+                {
+                    let _ = shell.cleared(late, false);
                 }
                 if shell.sleep_hidden() || settled {
                     let _ = shell.render();
@@ -2896,7 +3101,7 @@ pub fn run() -> Result<()> {
                 };
                 if let Some(shell) = id.and_then(|id| shells.get_mut(&id)) {
                     for url in urls {
-                        if shell.open(url).is_err() {
+                        if shell.open(Some(url)).is_err() {
                             eprintln!("floe: action failed");
                         }
                     }
@@ -2960,6 +3165,36 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_names_one_container_and_nothing_more() {
+        assert!(matches!(
+            serde_json::from_str::<Command>(r#"{"clearData":3}"#),
+            Ok(Command::ClearData(3))
+        ));
+        for input in [
+            r#""clearData""#,
+            r#"{"clearData":"all"}"#,
+            r#"{"clearData":[1,2]}"#,
+        ] {
+            assert!(serde_json::from_str::<Command>(input).is_err());
+        }
+    }
+
+    #[test]
+    fn damaged_files_are_mentioned_and_healthy_ones_are_not() {
+        assert_eq!(lost_notice(false, false), None);
+        let tabs = lost_notice(true, false).unwrap();
+        assert!(tabs.contains("tabs") && !tabs.contains("settings"));
+        let settings = lost_notice(false, true).unwrap();
+        assert!(settings.contains("settings") && !settings.contains("tabs"));
+        let both = lost_notice(true, true).unwrap();
+        assert!(both.contains("tabs") && both.contains("settings"));
+        // It is put into a script as it is.
+        for text in [tabs, settings, both] {
+            assert!(text.contains("copy") && !text.contains(['\'', '\\']));
+        }
+    }
 
     #[test]
     fn launch_reuses_new_tab_but_preserves_a_restored_split_and_profile() {

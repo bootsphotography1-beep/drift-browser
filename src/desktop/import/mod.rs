@@ -302,6 +302,14 @@ impl Shell {
         }
         Store::for_profile(Some(profile))?.remove()
     }
+
+    /// Erase the imported history of a container, and nothing else.
+    pub(super) fn forget_imports(&self, id: u64, profile: Option<[u8; 16]>) -> Result<()> {
+        if self.importer.busy == Some(id) {
+            return Err("Import in progress".into());
+        }
+        Store::for_profile(profile)?.forget_history()
+    }
 }
 
 #[cfg(test)]

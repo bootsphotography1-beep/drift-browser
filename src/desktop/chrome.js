@@ -68,7 +68,7 @@ const noted = S(
 );
 noted.set(0);
 // Without words, the last notice leaves early: it is no longer true.
-window.notice = (message) => {
+window.notice = (message, hold = 3200) => {
   const leave = async () => {
     if (await noted.to(0, "menu")) $("message").textContent = "";
   };
@@ -76,7 +76,7 @@ window.notice = (message) => {
   if (!message) return leave();
   $("message").textContent = message;
   noted.to(1, "menu");
-  timer = setTimeout(leave, 3200);
+  timer = setTimeout(leave, hold);
 };
 // What was typed last, so an address that cannot be opened can be put right.
 let tried = "";

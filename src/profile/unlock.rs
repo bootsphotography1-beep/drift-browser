@@ -114,8 +114,8 @@ impl Profile {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => storage::open_regular(&path, 0)?,
             Err(e) => return Err(e),
         };
-        lock.try_lock()
-            .map_err(|_| io::Error::other("Profile in use"))?;
+        // WouldBlock means that another floe has this profile open.
+        lock.try_lock().map_err(io::Error::from)?;
 
         // Only a public random lookup ID and an authenticated migration flag live on disk.
         let marker = root.join(ID);

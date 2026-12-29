@@ -28,7 +28,7 @@ enum Job {
     Suggest(Request, String),
     Update(Option<Visit>),
     Terms(Option<[u8; 16]>, String),
-    Forget([u8; 16], mpsc::Sender<()>),
+    Forget(Option<[u8; 16]>, mpsc::Sender<bool>),
     Stop,
 }
 
@@ -125,11 +125,11 @@ impl Worker {
                         save.get_or_insert_with(|| Instant::now() + Duration::from_millis(80));
                     }
                     Some(Job::Forget(profile, done)) => {
-                        history.forget(profile);
+                        let gone = history.forget(profile);
                         flush(&model);
                         save = None;
                         history.flush();
-                        let _ = done.send(());
+                        let _ = done.send(gone);
                     }
                     Some(Job::Stop) | None => {
                         history.flush();
@@ -191,12 +191,11 @@ impl Worker {
         let _ = self.tx.send(Job::Suggest(request, query));
     }
 
-    pub fn forget(&self, profile: [u8; 16]) {
+    /// Waits until it is done, and tells whether the history is gone.
+    pub fn forget(&self, profile: Option<[u8; 16]>) -> bool {
         self.cancel();
         let (done, wait) = mpsc::channel();
-        if self.tx.send(Job::Forget(profile, done)).is_ok() {
-            let _ = wait.recv();
-        }
+        self.tx.send(Job::Forget(profile, done)).is_ok() && wait.recv().unwrap_or(false)
     }
 }
 

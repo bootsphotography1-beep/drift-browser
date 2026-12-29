@@ -25,7 +25,7 @@ pub const PACE: Duration = Duration::from_millis(200);
 const CROWD: usize = 10;
 
 /// The view that asked for a download.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Origin {
     pub tab: TabId,
     /// Set when it was a window that the tab had opened.
@@ -479,8 +479,8 @@ mod native {
         NSArray, NSData, NSDictionary, NSError, NSProgressReporting, NSString, NSURLResponse, NSURL,
     };
     use objc2_web_kit::{
-        WKDownload, WKDownloadDelegate, WKNavigationAction, WKNavigationDelegate,
-        WKNavigationResponse, WKWebView,
+        WKDownload, WKDownloadDelegate, WKNavigationAction, WKNavigationActionPolicy,
+        WKNavigationDelegate, WKNavigationResponse, WKWebView,
     };
     use std::{cell::Cell, rc::Weak};
     use wry::WebViewExtMacOS;
@@ -565,6 +565,25 @@ mod native {
         unsafe impl NSObjectProtocol for Gate {}
 
         unsafe impl WKNavigationDelegate for Gate {
+            // wry hands every address to the rule for a page of its own, also
+            // that of a frame, and does not say which it was.
+            #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+            fn policy(
+                &self,
+                view: &WKWebView,
+                action: &WKNavigationAction,
+                answer: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+            ) {
+                if embeds(action) {
+                    return answer.call((WKNavigationActionPolicy::Allow,));
+                }
+                unsafe {
+                    self.ivars()
+                        .rest
+                        .webView_decidePolicyForNavigationAction_decisionHandler(view, action, answer)
+                };
+            }
+
             #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
             fn from_action(&self, _: &WKWebView, _: &WKNavigationAction, download: &WKDownload) {
                 self.take(download);
@@ -575,6 +594,21 @@ mod native {
             }
         }
     );
+
+    /// Whether this only fills a frame inside a page, with something it may show.
+    /// Without a frame it is a window of its own.
+    fn embeds(action: &WKNavigationAction) -> bool {
+        let (inside, file, url) = unsafe {
+            (
+                action.targetFrame().is_some_and(|f| !f.isMainFrame()),
+                action.shouldPerformDownload(),
+                action.request().URL().and_then(|url| url.absoluteString()),
+            )
+        };
+        inside
+            && !file
+            && url.is_some_and(|url| super::super::address::embeddable(&url.to_string()))
+    }
 
     impl Gate {
         fn take(&self, download: &WKDownload) {

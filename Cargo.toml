@@ -39,7 +39,7 @@ wry = { version = "0.58", default-features = false }
 webview2-com = "0.39"
 windows-future = "0.3"
 windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Threading"] }
-windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_System_WinRT", "ApplicationModel_DataTransfer", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_System_Registry", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_System_WinRT", "ApplicationModel_DataTransfer", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_System_Registry", "Win32_System_IO", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
@@ -48,9 +48,9 @@ objc2 = "0.6"
 objc2-core-foundation = "0.3"
 objc2-core-graphics = {version="0.3", default-features=false, features=["CGColor","CGPath","CGAffineTransform","objc2"]}
 objc2-quartz-core = {version="0.3",default-features=false,features=["CALayer","CAShapeLayer","CATransform3D","CATransaction","CAMediaTimingFunction","objc2-core-foundation","objc2-core-graphics"]}
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAlert","NSButton","NSPasteboard","NSGlassEffectView","NSMenu","NSMenuItem","objc2-quartz-core","NSAnimation","NSAnimationContext","NSAppearance","NSCell","NSColor","NSControl","NSGraphics","NSImageCell","NSImageView","NSResponder","objc2-core-graphics","NSEvent", "NSView", "NSWindow", "NSApplication", "NSImage", "NSVisualEffectView", "NSWorkspace", "block2"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSError", "NSData", "NSBundle", "NSDictionary", "NSUserDefaults", "NSValue", "NSGeometry", "NSString", "NSURLRequest", "NSURL", "NSURLSession", "NSURLResponse", "NSOperation", "NSArray", "NSProgress", "block2"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["objc2-security", "WKContentRuleList", "WKContentRuleListStore", "WKSnapshotConfiguration", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKUserContentController", "WKDownload", "WKDownloadDelegate", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKPreferences", "WKUIDelegate", "WKWindowFeatures", "objc2-app-kit", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAlert","NSButton","NSTextField","NSPasteboard","NSGlassEffectView","NSMenu","NSMenuItem","objc2-quartz-core","NSAnimation","NSAnimationContext","NSAppearance","NSCell","NSColor","NSControl","NSGraphics","NSImageCell","NSImageView","NSResponder","objc2-core-graphics","NSEvent", "NSView", "NSWindow", "NSApplication", "NSImage", "NSVisualEffectView", "NSWorkspace", "block2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSError", "NSData", "NSBundle", "NSDictionary", "NSUserDefaults", "NSRunLoop", "NSValue", "NSGeometry", "NSString", "NSDate", "NSSet", "NSURLRequest", "NSURL", "NSURLSession", "NSURLResponse", "NSOperation", "NSArray", "NSProgress", "block2"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["objc2-security", "WKContentRuleList", "WKContentRuleListStore", "WKSnapshotConfiguration", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKUserContentController", "WKDownload", "WKDownloadDelegate", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWindowFeatures", "objc2-app-kit", "block2"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -59,3 +59,8 @@ libc = "0.2"
 strip = true
 lto = "thin"
 codegen-units = 1
+
+# WebKit answers on the main thread, which the usual harness keeps for itself.
+[[test]]
+name = "mac_pages"
+harness = false

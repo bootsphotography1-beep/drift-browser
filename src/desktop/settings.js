@@ -143,6 +143,8 @@ if (macBrowser) {
     if (settings.isConnected) send("browserStatus");
   });
 }
+const clearRow = el(rowOf("clear", lineOf(glyph("trash-2").outerHTML, "Clear browsing data"), ""));
+settings.querySelector("[data-section=browsing]").append(clearRow);
 wireChoices(settings);
 const replayBtn = settings.querySelector("#replay button");
 replayBtn.setAttribute("aria-label", "Replay setup, keeps your choices");
@@ -204,18 +206,33 @@ function showOwn() {
 }
 
 /* ---------- rows that open in place ---------- */
+// Clearing is for the container that is open, and says which one that is.
+function clearForm(close) {
+  const id = state.current,
+    name = state.spaces.find((s) => s[0] === id)?.[1],
+    form = el(`<form class="boxform erasing"><p></p>
+      <div class="acts"><button type="button" class="cancel" tabindex="0">Cancel</button><button class="save">Clear browsing data</button></div></form>`);
+  form.dataset.of = id;
+  form.querySelector("p").textContent = `Clear browsing data in “${name}”? This deletes its history, searches, cookies, site data and cache, and signs you out of sites. Open tabs reload. Saved passwords, tabs and other containers stay.`;
+  form.querySelector(".cancel").onclick = () => close();
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    close({ clearData: id });
+  };
+  return form;
+}
 function openRow(row, open = !row.classList.contains("open")) {
   for (const other of settings.querySelectorAll(".row.open")) if (other !== row && open) openRow(other, false);
   if (row.classList.contains("open") === open) return;
   const more = row.querySelector(".more");
+  const close = (action) => {
+    if (action) send(action);
+    openRow(row, false);
+    row.querySelector(".line").focus();
+  };
   if (row.dataset.box !== undefined && open)
-    more.firstChild.replaceChildren(
-      boxForm(state.spaces.find((s) => s[0] === +row.dataset.box), (action) => {
-        if (action) send(action);
-        openRow(row, false);
-        row.querySelector(".line").focus();
-      }),
-    );
+    more.firstChild.replaceChildren(boxForm(state.spaces.find((s) => s[0] === +row.dataset.box), close));
+  if (row === clearRow && open) more.firstChild.replaceChildren(clearForm(close));
   if (row.dataset.row === "scene" && open) showPlaces();
   row.classList.toggle("open", open);
   row.querySelector(".line").setAttribute("aria-expanded", open);
@@ -346,6 +363,12 @@ function showValues(selected) {
 }
 function showBoxes() {
   importPanel.destination();
+  const here = state.spaces.find((s) => s[0] === state.current)?.[1] || "",
+    named = clearRow.querySelector(".value"),
+    asks = clearRow.querySelector("form");
+  if (named.textContent !== here) named.textContent = here;
+  // An open question is about the container it was asked in.
+  if (asks && +asks.dataset.of !== state.current) openRow(clearRow, false);
   const part = settings.querySelector("[data-section=boxes]");
   settings.querySelector("[data-to=boxes]").hidden = !state.containers;
   part.hidden = !state.containers || settings.classList.contains("separate");

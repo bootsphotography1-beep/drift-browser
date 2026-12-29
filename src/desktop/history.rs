@@ -172,16 +172,18 @@ impl History {
         }
     }
 
-    pub fn forget(&mut self, profile: [u8; 16]) {
-        self.dirty.remove(&Some(profile));
-        self.books.remove(&Some(profile));
-        if let Some(path) = self.path(Some(profile)) {
-            if let Err(err) = fs::remove_file(path) {
-                if err.kind() != io::ErrorKind::NotFound {
-                    eprintln!("floe: history removal failed");
-                }
-            }
+    /// Erase what was visited and searched for. Tells whether it is gone.
+    pub fn forget(&mut self, profile: Profile) -> bool {
+        self.dirty.remove(&profile);
+        self.books.remove(&profile);
+        let gone = match self.path(profile).map(fs::remove_file) {
+            Some(Err(e)) => e.kind() == io::ErrorKind::NotFound,
+            _ => true,
+        };
+        if !gone {
+            eprintln!("floe: history removal failed");
         }
+        gone
     }
 
     pub fn search(&mut self, profile: Profile, terms: &str) {
@@ -366,13 +368,47 @@ mod tests {
         assert_eq!(history.books[&profile].pages[0].visits, 1);
         assert_eq!(history.books[&profile].searches[0].visits, 2);
         history.search(profile, "still pending");
-        history.forget(profile.unwrap());
+        history.forget(profile);
         history.flush();
         assert!(history
             .suggest(model.current(), "floe", || false)
             .is_empty());
         assert!(!history.path(profile).unwrap().exists());
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn clearing_personal_history_erases_it_and_keeps_the_containers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = Browser::default();
+        let work = model.add_workspace("Work".into());
+        let owner = model.workspaces[1].profile;
+        let mut history = History::open(Some(dir.path().into()), &model);
+        for profile in [None, owner] {
+            history.search(profile, "ocean life");
+        }
+        history.flush();
+        history.search(None, "ocean floor"); // not saved yet
+        assert!(history.forget(None));
+        history.flush();
+        assert!(history
+            .suggest(&model.workspaces[0], "ocean", || false)
+            .is_empty());
+        assert!(!dir.path().join("history.json").exists());
+
+        let mut back = History::open(Some(dir.path().into()), &model);
+        assert!(back
+            .suggest(&model.workspaces[0], "ocean", || false)
+            .is_empty());
+        model.switch(work);
+        assert_eq!(back.suggest(model.current(), "ocean", || false).len(), 1);
+        // New history is kept again, and a failure is not called a success.
+        back.search(None, "ocean floor");
+        back.flush();
+        assert!(dir.path().join("history.json").is_file());
+        std::fs::remove_file(dir.path().join("history.json")).unwrap();
+        std::fs::create_dir(dir.path().join("history.json")).unwrap();
+        assert!(!back.forget(None));
     }
 
     #[test]

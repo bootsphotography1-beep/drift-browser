@@ -78,6 +78,7 @@ function commandReference(part) {
     ["New container", "@Palette", "create", "plus"], ["Switch container", "@Palette"],
     ["Move tab to container and reload", "@Palette"],
     ["Rename, recolor or delete container", "@Settings", "edit", "pencil"],
+    ["Clear browsing data", "@Settings", "history cookies cache sign out delete", "trash-2"],
     ["Switch in top bar", "← →", "arrow keys"], ["Open top bar menu", "↓"],
     ["Open sidebar container menu", "↑ ↓"],
   ]);

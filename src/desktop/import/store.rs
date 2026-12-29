@@ -265,6 +265,16 @@ impl Store {
         Ok((count, skipped))
     }
 
+    /// Erase the imported pages. Saved logins have a file of their own.
+    pub(super) fn forget_history(&self) -> Result<()> {
+        let mut cache = HISTORY.lock().unwrap();
+        cache.take_if(|(path, _)| path == &self.path);
+        match fs::remove_file(&self.path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => Ok(result?),
+        }
+    }
+
     pub(super) fn remove(&self) -> Result<()> {
         let _guard = ACCOUNTS.lock().unwrap();
         let mut cache = HISTORY.lock().unwrap();

@@ -276,14 +276,42 @@ fn legacy_path(path: &Path) -> Option<PathBuf> {
 /// `sidebar_mode` is read once, saved to `path`, and the `Drift` folder is
 /// left untouched.
 pub fn load_current(path: &Path) -> Preferences {
-    if let Ok(bytes) = crate::profile::read(path, 1024 * 1024) {
-        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-            return preferences_from_value(&value);
+    load(path).0
+}
+
+/// Loads preferences and tells whether a damaged file had to be set aside.
+pub fn load(path: &Path) -> (Preferences, bool) {
+    let Ok(profile) = crate::profile::active() else {
+        return Default::default();
+    };
+    match profile.read(path, 1024 * 1024) {
+        Ok(bytes) => {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                return (preferences_from_value(&value), false);
+            }
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (legacy(path), false),
+        // The content is damaged. Any other failure may pass, so leave the file.
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => (),
+        Err(_) => return Default::default(),
     }
-    if path.exists() {
-        return Preferences::default();
+    // If it cannot be moved, the profile refuses to write over it.
+    let _ = profile.set_aside(path);
+    (Preferences::default(), true)
+}
+
+/// The same for a start of the app. `known` says that this profile has been in
+/// use, so losing its settings does not lead through the setup again.
+pub fn start(path: &Path, known: bool) -> (Preferences, bool) {
+    let (mut prefs, lost) = load(path);
+    if lost && known {
+        prefs.onboarded = true;
+        let _ = save(path, prefs);
     }
+    (prefs, lost)
+}
+
+fn legacy(path: &Path) -> Preferences {
     if let Some(legacy) = legacy_path(path) {
         if let Ok(bytes) = crate::storage::read(&legacy, 1024 * 1024) {
             if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
@@ -561,6 +589,71 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         crate::profile::write(&file, b"this is not json {").unwrap();
         assert_eq!(load_current(&file), Preferences::default());
+    }
+
+    #[test]
+    fn a_damaged_file_is_set_aside_so_setup_can_finish() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        let chosen = Preferences {
+            onboarded: true,
+            ..Preferences::default()
+        };
+        // Cut short, and readable but not JSON.
+        for step in 0..2 {
+            save(&file, chosen).unwrap();
+            if step == 0 {
+                let mut bytes = fs::read(&file).unwrap();
+                bytes.pop();
+                fs::write(&file, bytes).unwrap();
+            } else {
+                crate::profile::write(&file, b"this is not json {").unwrap();
+            }
+            let broken = fs::read(&file).unwrap();
+            assert_eq!(load(&file), (Preferences::default(), true));
+            let kept: Vec<_> = fs::read_dir(file.with_file_name("quarantine"))
+                .unwrap()
+                .map(|e| fs::read(e.unwrap().path()).unwrap())
+                .collect();
+            assert_eq!(kept.len(), step + 1);
+            assert!(kept.contains(&broken), "the original bytes are kept");
+            // The last page of the setup saves this.
+            save(&file, chosen).unwrap();
+            assert_eq!(load(&file), (chosen, false));
+        }
+    }
+
+    #[test]
+    fn losing_the_settings_does_not_repeat_the_setup() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        let damage = || {
+            save(&file, Preferences::default()).unwrap();
+            fs::write(&file, b"FLOE").unwrap();
+        };
+        damage();
+        assert_eq!(start(&file, false), (Preferences::default(), true));
+        damage();
+        let known = Preferences {
+            onboarded: true,
+            ..Preferences::default()
+        };
+        assert_eq!(start(&file, true), (known, true));
+        // Nor does the next start, which has nothing left to report.
+        assert_eq!(start(&file, true), (known, false));
+        // A new profile without a file still gets the setup.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(start(&file, true), (Preferences::default(), false));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_reached_is_left_in_place() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        fs::create_dir_all(&file).unwrap();
+        assert_eq!(load(&file), (Preferences::default(), false));
+        assert!(file.is_dir());
+        assert!(!file.with_file_name("quarantine").exists());
     }
 
     #[test]
