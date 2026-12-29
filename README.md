@@ -101,6 +101,6 @@ Tabs, menus, the address bar and Settings use the system's typeface: SF Pro on m
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Fonts, icons and Rust crates keep their own licenses, listed in [Third-party notices](THIRD-PARTY-NOTICES.md).
 
 The sidebar uses the proportions and 15 Lucide outlines from Laris Lite by Thestudios (Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), adapted for browser controls. The split, maximize, menu and folder outlines come from the same [Lucide set](https://lucide.dev/). See [the icon license](assets/LUCIDE-LICENSE.txt) and [Prototype C verification](proof.md).
