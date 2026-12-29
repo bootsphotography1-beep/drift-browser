@@ -121,6 +121,26 @@ fn store_remove_cleans_sidecars_and_search_bounds_query() {
 }
 
 #[test]
+fn clearing_imported_history_leaves_saved_logins_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::for_profile(None).unwrap();
+    store.path = temp.path().canonicalize().unwrap().join("clear.sqlite");
+    let links = || vec![Link::new("https://example.org/", "Example").unwrap()];
+    store.save_history(links()).unwrap();
+    store.never_save("https://bank.test").unwrap();
+    let logins_path = floe::profile::database::logins(&store.path);
+    let logins_before = fs::read(&logins_path).unwrap();
+    assert_eq!(store.search("example", || false).unwrap().len(), 1);
+    store.forget_history().unwrap();
+    assert!(!store.path.exists());
+    assert!(store.search("example", || false).unwrap().is_empty());
+    assert!(store.blocked("https://bank.test").unwrap());
+    assert_eq!(fs::read(&logins_path).unwrap(), logins_before);
+    store.forget_history().unwrap(); // nothing left is fine too
+    assert_eq!(store.save_history(links()).unwrap(), 1);
+}
+
+#[test]
 fn open_regular_file_rejects_symlink_when_supported() {
     let temp = tempfile::tempdir().unwrap();
     let target = temp.path().join("target.txt");

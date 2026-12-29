@@ -34,6 +34,7 @@ const sky = (() => {
     VEIL = "#0b1a3e",
     FRAME_MS = 32, // about 30 a second is enough for a breeze and keeps a laptop cool
     WATCH_MS = 20000,
+    SETTLE_MS = 150, // a window that is pulled holds still for this long
     // How far each layer leans, in pixels, from the sky to the branches in front.
     // The margin around the window is 28 px wide (glass.css).
     DEPTHS = [[stars, 1.5], [orb, 1.5], [glow, 1.5], [clouds[0], 3], [clouds[1], 4.5], [clouds[2], 6], [land, 8], [air, 8], [rays, 10], [fog, 13], [trees[0], 21], [trees[1], 19]],
@@ -60,6 +61,11 @@ const sky = (() => {
     size = [0, 0, 1],
     box = { x: 0, y: 0, w: 0, h: 0 },
     baked = "",
+    painting = "", // what `baked` will be once every layer is done
+    away = false, // it was seen and is out of sight now
+    keep = 3 * 60000, // and stays painted for this long
+    giving = 0,
+    settling = 0,
     waiting = [];
   const pictures = new Map(), // null while one is on its way
     lean = [0, 0].map(() => S(0, () => tilt(), "ratio")), // where the pointer is, from -1 to 1
@@ -75,16 +81,24 @@ const sky = (() => {
   });
   const PLACE = () => PLACES[place],
     lightNow = () => (daylight.now?.scene === place ? daylight.now : null);
-  function measure() {
+  // The picture covers the window. Its layers stretch with it.
+  function stretch() {
     const W = n.offsetWidth,
       H = n.offsetHeight,
-      dpr = Math.min(devicePixelRatio || 1, 1.5),
-      s = Math.max(W / WIDE, H / HIGH);
+      s = Math.max(W / WIDE, H / HIGH),
+      at = { x: (W - WIDE * s) / 2, y: (H - HIGH * s) * 0.6, w: WIDE * s, h: HIGH * s };
+    put(view, { left: at.x + "px", top: at.y + "px", width: at.w + "px", height: at.h + "px" });
+    return [W, H, at];
+  }
+  function measure() {
+    const [W, H, at] = stretch(),
+      dpr = Math.min(devicePixelRatio || 1, 1.5);
+    clearTimeout(settling);
+    settling = 0;
     size = [W, H, dpr];
     air.width = Math.round(W * dpr);
     air.height = Math.round(H * dpr);
-    box = { x: (W - WIDE * s) / 2, y: (H - HIGH * s) * 0.6, w: WIDE * s, h: HIGH * s };
-    put(view, { left: box.x + "px", top: box.y + "px", width: box.w + "px", height: box.h + "px" });
+    box = at;
   }
 
   /* ---------- the pictures ---------- */
@@ -123,80 +137,112 @@ const sky = (() => {
   }
   // How many of its pixels a picture needs, if it is `full` wide in all.
   const fineFor = (full) => clamp((box.w * size[2]) / full, 0.4, 1);
+  // The next frame, or soon in a window that draws none.
+  const frame = () =>
+    new Promise((done) => {
+      if (document.hidden) return done();
+      const go = () => {
+          clearTimeout(late);
+          cancelAnimationFrame(soon);
+          done();
+        },
+        late = setTimeout(go, 250), // a busy computer draws late, and still draws
+        soon = requestAnimationFrame(go);
+    });
   // Mix the land, light what stands close by and lay the sun on the water. Once,
   // and again when the light has moved on far enough to be seen.
   function bake() {
     const f = lightNow();
-    if (!held || !f) return;
+    if (!held || away || !f) return;
     if (place === "custom") return hang(f);
     const p = scene.palette(THEMES[prefs.theme], isNight()),
       here = PLACE(),
       fine = fineFor(WIDE),
       key = [place, fine.toFixed(2), f.lands, f.blend.toFixed(2), f.shade, f.shading.toFixed(2), f.orb.x.toFixed(2), f.orb.y.toFixed(2), f.cloud].join();
     if (key !== baked) {
-      if (!gather(f)) return;
-      baked = key;
-      const at = { W: WIDE, H: HIGH, p, rand: scene.dice(8) },
-        [one, two] = f.lands.map((name) => pictures.get(`${place}/${name}`)),
-        size1 = one.width / WIDE;
-      lay(land, one.width, one.height, fineFor(one.width), (g) => {
-        // Added up, two halves of the same mist are the same mist.
-        g.globalCompositeOperation = "lighter";
-        g.globalAlpha = 1 - f.blend;
-        g.drawImage(one, 0, 0);
-        if (f.blend) {
-          g.globalAlpha = f.blend;
-          g.drawImage(two, 0, 0);
-        }
-        g.globalAlpha = 1;
-        if (!here.water) return;
-        g.globalCompositeOperation = "source-atop";
-        g.scale(size1, size1);
-        g.translate(0, one.height / size1 - HIGH);
-        scene.sheen(g, at, here.water);
-      });
-      trees.forEach((tree, i) => {
-        const img = pictures.get(`${place}/${SIDES[i]}`),
-          full = (img.height * WIDE) / HIGH; // they are cut at one side only
-        put(tree, { width: (img.width / full) * 100 + "%", transformOrigin: here.near[i][0] });
-        lay(tree, img.width, img.height, fineFor(full), (g) => {
-          g.drawImage(img, 0, 0);
-          g.globalCompositeOperation = "source-atop";
-          g.globalAlpha = Math.min(1, f.shading * (here.dark || 1));
-          g.fillStyle = here.dark ? f.deep : f.shade;
-          g.fillRect(0, 0, img.width, img.height);
-          // A low sun colors even what stands in the shade.
-          const low = f.orb.moon ? 0 : clamp((f.orb.y - 0.4) / 0.16) * f.glowing;
-          if (!low) return;
-          g.globalCompositeOperation = "source-atop";
-          g.globalAlpha = (here.dark ? 0.42 : 0.2) * low;
-          g.fillStyle = f.glow;
-          g.fillRect(0, 0, img.width, img.height);
-        });
-      });
-      scene.CLOUDS.forEach(({ box: [top, bottom], scale }, i) => {
-        const lap = scene.clouds(i, p),
-          high = (bottom - top) * HIGH;
-        // The same clouds twice, so the strip can start again unseen.
-        lay(clouds[i], 2 * WIDE, high, scale * fine, (g) => {
-          g.imageSmoothingQuality = "high";
-          for (const x of [0, WIDE]) g.drawImage(lap, x, 0, WIDE, high);
-        });
-        drop(lap);
-      });
-      {
-        const beams = scene.rays(p);
-        lay(rays, beams.width, beams.height, 1, (g) => g.drawImage(beams, 0, 0));
-        drop(beams);
-      }
-      // The host has them. A decoded copy is worth 4 MB each, and minutes pass
-      // before they are needed again.
-      pictures.clear();
-      if (!f.stars) drop(stars);
-      else lay(stars, WIDE, Math.round(HIGH * 0.6), fine, (g) => scene.starlight(g, WIDE, HIGH));
+      if (key === painting || !gather(f)) return;
+      painting = key;
+      layers(key, f, p, here, fine);
+      return;
     }
     mist(p);
     arrived(f);
+  }
+  // All of them at once hold up the tab that is just coming in for a fifth of a
+  // second. So each one gets a frame of its own.
+  async function layers(key, f, p, here, fine) {
+    const at = { W: WIDE, H: HIGH, p, rand: scene.dice(8) },
+      [one, two] = f.lands.map((name) => pictures.get(`${place}/${name}`)),
+      near = SIDES.map((name) => pictures.get(`${place}/${name}`)),
+      size1 = one.width / WIDE;
+    const steps = [() => lay(land, one.width, one.height, fineFor(one.width), (g) => {
+      // Added up, two halves of the same mist are the same mist.
+      g.globalCompositeOperation = "lighter";
+      g.globalAlpha = 1 - f.blend;
+      g.drawImage(one, 0, 0);
+      if (f.blend) {
+        g.globalAlpha = f.blend;
+        g.drawImage(two, 0, 0);
+      }
+      g.globalAlpha = 1;
+      if (!here.water) return;
+      g.globalCompositeOperation = "source-atop";
+      g.scale(size1, size1);
+      g.translate(0, one.height / size1 - HIGH);
+      scene.sheen(g, at, here.water);
+    })];
+    trees.forEach((tree, i) => steps.push(() => {
+      const img = near[i],
+        full = (img.height * WIDE) / HIGH; // they are cut at one side only
+      put(tree, { width: (img.width / full) * 100 + "%", transformOrigin: here.near[i][0] });
+      lay(tree, img.width, img.height, fineFor(full), (g) => {
+        g.drawImage(img, 0, 0);
+        g.globalCompositeOperation = "source-atop";
+        g.globalAlpha = Math.min(1, f.shading * (here.dark || 1));
+        g.fillStyle = here.dark ? f.deep : f.shade;
+        g.fillRect(0, 0, img.width, img.height);
+        // A low sun colors even what stands in the shade.
+        const low = f.orb.moon ? 0 : clamp((f.orb.y - 0.4) / 0.16) * f.glowing;
+        if (!low) return;
+        g.globalCompositeOperation = "source-atop";
+        g.globalAlpha = (here.dark ? 0.42 : 0.2) * low;
+        g.fillStyle = f.glow;
+        g.fillRect(0, 0, img.width, img.height);
+      });
+    }));
+    scene.CLOUDS.forEach(({ box: [top, bottom], scale }, i) => steps.push(() => {
+      const lap = scene.clouds(i, p),
+        high = (bottom - top) * HIGH;
+      // The same clouds twice, so the strip can start again unseen.
+      lay(clouds[i], 2 * WIDE, high, scale * fine, (g) => {
+        g.imageSmoothingQuality = "high";
+        for (const x of [0, WIDE]) g.drawImage(lap, x, 0, WIDE, high);
+      });
+      drop(lap);
+    }));
+    steps.push(() => {
+      const beams = scene.rays(p);
+      lay(rays, beams.width, beams.height, 1, (g) => g.drawImage(beams, 0, 0));
+      drop(beams);
+    });
+    steps.push(() => {
+      if (!f.stars) drop(stars);
+      else lay(stars, WIDE, Math.round(HIGH * 0.6), fine, (g) => scene.starlight(g, WIDE, HIGH));
+    });
+    for (const step of steps) {
+      await frame();
+      if (painting !== key) return; // another light, place or size, or nobody looks
+      baked = ""; // half of the old one is not the old one
+      step();
+    }
+    await frame();
+    if (painting !== key) return;
+    painting = "";
+    baked = key;
+    // The host has them. A decoded copy is worth 4 MB each, and minutes pass
+    // before they are needed again.
+    pictures.clear();
+    bake();
   }
   // Of all the pictures only the mist takes on the ink. Alone it is drawn in no time.
   let misty = "";
@@ -281,7 +327,7 @@ const sky = (() => {
     hung = key;
     if (on && baked) cover();
     place = next;
-    baked = "";
+    baked = painting = "";
     photo = flakes = sprites = bloom = null;
     pictures.clear();
     if (place === "custom") stop();
@@ -574,9 +620,16 @@ const sky = (() => {
   }
   addEventListener("resize", () => {
     if (!on) return;
-    measure();
-    bake();
-    if (reduced()) draw(0);
+    // Painting it anew for every size on the way is what made this rough.
+    painting = "";
+    stretch();
+    clearTimeout(settling);
+    settling = setTimeout(() => {
+      if (!on) return;
+      measure();
+      draw(0);
+      bake();
+    }, SETTLE_MS);
   });
   document.addEventListener("visibilitychange", run);
   for (const kind of ["focus", "blur"])
@@ -600,7 +653,9 @@ const sky = (() => {
   }
   root.addEventListener("pointerleave", release);
   function hold() {
+    clearTimeout(giving);
     held = true;
+    away = false;
     if (!size[0]) measure();
     move();
     daylight.ask();
@@ -609,6 +664,21 @@ const sky = (() => {
   async function ready() {
     hold();
     if (!n.dataset.phase || n.dataset.place !== place) await new Promise((done) => waiting.push(done));
+  }
+  // Nothing of it stays in memory.
+  function clear() {
+    if (on) return;
+    clearTimeout(giving);
+    held = away = false;
+    baked = painting = "";
+    pictures.clear();
+    for (const done of waiting.splice(0)) done();
+    misty = "";
+    photo = null;
+    own.forget();
+    view.classList.remove("baked");
+    delete n.dataset.phase;
+    for (const canvas of [stars, land, fog, rays, mine, ...trees, ...clouds]) drop(canvas);
   }
   return {
     show(yes) {
@@ -621,7 +691,15 @@ const sky = (() => {
       }
       stop();
       clearInterval(watch);
-      watch = 0;
+      clearTimeout(settling);
+      watch = settling = 0;
+      // The next new tab is often seconds away, and would freeze while all of this
+      // is painted again. So the layers stay for a while.
+      away = true;
+      painting = "";
+      pictures.clear();
+      clearTimeout(giving);
+      giving = setTimeout(clear, keep);
       air.width = air.height = 0;
       size = [0, 0, 1];
       sprites = bloom = null;
@@ -629,20 +707,6 @@ const sky = (() => {
       going = null;
       drop(was);
       disagree(false);
-    },
-    // Nobody can see it any more. Nothing of it stays in memory.
-    clear() {
-      if (on) return;
-      held = false;
-      baked = "";
-      pictures.clear();
-      for (const done of waiting.splice(0)) done();
-      misty = "";
-      photo = null;
-      own.forget();
-      view.classList.remove("baked");
-      delete n.dataset.phase;
-      for (const canvas of [stars, land, fog, rays, mine, ...trees, ...clouds]) drop(canvas);
     },
     // Resolves when the country can be seen.
     ready,
@@ -665,7 +729,8 @@ const sky = (() => {
     },
     // New light, a new ink or another appearance.
     tint() {
-      if (held) {
+      // Out of sight it waits, and is right again when it is looked at.
+      if (held && !away) {
         move();
         bake();
       }
@@ -675,6 +740,10 @@ const sky = (() => {
     },
     get clash() {
       return clash;
+    },
+    // Tests do not wait for minutes.
+    set keep(ms) {
+      keep = ms;
     },
     // Tests look at one moment: seconds since the first tab opened.
     set clock(s) {

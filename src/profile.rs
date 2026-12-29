@@ -133,6 +133,40 @@ impl Profile {
         storage::write_atomic(path, &data)
     }
 
+    /// Ask before moving damaged stores, byte for byte, into a fresh folder
+    /// under `root/quarantine/<UUID>/`. Declining leaves every file untouched
+    /// and returns `Interrupted`. If moving fails after consent, `write` keeps
+    /// refusing to replace the affected files.
+    pub fn quarantine_damaged(
+        &self,
+        root: &Path,
+        paths: &[PathBuf],
+        mut confirm: impl FnMut(&Recovery, &Path) -> bool,
+    ) -> io::Result<()> {
+        let mut accepted = false;
+        let result = unlock::quarantine(
+            root,
+            Recovery::DamagedFiles(paths.to_vec()),
+            &mut |why, dest| {
+                accepted = confirm(why, dest);
+                if accepted {
+                    let mut failed = self.failed.lock().unwrap();
+                    for path in paths {
+                        failed.insert(path.clone());
+                    }
+                }
+                accepted
+            },
+        );
+        if result.is_ok() && accepted {
+            let mut failed = self.failed.lock().unwrap();
+            for path in paths {
+                failed.remove(path);
+            }
+        }
+        result
+    }
+
     // The event loop owns the only long-lived reference. Dropping it releases
     // the profile lock and wipes the master after outstanding writes finish.
     pub fn activate(self) -> io::Result<Arc<Self>> {

@@ -2,10 +2,11 @@ use super::{Event, Proxy, Result, TabId};
 use floe::filter::{site, SLOTS};
 use std::rc::Rc;
 use webview2_com::{
-    take_pwstr, AcceleratorKeyPressedEventHandler, ExecuteScriptCompletedHandler,
-    FaviconChangedEventHandler, FrameCreatedEventHandler, GetFaviconCompletedHandler,
-    IsDocumentPlayingAudioChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
-    NavigationStartingEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler,
+    take_pwstr, AcceleratorKeyPressedEventHandler, ClearBrowsingDataCompletedHandler,
+    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, FrameCreatedEventHandler,
+    GetFaviconCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
+    Microsoft::Web::WebView2::Win32::*, NavigationStartingEventHandler, SourceChangedEventHandler,
+    WebResourceRequestedEventHandler,
 };
 use windows::{
     core::{w, Interface, BOOL, HSTRING, PWSTR},
@@ -611,18 +612,13 @@ pub fn profile_name(id: [u8; 16]) -> String {
     format!("floe-{}", uuid::Uuid::from_bytes(id).simple())
 }
 
-pub fn delete_store(
-    window: &tao::window::Window,
-    chrome: &WebView,
-    id: [u8; 16],
-    _: Proxy,
-) -> Result<()> {
+/// A sleeping container may have no controller. Open its named profile
+/// without navigating, and verify the name before anything is erased.
+fn hidden(window: &tao::window::Window, chrome: &WebView, id: [u8; 16]) -> Result<WebView> {
     use wry::WebViewBuilderExtWindows;
     if !containers(chrome) {
         return Err("Profiles unavailable".into());
     }
-    // A sleeping container may have no controller. Open its named profile
-    // without navigating and verify the name before requesting deletion.
     let name = profile_name(id);
     let mut context = container_context(id)?;
     let view = browser(&mut context)
@@ -631,11 +627,44 @@ pub fn delete_store(
         .with_profile_name(&name)
         .build_as_child(window)?;
     verify_store(&view, Some(id))?;
+    Ok(view)
+}
+
+pub fn delete_store(
+    window: &tao::window::Window,
+    chrome: &WebView,
+    id: [u8; 16],
+    _: Proxy,
+) -> Result<()> {
+    let view = hidden(window, chrome, id)?;
     unsafe {
         let profile = view.webview().cast::<ICoreWebView2_13>()?.Profile()?;
         profile.cast::<ICoreWebView2Profile8>()?.Delete()?;
     }
     Ok(())
+}
+
+/// Erase cookies, site data and cache, and keep the profile itself. The view
+/// that is returned has to live until `done` is called.
+pub fn clear_store(
+    window: &tao::window::Window,
+    chrome: &WebView,
+    id: Option<[u8; 16]>,
+    done: impl FnOnce(bool) + 'static,
+) -> Result<Option<WebView>> {
+    // The window's own view has the default profile, as Personal does.
+    let view = id.map(|id| hidden(window, chrome, id)).transpose()?;
+    let web = view.as_ref().unwrap_or(chrome);
+    verify_store(web, id)?;
+    let finished = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+        done(result.is_ok());
+        Ok(())
+    }));
+    unsafe {
+        let profile = web.webview().cast::<ICoreWebView2_13>()?.Profile()?;
+        (profile.cast::<ICoreWebView2Profile2>()?).ClearBrowsingDataAll(&finished)?;
+    }
+    Ok(view)
 }
 
 pub struct Material(windows::Win32::Foundation::HWND);

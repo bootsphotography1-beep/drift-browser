@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// File name of the preferences file inside the per-user floe directory.
-const FILE_NAME: &str = "preferences.json";
+pub const FILE_NAME: &str = "preferences.json";
 
 /// Current preferences file format version.
 const CURRENT_VERSION: u8 = 1;
@@ -276,14 +276,90 @@ fn legacy_path(path: &Path) -> Option<PathBuf> {
 /// `sidebar_mode` is read once, saved to `path`, and the `Drift` folder is
 /// left untouched.
 pub fn load_current(path: &Path) -> Preferences {
-    if let Ok(bytes) = crate::profile::read(path, 1024 * 1024) {
-        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-            return preferences_from_value(&value);
+    load(path).0
+}
+
+/// Loads preferences without moving damaged files.
+pub fn load(path: &Path) -> (Preferences, bool) {
+    match inspect(path) {
+        Ok(result) => result,
+        Err(_) => (Preferences::default(), false),
+    }
+}
+
+/// Inspect preferences without moving anything. The boolean is `true` when the
+/// file exists and failed authentication or JSON decoding. Other I/O errors are
+/// returned so an unreachable file is never treated as damaged.
+pub fn inspect(path: &Path) -> io::Result<(Preferences, bool)> {
+    let profile = crate::profile::active()?;
+    inspect_with(&profile, path)
+}
+
+/// Inspect preferences using an explicit profile instance.
+pub fn inspect_with(
+    profile: &crate::profile::Profile,
+    path: &Path,
+) -> io::Result<(Preferences, bool)> {
+    match profile.read(path, 1024 * 1024) {
+        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(value) => Ok((preferences_from_value(&value), false)),
+            Err(_) => Ok((Preferences::default(), true)),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((legacy_with(profile, path), false)),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok((Preferences::default(), true)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Preserve onboarding status for an existing profile whose preferences were
+/// set aside after explicit consent.
+pub fn finish_start(path: &Path, mut prefs: Preferences, lost: bool, known: bool) -> Preferences {
+    if lost && known && !prefs.onboarded {
+        prefs.onboarded = true;
+        let _ = save(path, prefs);
+    }
+    prefs
+}
+
+/// Preserve onboarding status using an explicit profile instance.
+pub fn finish_start_with(
+    profile: &crate::profile::Profile,
+    path: &Path,
+    mut prefs: Preferences,
+    lost: bool,
+    known: bool,
+) -> Preferences {
+    if lost && known && !prefs.onboarded {
+        prefs.onboarded = true;
+        if let Ok(bytes) = serde_json::to_vec_pretty(&prefs) {
+            let _ = profile.write(path, &bytes);
         }
     }
-    if path.exists() {
-        return Preferences::default();
+    prefs
+}
+
+#[cfg(test)]
+/// Ask before moving a damaged preferences file.
+pub fn start(
+    path: &Path,
+    known: bool,
+    mut confirm: impl FnMut(&crate::profile::Recovery, &Path) -> bool,
+) -> io::Result<(Preferences, bool)> {
+    let (prefs, damaged) = inspect(path)?;
+    if damaged {
+        let root = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing profile directory"))?;
+        crate::profile::active()?.quarantine_damaged(
+            root,
+            &[path.to_path_buf()],
+            &mut confirm,
+        )?;
     }
+    Ok((finish_start(path, prefs, damaged, known), damaged))
+}
+
+fn legacy_with(profile: &crate::profile::Profile, path: &Path) -> Preferences {
     if let Some(legacy) = legacy_path(path) {
         if let Ok(bytes) = crate::storage::read(&legacy, 1024 * 1024) {
             if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
@@ -291,7 +367,9 @@ pub fn load_current(path: &Path) -> Preferences {
                     sidebar_mode: field(&value, "sidebar_mode", SidebarMode::Overlay),
                     ..Preferences::default()
                 };
-                let _ = save(path, prefs);
+                if let Ok(bytes) = serde_json::to_vec_pretty(&prefs) {
+                    let _ = profile.write(path, &bytes);
+                }
                 return prefs;
             }
         }
@@ -561,6 +639,99 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         crate::profile::write(&file, b"this is not json {").unwrap();
         assert_eq!(load_current(&file), Preferences::default());
+    }
+
+    #[test]
+    fn a_damaged_file_asks_before_quarantining_so_setup_can_finish() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        let chosen = Preferences {
+            onboarded: true,
+            ..Preferences::default()
+        };
+        // Cut short, and readable but not JSON.
+        for step in 0..2 {
+            save(&file, chosen).unwrap();
+            if step == 0 {
+                let mut bytes = fs::read(&file).unwrap();
+                bytes.pop();
+                fs::write(&file, bytes).unwrap();
+            } else {
+                crate::profile::write(&file, b"this is not json {").unwrap();
+            }
+            let broken = fs::read(&file).unwrap();
+            // Without consent, nothing is moved and no quarantine directory exists.
+            assert_eq!(load(&file), (Preferences::default(), true));
+            let err = start(&file, false, |_, _| false).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+            assert_eq!(fs::read(&file).unwrap(), broken);
+            assert_eq!(
+                fs::read_dir(file.with_file_name("quarantine"))
+                    .map(|d| d.count())
+                    .unwrap_or(0),
+                step
+            );
+            let mut dest = PathBuf::new();
+            assert_eq!(
+                start(&file, false, |_, folder| {
+                    dest = folder.to_owned();
+                    true
+                })
+                .unwrap(),
+                (Preferences::default(), true)
+            );
+            assert_eq!(fs::read(dest.join(FILE_NAME)).unwrap(), broken);
+            // The last page of the setup saves this.
+            save(&file, chosen).unwrap();
+            assert_eq!(load(&file), (chosen, false));
+        }
+    }
+
+    #[test]
+    fn losing_the_settings_does_not_repeat_the_setup() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        let damage = || {
+            save(&file, Preferences::default()).unwrap();
+            fs::write(&file, b"FLOE").unwrap();
+        };
+        damage();
+        assert_eq!(
+            start(&file, false, |_, _| true).unwrap(),
+            (Preferences::default(), true)
+        );
+        damage();
+        let known = Preferences {
+            onboarded: true,
+            ..Preferences::default()
+        };
+        assert_eq!(start(&file, true, |_, _| true).unwrap(), (known, true));
+        // Nor does the next start, which has nothing left to report.
+        assert_eq!(
+            start(&file, true, |_, _| panic!("unexpected prompt")).unwrap(),
+            (known, false)
+        );
+        // A new profile without a file still gets the setup.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(
+            start(&file, true, |_, _| panic!("unexpected prompt")).unwrap(),
+            (Preferences::default(), false)
+        );
+        // Preflight loss carried forward also keeps a known user out of setup.
+        assert_eq!(
+            finish_start(&file, Preferences::default(), true, true),
+            known
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_reached_is_left_in_place() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        fs::create_dir_all(&file).unwrap();
+        assert_eq!(load(&file), (Preferences::default(), false));
+        assert!(file.is_dir());
+        assert!(!file.with_file_name("quarantine").exists());
     }
 
     #[test]

@@ -4,9 +4,11 @@
 //! session restore is disabled.
 use super::{address, preferences, Browser, Url, BLANK, SETTINGS};
 use floe::model::{ContainerPins, COLORS};
+#[cfg(test)]
+use std::fs;
 use std::{
     collections::HashSet,
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -88,50 +90,95 @@ pub(super) fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     super::local_profile()?.write(path, data)
 }
 
-fn quarantine(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let recovery = path.with_extension(format!("invalid-{}", uuid::Uuid::new_v4()));
-    write_atomic(&recovery, bytes)?;
-    fs::remove_file(path)
+/// Read one store without modifying disk. `Err(InvalidData)` means the file
+/// exists and cannot be authenticated or decoded; other errors mean it may be
+/// temporarily unreachable and must be left alone.
+fn stored<T>(
+    profile: &floe::profile::Profile,
+    path: &Path,
+    decode: fn(&[u8]) -> Option<T>,
+) -> io::Result<Option<T>> {
+    match profile.read(path, 128 * 1024 * 1024) {
+        Ok(bytes) => decode(&bytes).map(Some).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Corrupt session store")
+        }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
-fn load_pins_from(path: &Path) -> io::Result<Vec<ContainerPins>> {
-    match super::local_profile()?.read(path, 128 * 1024 * 1024) {
-        Ok(bytes) => {
-            if let Some(pins) = decode_pins(&bytes) {
-                return Ok(pins);
-            }
-            quarantine(path, &bytes)?;
+/// Inspect session and pin stores without moving damaged files. Returns the
+/// fallback model to use if any listed files are quarantined.
+pub(super) fn inspect_from(
+    profile: &floe::profile::Profile,
+    session_path: &Path,
+    pins_path: &Path,
+    restore_session: bool,
+) -> io::Result<(Browser, Vec<PathBuf>)> {
+    let mut damaged = Vec::new();
+    match stored(profile, session_path, decode) {
+        Ok(Some(model)) => {
+            // A crash after committing the session can leave an older pin
+            // backup. Never revive removed pins or deleted containers.
+            let model = if restore_session {
+                model
+            } else {
+                Browser::from_saved_pins(&model.saved_pins())
+            };
+            return Ok((model, damaged));
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Ok(None) => (),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            damaged.push(session_path.to_path_buf());
+        }
         Err(e) => return Err(e),
     }
-    Ok(Vec::new())
-}
-
-fn load_from(session_path: &Path, pins_path: &Path, restore_session: bool) -> io::Result<Browser> {
-    match super::local_profile()?.read(session_path, 128 * 1024 * 1024) {
-        Ok(bytes) => {
-            if let Some(model) = decode(&bytes) {
-                // A crash after committing the session can leave an older pin
-                // backup. Never revive removed pins or deleted containers.
-                return Ok(if restore_session {
-                    model
-                } else {
-                    Browser::from_saved_pins(&model.saved_pins())
-                });
-            }
-            quarantine(session_path, &bytes)?;
+    let saved_pins = match stored(profile, pins_path, decode_pins) {
+        Ok(pins) => pins.unwrap_or_default(),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            damaged.push(pins_path.to_path_buf());
+            Vec::new()
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
-    }
-    let saved_pins = load_pins_from(pins_path)?;
+    };
     if !restore_session {
-        return Ok(Browser::from_saved_pins(&saved_pins));
+        return Ok((Browser::from_saved_pins(&saved_pins), damaged));
     }
     let mut model = Browser::first_run();
     model.merge_pins(&saved_pins);
-    Ok(model)
+    Ok((model, damaged))
+}
+
+pub(super) fn inspect(
+    profile: &floe::profile::Profile,
+    root: &Path,
+) -> io::Result<(Browser, Vec<PathBuf>)> {
+    inspect_from(
+        profile,
+        &root.join("session.json"),
+        &root.join("pins.json"),
+        true,
+    )
+}
+
+#[cfg(test)]
+/// Ask before moving damaged files. The flag tells whether any were moved.
+fn load_from(
+    session_path: &Path,
+    pins_path: &Path,
+    restore_session: bool,
+    mut confirm: impl FnMut(&floe::profile::Recovery, &Path) -> bool,
+) -> io::Result<(Browser, bool)> {
+    let profile = super::local_profile()?;
+    let (model, damaged) = inspect_from(&profile, session_path, pins_path, restore_session)?;
+    if damaged.is_empty() {
+        return Ok((model, false));
+    }
+    let root = session_path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing profile directory"))?;
+    profile.quarantine_damaged(root, &damaged, &mut confirm)?;
+    Ok((model, true))
 }
 
 fn save_to(session_path: &Path, pins_path: &Path, model: &Browser) -> io::Result<()> {
@@ -140,14 +187,6 @@ fn save_to(session_path: &Path, pins_path: &Path, model: &Browser) -> io::Result
     write_atomic(session_path, &serde_json::to_vec(&model)?)?;
     write_atomic(pins_path, &serde_json::to_vec(&model.saved_pins())?)?;
     Ok(())
-}
-
-pub fn load() -> io::Result<Browser> {
-    let Some(path) = path() else {
-        return Ok(Browser::first_run());
-    };
-    let pins_path = path.with_file_name("pins.json");
-    load_from(&path, &pins_path, true)
 }
 
 pub fn save(model: &Browser) -> io::Result<()> {
@@ -219,12 +258,20 @@ fn pins_survive_close_all_and_restart_even_when_restore_disabled() {
 
     // A normal restart restores ordinary pages. If a pin was on screen
     // in either container it starts behind New Tab instead.
-    assert_eq!(load_from(&session_path, &pins_path, true).unwrap(), model);
+    let no_prompt = |_: &floe::profile::Recovery, _: &Path| -> bool { panic!("unexpected prompt") };
+    assert_eq!(
+        load_from(&session_path, &pins_path, true, no_prompt)
+            .unwrap()
+            .0,
+        model
+    );
     model.select(personal_pin);
     model.select(work_pin);
     save_to(&session_path, &pins_path, &model).unwrap();
     for restore in [true, false] {
-        let back = load_from(&session_path, &pins_path, restore).unwrap();
+        let back = load_from(&session_path, &pins_path, restore, no_prompt)
+            .unwrap()
+            .0;
         assert!(back.valid());
         assert_eq!(back.saved_pins(), model.saved_pins());
         assert_eq!(back.workspaces.len(), 2);
@@ -241,19 +288,24 @@ fn pins_survive_close_all_and_restart_even_when_restore_disabled() {
     }
 
     // Unpinning removes it from pins.json on next save.
-    let mut updated = load_from(&session_path, &pins_path, true).unwrap();
+    let mut updated = load_from(&session_path, &pins_path, true, no_prompt)
+        .unwrap()
+        .0;
     let p_id = personal_pin;
     updated.toggle_pin(p_id);
     write_atomic(&session_path, &serde_json::to_vec(&updated).unwrap()).unwrap();
     assert!(
-        !load_from(&session_path, &pins_path, true)
+        !load_from(&session_path, &pins_path, true, no_prompt)
             .unwrap()
+            .0
             .tab(p_id)
             .unwrap()
             .pinned
     );
     save_to(&session_path, &pins_path, &updated).unwrap();
-    let after_unpin = load_from(&session_path, &pins_path, false).unwrap();
+    let after_unpin = load_from(&session_path, &pins_path, false, no_prompt)
+        .unwrap()
+        .0;
     assert!(!after_unpin.workspaces[0].tabs.iter().any(|t| t.pinned));
     assert_eq!(after_unpin.workspaces[1].tabs.len(), 2);
     assert!(after_unpin.workspaces[1].tabs[1].pinned);
@@ -281,7 +333,10 @@ fn folders_and_splits_survive_a_restart_in_their_own_container() {
     save_to(&session_path, &pins_path, &model).unwrap();
 
     // Everything is back, also the split that is not on screen.
-    let mut back = load_from(&session_path, &pins_path, true).unwrap();
+    let no_prompt = |_: &floe::profile::Recovery, _: &Path| -> bool { panic!("unexpected prompt") };
+    let mut back = load_from(&session_path, &pins_path, true, no_prompt)
+        .unwrap()
+        .0;
     assert_eq!(back, model);
     assert!(back.workspaces[0].folders().is_empty());
     back.select(a);
@@ -300,7 +355,7 @@ fn folders_and_splits_survive_a_restart_in_their_own_container() {
     emptied.close_all_unpinned(work);
     save_to(&session_path, &pins_path, &emptied).unwrap();
     for path in [&session_path, &dir.0.join("missing.json")] {
-        let next = load_from(path, &pins_path, true).unwrap();
+        let next = load_from(path, &pins_path, true, no_prompt).unwrap().0;
         let ws = next.workspaces.iter().find(|w| w.name == "Work").unwrap();
         assert_eq!(ws.folders().len(), 1);
         assert_eq!(ws.folders()[0].name, "Reading");
@@ -323,7 +378,9 @@ fn pins_recover_when_session_is_missing_or_corrupt_and_reject_bad_urls() {
 
     // Corrupt session.json while pins.json remains intact.
     write_atomic(&session_path, b"not valid json").unwrap();
-    let recovered = load_from(&session_path, &pins_path, true).unwrap();
+    let recovered = load_from(&session_path, &pins_path, true, |_, _| true)
+        .unwrap()
+        .0;
     assert!(recovered.workspaces[0]
         .tabs
         .iter()
@@ -332,7 +389,11 @@ fn pins_recover_when_session_is_missing_or_corrupt_and_reject_bad_urls() {
     // Missing pins.json still falls back to valid session.json pins when restore disabled.
     fs::remove_file(&pins_path).unwrap();
     save_to(&session_path, &dir.0.join("unused-pins.json"), &model).unwrap();
-    let upgraded = load_from(&session_path, &pins_path, false).unwrap();
+    let upgraded = load_from(&session_path, &pins_path, false, |_, _| {
+        panic!("unexpected prompt")
+    })
+    .unwrap()
+    .0;
     assert_eq!(upgraded.workspaces[0].tabs.len(), 2);
     assert_eq!(upgraded.workspaces[0].tabs[1].url, "https://example.org/");
     assert!(upgraded.workspaces[0].tabs[1].pinned);
@@ -354,6 +415,86 @@ fn pins_recover_when_session_is_missing_or_corrupt_and_reject_bad_urls() {
         {"name": "Other", "color": "sky", "profile": null, "pins": []}
     ]);
     assert!(decode_pins(&serde_json::to_vec(&dup_personal).unwrap()).is_none());
+}
+
+/// The last byte is gone, as after a disk fault or an interrupted copy.
+#[cfg(test)]
+fn damage(path: &Path) -> Vec<u8> {
+    let mut bytes = fs::read(path).unwrap();
+    bytes.pop();
+    fs::write(path, &bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn a_damaged_session_asks_before_quarantining_and_restores_pins() {
+    let dir = TestDir::new("damaged-session");
+    let session = dir.0.join("session.json");
+    let pins = dir.0.join("pins.json");
+    let mut model = Browser::default();
+    let p = model.new_tab("https://example.org/".into());
+    model.toggle_pin(p);
+    save_to(&session, &pins, &model).unwrap();
+    let broken = damage(&session);
+
+    // Declining leaves the damaged file untouched with no quarantine folder.
+    let err = load_from(&session, &pins, true, |_, _| false).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(fs::read(&session).unwrap(), broken);
+    assert!(!dir.0.join("quarantine").exists());
+
+    // Confirming moves the exact bytes into quarantine/<UUID>/session.json.
+    let mut dest = PathBuf::new();
+    let (back, lost) = load_from(&session, &pins, true, |_, folder| {
+        dest = folder.to_owned();
+        true
+    })
+    .unwrap();
+    assert!(lost);
+    assert_eq!(back.saved_pins(), model.saved_pins());
+    assert_eq!(fs::read(dest.join("session.json")).unwrap(), broken);
+
+    // The new session can be saved, and the next start is an ordinary one.
+    save_to(&session, &pins, &back).unwrap();
+    assert_eq!(
+        load_from(&session, &pins, true, |_, _| panic!("unexpected prompt")).unwrap(),
+        (back, false)
+    );
+}
+
+#[test]
+fn a_damaged_pin_backup_stops_neither_startup_nor_saving() {
+    let dir = TestDir::new("damaged-pins");
+    let session = dir.0.join("session.json");
+    let pins = dir.0.join("pins.json");
+    save_to(&session, &pins, &Browser::first_run()).unwrap();
+    damage(&pins);
+    // The session has the pins, so the backup is only needed for saving.
+    let (model, _) = load_from(&session, &pins, true, |_, _| panic!("unexpected prompt")).unwrap();
+    save_to(&session, &pins, &model).unwrap();
+
+    damage(&session);
+    damage(&pins);
+    let (model, lost) = load_from(&session, &pins, true, |why, _| {
+        matches!(why, floe::profile::Recovery::DamagedFiles(files) if files.len() == 2)
+    })
+    .unwrap();
+    assert!(lost);
+    assert_eq!(model, Browser::first_run());
+    save_to(&session, &pins, &model).unwrap();
+    assert_eq!(
+        load_from(&session, &pins, true, |_, _| panic!("unexpected prompt")).unwrap(),
+        (model, false)
+    );
+}
+
+#[test]
+fn a_session_that_cannot_be_reached_is_not_called_damaged() {
+    let dir = TestDir::new("unreachable");
+    let session = dir.0.join("session.json");
+    fs::create_dir(&session).unwrap();
+    assert!(load_from(&session, &dir.0.join("pins.json"), true, |_, _| true).is_err());
+    assert!(session.is_dir() && !dir.0.join("quarantine").exists());
 }
 
 #[test]

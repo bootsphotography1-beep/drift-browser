@@ -99,24 +99,28 @@ function listed(ws = state, how = ws === state ? arranged : null) {
     grid = [],
     rest = [],
     shelves = ws.folders.map((folder) => ({ folder, ids: [] })),
-    blocks = blocksOf(ws, how);
+    shelfOf = new Map(shelves.map((s) => [s.folder.id, s.ids])),
+    blocks = blocksOf(ws, how),
+    blockOf = new Map(),
+    leads = new Map(); // block: the tab that says where it lies
+  for (const ids of blocks) for (const id of ids) blockOf.set(id, ids);
   // Pulled out of a folder, a tab leaves the folder's pin behind as well.
   const home = (t) => {
     const f = how?.id === t.id ? how.folder : t.folder;
-    if (f !== null) return shelves.find((s) => s.folder.id === f)?.ids || rest;
+    if (f !== null) return shelfOf.get(f) || rest;
     return t.pinned && t.folder === null ? grid : rest;
   };
-  const places = blocks.map((ids) => {
-    const own = order.filter((t) => ids.includes(t.id)),
-      lead = own.find((t) => home(t) === rest) || own[0];
-    return { ids, lead: lead?.id, list: lead && home(lead) !== grid ? home(lead) : rest };
-  });
   for (const t of order) {
-    const block = places.find((b) => b.ids.includes(t.id));
-    if (!block) home(t).push(t.id);
-    else if (block.lead === t.id) block.list.push(...block.ids);
+    const block = blockOf.get(t.id),
+      lead = block && leads.get(block);
+    if (block && (!lead || (home(lead) !== rest && home(t) === rest))) leads.set(block, t);
   }
-  return { grid, shelves, rest, blocks };
+  for (const t of order) {
+    const block = blockOf.get(t.id);
+    if (!block) home(t).push(t.id);
+    else if (leads.get(block) === t) (home(t) === grid ? rest : home(t)).push(...block);
+  }
+  return { grid, shelves, rest, blocks, blockOf };
 }
 /* One element per tab, kept for as long as the tab lives. Every tab is placed
    by numbers, so the open list, the pinned grid and the top bar are the same
@@ -226,11 +230,10 @@ function chipWidth(name) {
 function tabGeometry(ws = state, space4 = room4tabs, how = ws === state ? arranged : null) {
   const { p, wide } = strip,
     g = new Map(),
-    { grid: pins, shelves, rest, blocks } = listed(ws, how),
+    { grid: pins, shelves, rest, blocks, blockOf } = listed(ws, how),
     n = pins.length,
     kept = shelves.filter((s) => s.folder.pinned),
-    loose = shelves.filter((s) => !s.folder.pinned),
-    blockOf = (id) => blocks.find((b) => b.includes(id));
+    loose = shelves.filter((s) => !s.folder.pinned);
   g.cards = [];
   g.pinCount = n + kept.reduce((sum, s) => sum + s.ids.length, 0);
   if (across()) {
@@ -245,7 +248,7 @@ function tabGeometry(ws = state, space4 = room4tabs, how = ws === state ? arrang
     const run = (ids) => {
       let from = 0;
       for (const id of ids) {
-        const block = blockOf(id);
+        const block = blockOf.get(id);
         if (id === block?.[0]) {
           from = x;
           x += pad;
@@ -294,7 +297,7 @@ function tabGeometry(ws = state, space4 = room4tabs, how = ws === state ? arrang
   const run = (ids, x, w) => {
     let from = 0;
     for (const id of ids) {
-      const block = blockOf(id);
+      const block = blockOf.get(id);
       if (id === block?.[0]) {
         from = y;
         y += pad;
@@ -368,6 +371,11 @@ function makeCell(id) {
 }
 const LATE = 12000; // a page that takes longer is not about to arrive
 function fillCell(c, tab, active = state.active, ws = state) {
+  // Folding a folder says nothing new about a thousand tabs.
+  const known = [tab.title, tab.url, tab.icon, tab.loading, tab.asleep, tab.pinned, tab.id === active,
+    paned(tab.id, ws), ws.folders.find((f) => f.id === tab.folder)?.name, iconNow()].join("\n");
+  if (c.known === known) return void (c.tab = tab);
+  c.known = known;
   const host = hostOf(tab.url),
     title = tab.url === "about:blank" ? "New tab" : tab.title || host,
     on = tab.id === active,
@@ -571,81 +579,237 @@ function moveCards(glide = true, wait = 0, snap = false) {
     else c.o.to(0, "menu");
   }
 }
+const alike = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
+const samePlace = (a, b) =>
+  a === b || !!(a && b && a.id === b.id && a.folder === b.folder && alike(a.split, b.split) && alike(a.tabs, b.tabs));
 /* Show the list in the order it would have. Everything in the way glides aside. */
 function rearrange(next) {
-  if (JSON.stringify(next) === JSON.stringify(arranged)) return;
+  if (samePlace(next, arranged)) return;
   const was = standing();
   arranged = next;
   geometry = tabGeometry();
-  const { grid } = listed();
+  const { grid, blockOf } = listed(),
+    tiles = new Set(grid),
+    from = next && state.tabs.find((t) => t.id === next.id)?.folder;
   for (const [id, c] of cells) {
-    c.n.classList.toggle("paned", paned(id));
-    c.grid = grid.includes(id);
+    c.n.classList.toggle("paned", blockOf.has(id));
+    c.known = null;
+    c.grid = tiles.has(id);
   }
   for (const [id, c] of movers()) if (was.has(id) && geometry.has(id)) glideFrom(c, was.get(id), geometry.get(id), "menu");
-  for (const [id, h] of heads) h.n.classList.toggle("aimed", next?.folder === id && next.folder !== state.tabs.find((t) => t.id === next.id)?.folder);
+  for (const [id, h] of heads) h.n.classList.toggle("aimed", next?.folder === id && id !== from);
   moveCards();
   tabDirty = true;
   drawLater();
 }
 /* Every place a tab can be dropped at. Pins stay among pins or go into a folder, a
    tab from outside does not cut a block in two, and one of a block changes places
-   in it (and on the screen), or leaves the split when it is pulled out of it. */
-function places(id) {
+   in it (and on the screen), or leaves the split when it is pulled out of it.
+   The other tabs lie the same way whichever place is taken, so they are listed
+   once for as long as the tab is held. `at` is how many of a list come before. */
+let seats = null; // { of, id, ... }
+function placesOf(id) {
+  if (seats?.of === state && seats.id === id) return seats;
   const { grid, shelves, rest, blocks } = listed(state, null),
-    tab = state.tabs.find((t) => t.id === id),
+    byId = new Map(state.tabs.map((t) => [t.id, t])),
+    tab = byId.get(id),
     block = blocks.find((b) => b.includes(id)),
     mates = block ? block.filter((x) => x !== id) : [],
-    kept = blocks.filter((b) => b !== block || mates.length > 1),
+    tile = grid.includes(id),
     lists = [
       { ids: grid, folder: null, grid: true },
       ...shelves.map((s) => ({ ids: s.ids, folder: s.folder.id, shut: !s.folder.open })),
       { ids: rest, folder: null },
     ],
-    all = [],
-    offer = (list, ids, more) =>
-      all.push({ tabs: lists.flatMap((l) => (l === list ? ids : l.ids.filter((x) => x !== id))), id, ...more });
+    // The whole order is only written down for the place that is taken.
+    order = (list, ids) => lists.flatMap((l) => (l === list ? ids : l.ids.filter((x) => x !== id)));
+  seats = { of: state, id, tile, inBlock: [], lists: [] };
   if (block) {
     const list = lists.find((l) => l.ids.includes(id)),
       from = list.ids.indexOf(block[0]);
     for (let i = 0; i <= mates.length; i++) {
-      const next = [...mates.slice(0, i), id, ...mates.slice(i)];
-      offer(list, [...list.ids.slice(0, from), ...next, ...list.ids.slice(from + block.length)], { split: next, folder: tab.folder, home: true });
+      const next = [...mates.slice(0, i), id, ...mates.slice(i)],
+        ids = [...list.ids.slice(0, from), ...next, ...list.ids.slice(from + block.length)];
+      seats.inBlock.push({ tabs: order(list, ids), id, split: next, folder: tab.folder });
     }
-    if (tab.pinned && tab.folder === null) return all;
   }
-  const tile = grid.includes(id);
+  for (const list of lists) list.ids = list.ids.filter((x) => x !== id);
+  const others = lists.flatMap((l) => l.ids),
+    left = listed(
+      {
+        tabs: others.map((x) => byId.get(x)),
+        folders: state.folders,
+        splits: blocks.flatMap((b) => (b !== block ? [b] : mates.length > 1 ? [mates] : [])),
+      },
+      null,
+    ),
+    rank = new Map(others.map((x, i) => [x, i])),
+    // Tabs of a block count from the one that says where it lies.
+    ranks = (ids) => {
+      let last = -1;
+      return ids.map((x) => (last = Math.max(last, rank.get(x))));
+    };
+  seats.blocks = left.blocks.length;
+  let before = 0;
   for (const list of lists) {
-    if (tile ? !list.grid && list.folder === null : list.grid) continue;
-    const ids = list.ids.filter((x) => x !== id);
-    for (let i = list.shut ? ids.length : 0; i <= ids.length; i++) {
-      if (kept.some((b) => b.includes(ids[i - 1]) && b.includes(ids[i]))) continue;
-      offer(list, [...ids.slice(0, i), id, ...ids.slice(i)], { split: mates, folder: list.folder, shut: list.shut });
+    const shelf = left.shelves.find((s) => s.folder.id === list.folder),
+      ids = list.grid ? left.grid : shelf ? shelf.ids : left.rest,
+      seen = ranks(ids),
+      gaps = [0]; // edges of blocks above each place
+    ids.forEach((x, i) => {
+      const own = left.blockOf.get(x);
+      gaps.push(gaps[i] + (own ? (own[0] === x) + (own.at(-1) === x) : 0));
+    });
+    const one = { ...list, of: shelf?.folder, count: ids.length, gaps, places: [] };
+    seats.lists.push(one);
+    const barred =
+      (block && tab.pinned && tab.folder === null) || (tile ? !list.grid && list.folder === null : list.grid);
+    if (!barred) {
+      let at = 0;
+      for (let i = 0; i <= list.ids.length; i++) {
+        while (at < seen.length && seen[at] < before + i) at++;
+        if (list.shut && i < list.ids.length) continue;
+        const above = left.blockOf.get(list.ids[i - 1]);
+        if (above && above === left.blockOf.get(list.ids[i])) continue;
+        one.places.push({
+          at,
+          get how() {
+            const how = {
+              tabs: order(list, [...list.ids.slice(0, i), id, ...list.ids.slice(i)]),
+              id,
+              split: mates,
+              folder: list.folder,
+            };
+            Object.defineProperty(this, "how", { value: how });
+            return how;
+          },
+        });
+      }
     }
+    before += list.ids.length;
   }
-  return all;
+  // Folders come in the order they were made, but pinned ones are shown first.
+  const row = (l) => (l.grid ? 0 : !l.of ? 3 : l.of.pinned ? 1 : 2);
+  seats.lists.sort((a, b) => row(a) - row(b));
+  return seats;
 }
 /* The place whose middle is nearest to the middle of the tab in the hand. No
    place depends on what is shown now, so the list never flickers between two.
-   Between the end of a folder and the row after it, the side decides. */
+   Between the end of a folder and the row after it, the side decides. This runs
+   for every step of the pointer: one walk down the list, with the numbers that
+   tabGeometry would give the tab at each place. */
 function placeNear(id, x, y, left) {
   const top = across(),
-    pin = listed(state, null).grid.includes(id);
+    { p, wide } = strip,
+    { tile: pin, inBlock, lists, blocks } = placesOf(id),
+    [grid, ...others] = lists,
+    kept = others.some((l) => l.of?.pinned),
+    fold = (l) => (l.of ? foldOf(state, l.of) : 1);
   let best,
     least = Infinity;
-  for (const { home, shut, ...how } of places(id)) {
-    const all = tabGeometry(state, room4tabs, how),
-      g = all.get(shut ? how.folder : id),
-      dx = g.x + g.w / 2 - x,
-      dy = g.y + 18 - y;
-    if (pin && !top && (how.folder === null) !== y < all.gridEnd) continue;
-    const far =
-      (top ? Math.abs(dx) : pin && how.folder === null ? Math.hypot(dx, dy) : Math.abs(dy) + Math.abs(g.x - left) * 0.3) -
-      (home ? (top ? g.w / 2 : 19) : 0);
-    if (far < least) [best, least] = [how, far];
+  const offer = (place, far) => {
+    // Two places can be one spot. The first has it, whatever the last digit says.
+    if (far < least - 1e-6) [best, least] = [place, far];
+  };
+  for (const how of inBlock) {
+    const g = tabGeometry(state, room4tabs, how).get(id);
+    offer({ how }, top ? Math.abs(g.x + g.w / 2 - x) - g.w / 2 : Math.abs(g.y + 18 - y) + Math.abs(g.x - left) * 0.3 - 19);
   }
-  return best;
+  if (top) {
+    const chips = others.map((l) => (l.of ? chipWidth(l.of.name) : 0)),
+      weight = others.reduce((sum, l) => sum + l.count * fold(l), 0),
+      // Tabs get narrower with one more in the grid, or in a list that is open.
+      width = (pins, more) => {
+        const fixed = pins * 44 + (pins || kept ? 11 : 0) + others.reduce((sum, l, i) => sum + (l.of ? chips[i] + 2 : 0), 0) + blocks * 6;
+        return clamp((room4tabs - fixed) / Math.max(1, weight + more) - 2, 38, 190);
+      };
+    for (const place of grid.places) offer(place, Math.abs(place.at * 44 + 19 - x));
+    let edge = grid.count * 44, // what does not change with the width of a tab
+      tabs = 0, // and how many tabs come before
+      ruling = !!(grid.count || kept); // the line between pinned and loose
+    others.forEach((l, i) => {
+      if (ruling && !l.of?.pinned) {
+        ruling = false;
+        edge += 11;
+      }
+      const f = fold(l),
+        tw = width(grid.count, f),
+        head = edge + tabs * (tw + 2);
+      if (l.of) edge += chips[i] + 2;
+      const from = edge + tabs * (tw + 2);
+      for (const place of l.places)
+        offer(
+          place,
+          l.shut
+            ? Math.abs(head + chips[i] / 2 - x)
+            : Math.abs(from + place.at * (tw + 2) + l.gaps[place.at] * 3 + tw / 2 - x),
+        );
+      edge += l.gaps[l.count] * 3 * f;
+      tabs += l.count * f;
+    });
+    return best?.how;
+  }
+  const full = wide - 24,
+    tile = (full - 12) / 3,
+    end = (n) => (n || kept ? 60 : 38) + Math.ceil(n / 3) * 50;
+  if (pin && y < end(grid.count + 1))
+    for (const place of grid.places) {
+      const middle = (place.at % 3) * (tile + 6) + mix(38, tile, p) / 2;
+      offer(place, Math.hypot(middle - x, 60 + Math.floor(place.at / 3) * 50 + 18 - y));
+    }
+  let from = end(grid.count),
+    loose = false;
+  const free = !pin || y >= from;
+  for (const l of others) {
+    if (!loose && !l.of?.pinned) {
+      loose = true;
+      from += 38; // the button for a new tab
+    }
+    const head = from;
+    if (l.of) from += 38;
+    if (free)
+      for (const place of l.places)
+        offer(
+          place,
+          l.shut
+            ? Math.abs(head + 18 - y) + Math.abs(left) * 0.3
+            : Math.abs(from + place.at * 38 + l.gaps[place.at] * 4 + 18 - y) + Math.abs((l.of ? 14 : 0) - left) * 0.3,
+        );
+    from += (l.count * 38 + l.gaps[l.count] * 4 + (l.of && !l.count ? HINT : 0)) * fold(l);
+  }
+  return best?.how;
 }
+
+/* Most of a long list is out of sight. While it moves, only the rows that are or
+   were near the part that shows are drawn. The others wait in `stale` until all is
+   at rest, and then some of them are drawn in every frame. */
+const NEAR = 240, // how far beyond the edge a row is still drawn
+  SLICE = 80,
+  stale = new Set(),
+  sight = { top: 0, high: 0 }; // kept, because asking for it lays out the page
+let catching = false,
+  catcher = 0;
+function catchUp() {
+  catcher = 0;
+  if (stale.size && floeCurve.resting) {
+    catching = tabDirty = true;
+    drawNow();
+    catching = false;
+  }
+  if (stale.size && !catcher) catcher = requestAnimationFrame(catchUp);
+}
+$("scroll").addEventListener("scroll", (e) => {
+  sight.top = e.target.scrollTop;
+  if (!stale.size) return;
+  tabDirty = true;
+  drawNow();
+}, { passive: true });
+new ResizeObserver(([{ contentRect }]) => {
+  sight.high = contentRect.height;
+  if (!stale.size) return;
+  tabDirty = true;
+  drawLater();
+}).observe($("scroll"));
 
 let listKey = "",
   listSpace,
@@ -699,6 +863,7 @@ function renderTabs() {
     if (keep.has(id)) continue;
     if (naming?.id === id) naming.end(false);
     (c.folder ? heads : cells).delete(id);
+    stale.delete(c);
     folds.delete(id);
     clearTimeout(c.late);
     if (swap) c.n.remove();
@@ -864,9 +1029,22 @@ function drawTabs(p, wide, side) {
     put(h.hint, { opacity: g.empty ? f : 0, visibility: g.empty && f ? "visible" : "hidden" });
   };
   for (const [id, h] of heads) if (geometry.has(id)) paintHead(h, geometry.get(id));
+  // A row that was drawn in sight has to leave it as well.
+  const from = sight.top - NEAR - 38,
+    to = sight.top + sight.high + NEAR,
+    near = (y) => y > from && y < to;
+  let spare = SLICE;
   for (const [id, c] of cells) {
-    const g = geometry.get(id),
-      r = g && paintCell(c, g);
+    const g = geometry.get(id);
+    if (!g) continue;
+    const y = g.y + c.y.value;
+    if (!top && sight.high && c.drawnAt !== undefined && id !== state.active && !near(y) && !near(c.drawnAt)) {
+      if (!catching) stale.add(c);
+      if (!catching || !stale.has(c) || spare-- <= 0) continue;
+    }
+    stale.delete(c);
+    c.drawnAt = y;
+    const r = paintCell(c, g);
     if (r && id === state.active) {
       lit.at = { x: r.x + lit.x.value, y: r.y + lit.y.value, w: r.w + lit.w.value };
       const tall = Math.max(0,(!top && c.grid ? 44 : 36)+lit.bottom.value-lit.y.value),
@@ -879,6 +1057,7 @@ function drawTabs(p, wide, side) {
       });
     }
   }
+  if (stale.size && !catcher) catcher = requestAnimationFrame(catchUp);
   if (!cells.has(state.active)) put(lit.n, { opacity: 0 });
   for (const c of goners) (c.folder ? paintHead : paintCell)(c, c.last);
   for (const card of cards) {

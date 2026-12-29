@@ -48,6 +48,8 @@ pub struct Popups {
     /// Ids for the next of them. WebKit does not wait for the window to give one.
     #[cfg(target_os = "macos")]
     spare: RefCell<Vec<TabId>>,
+    #[cfg(target_os = "macos")]
+    pub dialogs: super::dialogs::Dialogs,
 }
 
 impl Popups {
@@ -63,11 +65,18 @@ impl Popups {
             opened: RefCell::default(),
             #[cfg(target_os = "macos")]
             spare: RefCell::default(),
+            #[cfg(target_os = "macos")]
+            dialogs: Default::default(),
         }
     }
 
     /// Close it now, or as soon as its download has ended.
     fn put_away(&self, popup: Popup) {
+        #[cfg(target_os = "macos")]
+        self.dialogs.forget(Origin {
+            tab: popup.opener,
+            popup: Some(popup.id),
+        });
         if self.desk.holds_popup(popup.id) {
             popup.native.hide();
             // WebView2 does not end a download whose window still waits for a page.
@@ -91,6 +100,27 @@ impl Popups {
     fn id(&self) -> u32 {
         self.next.set(self.next.get().wrapping_add(1));
         self.next.get()
+    }
+
+    /// Whether a page still waits to ask something. It may not sleep over that.
+    pub fn asks(&self, tab: TabId) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.dialogs.holds(tab);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = tab;
+            false
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn origin(&self, id: u32) -> Option<Origin> {
+        let open = self.open.borrow();
+        let popup = open.iter().find(|p| p.id == id)?;
+        Some(Origin {
+            tab: popup.opener,
+            popup: Some(id),
+        })
     }
 
     /// A tab must stay awake while a popup may still answer it.
@@ -185,7 +215,7 @@ fn fit(asked: &Features, url: &str, room: (f64, f64)) -> (f64, f64) {
 
 /// A popup has no address bar, so its title starts with the site. A long host
 /// keeps its end, which is the part that says who owns it.
-fn caption(url: &str, title: &str) -> String {
+pub(super) fn caption(url: &str, title: &str) -> String {
     let Some(url) = Url::parse(url).ok().filter(address::permitted) else {
         return "floe".into();
     };
@@ -222,6 +252,9 @@ fn dress<'a>(builder: WebViewBuilder<'a>, id: u32, proxy: &Proxy) -> WebViewBuil
         })
 }
 
+#[cfg(target_os = "macos")]
+#[cfg(test)]
+pub use native::Anchor;
 #[cfg(windows)]
 pub use native::{listen, open};
 #[cfg(target_os = "macos")]
@@ -230,11 +263,15 @@ pub use native::{owner, Host};
 #[cfg(target_os = "macos")]
 mod native {
     use super::*;
-    use crate::desktop::{page, platform};
+    use crate::desktop::{
+        dialogs::{site, Kind},
+        page, platform,
+    };
+    use block2::DynBlock;
     use objc2::{
         define_class, msg_send,
         rc::{Retained, Weak as WeakRef},
-        runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel},
+        runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel},
         sel, DefinedClass, MainThreadMarker, MainThreadOnly,
     };
     use objc2_app_kit::{
@@ -243,7 +280,7 @@ mod native {
     };
     use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
     use objc2_web_kit::{
-        WKNavigationAction, WKUIDelegate, WKUserContentController, WKWebView,
+        WKFrameInfo, WKNavigationAction, WKUIDelegate, WKUserContentController, WKWebView,
         WKWebViewConfiguration, WKWindowFeatures,
     };
     use std::{ptr::NonNull, rc::Weak};
@@ -279,6 +316,11 @@ mod native {
             while spare.len() < 4 {
                 spare.push(id());
             }
+        }
+        pub fn window(&self, id: u32) -> Option<Retained<NSWindow>> {
+            let open = self.open.borrow();
+            let popup = open.iter().find(|p| p.id == id)?;
+            Some(popup.native.window.clone())
         }
         pub fn opened(&self, id: TabId) -> Option<Opened> {
             let mut opened = self.opened.borrow_mut();
@@ -372,6 +414,51 @@ mod native {
             fn did_close(&self, _: &WKWebView) {
                 self.closed();
             }
+
+            // Without these WebKit answers for the user: no, and at once.
+            #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+            fn alert(
+                &self,
+                _: &WKWebView,
+                text: &NSString,
+                frame: &WKFrameInfo,
+                done: &DynBlock<dyn Fn()>,
+            ) {
+                let done = done.copy();
+                self.question(frame, Kind::Alert, text, move |_| done.call(()));
+            }
+
+            #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+            fn confirm(
+                &self,
+                _: &WKWebView,
+                text: &NSString,
+                frame: &WKFrameInfo,
+                done: &DynBlock<dyn Fn(Bool)>,
+            ) {
+                let done = done.copy();
+                self.question(frame, Kind::Confirm, text, move |answer| {
+                    done.call((Bool::new(answer.is_some()),));
+                });
+            }
+
+            #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+            fn prompt(
+                &self,
+                _: &WKWebView,
+                text: &NSString,
+                filled: Option<&NSString>,
+                frame: &WKFrameInfo,
+                done: &DynBlock<dyn Fn(*mut NSString)>,
+            ) {
+                let done = done.copy();
+                let filled = filled.map(|s| s.to_string()).unwrap_or_default();
+                self.question(frame, Kind::Prompt(filled), text, move |answer| {
+                    let answer = answer.map(|s| NSString::from_str(&s));
+                    let text = answer.as_ref().map_or(std::ptr::null(), Retained::as_ptr);
+                    done.call((text.cast_mut(),));
+                });
+            }
         }
 
         unsafe impl NSWindowDelegate for Host {
@@ -413,6 +500,30 @@ mod native {
                     .setJavaScriptCanOpenWindowsAutomatically(false);
             }
             Ok(host)
+        }
+
+        /// The shell shows it as soon as the page can be seen.
+        fn question(
+            &self,
+            frame: &WKFrameInfo,
+            kind: Kind,
+            text: &NSString,
+            reply: impl FnOnce(Option<String>) + 'static,
+        ) {
+            let me = self.ivars();
+            let Some(popups) = me.popups.upgrade() else {
+                return reply(None);
+            };
+            let from = Origin {
+                tab: me.opener,
+                popup: me.popup,
+            };
+            let origin = unsafe { frame.securityOrigin() };
+            let (scheme, host) = unsafe { (origin.protocol(), origin.host()) };
+            let site = site(&scheme.to_string(), &host.to_string());
+            if (popups.dialogs).ask(from, site, kind, &text.to_string(), reply) {
+                let _ = me.proxy.send_event(Event::Dialog);
+            }
         }
 
         /// The view is still on the stack here, so it goes on the next turn.
@@ -617,7 +728,7 @@ mod native {
         host.downcast_ref::<Host>()?.ivars().popup
     }
 
-    struct Anchor(Retained<NSView>);
+    pub struct Anchor(pub Retained<NSView>);
     impl HasWindowHandle for Anchor {
         fn window_handle(&self) -> std::result::Result<WindowHandle<'_>, HandleError> {
             let view = NonNull::from(&*self.0).cast();

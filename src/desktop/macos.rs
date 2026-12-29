@@ -1354,6 +1354,43 @@ pub fn delete_store(
     Ok(())
 }
 
+/// Erase cookies, site data and cache, and keep the store itself. `done` hears
+/// when WebKit has finished.
+pub fn clear_store(
+    _: &tao::window::Window,
+    _: &WebView,
+    id: Option<[u8; 16]>,
+    done: impl FnOnce(bool) + 'static,
+) -> Result<Option<WebView>> {
+    clear_data(id, done)?;
+    Ok(None)
+}
+
+pub(super) fn clear_data(id: Option<[u8; 16]>, done: impl FnOnce(bool) + 'static) -> Result<()> {
+    use objc2_foundation::{NSDate, NSUUID};
+    use objc2_web_kit::WKWebsiteDataStore;
+    let main = MainThreadMarker::new().ok_or("WebKit requires the main thread")?;
+    let done = std::cell::Cell::new(Some(done));
+    let finished = RcBlock::new(move || {
+        if let Some(done) = done.take() {
+            done(true);
+        }
+    });
+    // The caller has checked that this system can keep containers apart.
+    unsafe {
+        let store = match id {
+            Some(id) => WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::from_bytes(id), main),
+            None => WKWebsiteDataStore::defaultDataStore(main),
+        };
+        store.removeDataOfTypes_modifiedSince_completionHandler(
+            &WKWebsiteDataStore::allWebsiteDataTypes(main),
+            &NSDate::distantPast(),
+            &finished,
+        );
+    }
+    Ok(())
+}
+
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSAutoresizingMaskOptions, NSGlassEffectView, NSVisualEffectBlendingMode,

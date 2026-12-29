@@ -109,7 +109,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 
 // Called only under the profile lock. Move originals, including any legacy
 // bytes, without decoding or re-writing them. Never reuse an archive name.
-fn quarantine(
+pub(super) fn quarantine(
     root: &Path,
     reason: Recovery,
     confirm: &mut impl FnMut(&Recovery, &Path) -> bool,

@@ -1,0 +1,367 @@
+//! What a page gets from its delegates. WebKit only answers on the main thread,
+//! which `cargo test` keeps for itself, so `tests/mac_pages.rs` runs these. The
+//! window is never ordered in, and the views keep their data in memory or in a
+//! store that is made here and removed again.
+use super::*;
+use dialogs::canned::{Answer, ANSWERS, SEEN};
+use objc2::{rc::Retained, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSWindow, NSWindowStyleMask,
+};
+use objc2_foundation::{
+    NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSURL,
+};
+use tao::event_loop::{EventLoop, EventLoopBuilder};
+use wry::{WebViewBuilderExtDarwin, WebViewExtMacOS};
+
+const SITE: &str = "https://example.test/";
+
+/// A tab as the shell makes it, in a window that nobody sees.
+struct Stage {
+    // Declared first, so the view goes before its delegates and its window.
+    view: WebView,
+    _watch: downloads::Watch,
+    _host: Retained<popup::Host>,
+    popups: Rc<popup::Popups>,
+    route: Proxy,
+    window: Retained<NSWindow>,
+}
+
+impl Stage {
+    fn new(events: &EventLoop<Message>, store: Option<[u8; 16]>) -> Self {
+        let main = MainThreadMarker::new().unwrap();
+        let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(640., 480.));
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(main),
+                rect,
+                NSWindowStyleMask::Titled,
+                NSBackingStoreType::Buffered,
+                true,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        let route = Proxy {
+            shield: Rc::default(),
+            sender: events.create_proxy(),
+            // Nothing in here looks for a window by its id.
+            target: Rc::new(Cell::new(unsafe { WindowId::dummy() })),
+        };
+        let desk = Rc::new(downloads::Desk::default());
+        let popups = Rc::new(popup::Popups::new(desk.clone()));
+        let builder = WebViewBuilder::new().with_download_started_handler(|_, _| false);
+        let builder = match store {
+            Some(id) => builder.with_data_store_identifier(id),
+            None => builder.with_incognito(true),
+        };
+        let view = page(builder, 1, &route)
+            .build_as_child(&popup::Anchor(window.contentView().unwrap()))
+            .unwrap();
+        let host =
+            popup::Host::attach(&view, Rc::downgrade(&popups), route.clone(), 1, store, None)
+                .unwrap();
+        let from = downloads::Origin {
+            tab: 1,
+            popup: None,
+        };
+        let watch = downloads::listen(&view, &desk, route.clone(), from).unwrap();
+        Self {
+            view,
+            _watch: watch,
+            _host: host,
+            popups,
+            route,
+            window,
+        }
+    }
+
+    fn load(&self, html: &str) {
+        let site = NSURL::URLWithString(&NSString::from_str(SITE)).unwrap();
+        unsafe {
+            self.view
+                .webview()
+                .loadHTMLString_baseURL(&NSString::from_str(html), Some(&site))
+        };
+    }
+
+    /// What the shell does for a tab that can be seen.
+    fn show(&self) {
+        dialogs::next(&self.popups, &self.route, |_| Some(self.window.clone()));
+    }
+
+    /// What `script` comes to in the page. Empty while it cannot be asked.
+    fn ask(&self, script: &str) -> String {
+        let (tell, heard) = std::sync::mpsc::channel();
+        self.view
+            .evaluate_script_with_callback(script, move |s| drop(tell.send(s)))
+            .unwrap();
+        let mut answer = None;
+        wait(2., || {
+            answer = heard.try_recv().ok();
+            // No script runs while the page waits for an answer.
+            answer.is_some() || self.popups.asks(1)
+        });
+        answer.unwrap_or_default()
+    }
+
+    fn until(&self, script: &str) -> bool {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            if self.ask(script) == "true" {
+                return true;
+            }
+            wait(0.02, || false);
+        }
+        false
+    }
+}
+
+fn canned(answers: Vec<Answer>) {
+    ANSWERS.set(answers.into());
+    SEEN.take();
+}
+
+/// Let WebKit work until `done`, or for so many seconds.
+fn wait(seconds: f64, mut done: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs_f64(seconds);
+    while !done() {
+        if Instant::now() >= end {
+            return false;
+        }
+        let soon = NSDate::dateWithTimeIntervalSinceNow(0.01);
+        NSRunLoop::currentRunLoop().runMode_beforeDate(unsafe { NSDefaultRunLoopMode }, &soon);
+    }
+    true
+}
+
+/// Frames that a page fills by itself show up, as in any other browser.
+fn frames_made_by_the_page_are_shown(events: &EventLoop<Message>) {
+    let stage = Stage::new(events, None);
+    stage.load(
+        r#"<body><script>
+        window.seen = [];
+        onmessage = e => seen.push(e.data);
+        const say = name => `<script>parent.postMessage("${name}","*")<\/script>`;
+        const add = (name, how) => {
+          const f = document.createElement("iframe");
+          how(f, say(name));
+          document.body.append(f);
+        };
+        add("srcdoc", (f, html) => f.srcdoc = html);
+        add("sandbox", (f, html) => { f.sandbox = "allow-scripts"; f.srcdoc = html; });
+        add("data", (f, html) => f.src = "data:text/html," + encodeURIComponent(html));
+        add("blob", (f, html) => f.src = URL.createObjectURL(new Blob([html], { type: "text/html" })));
+        </script>"#,
+    );
+    stage.until("seen.length === 4");
+    let seen = stage.ask("seen.sort().join()");
+    assert_eq!(seen, r#""blob,data,sandbox,srcdoc""#);
+}
+
+/// A page of its own still has to come from the web. The address bar would show
+/// nothing that says who made it.
+fn only_frames_may_show_what_a_page_made(events: &EventLoop<Message>) {
+    let stage = Stage::new(events, None);
+    stage.load("<title>start</title><body>");
+    assert!(stage.until("document.title === 'start'"));
+    for script in [
+        "location.href = 'data:text/html,<title>other</title>'",
+        "location.href = URL.createObjectURL(new Blob(['<title>other</title>'], {type:'text/html'}))",
+        "location.href = 'http://example.test/'",
+        "location.href = 'file:///etc/hosts'",
+    ] {
+        stage.ask(&format!("{script}; 0"));
+        wait(0.3, || false);
+        assert_eq!(stage.ask("document.title"), r#""start""#, "{script}");
+    }
+}
+
+/// Show what the page asks, as the shell does while the tab can be seen.
+fn answer(stage: &Stage, until: &str) -> bool {
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        stage.show();
+        if !stage.popups.asks(1) && stage.ask(until) == "true" {
+            return true;
+        }
+        wait(0.02, || false);
+    }
+    false
+}
+
+/// `alert`, `confirm` and `prompt` wait for an answer and hand it to the page.
+fn a_page_hears_the_answer_to_its_questions(events: &EventLoop<Message>) {
+    let stage = Stage::new(events, None);
+    canned(vec![
+        Answer::Yes,
+        Answer::Yes,
+        Answer::No,
+        Answer::Yes,
+        Answer::Write("Grace"),
+        Answer::No,
+    ]);
+    stage.load(
+        r#"<body><script>
+        window.got = [];
+        got.push(alert("Saved"));
+        got.push(confirm("Delete it?"));
+        got.push(confirm("Delete it?"));
+        got.push(prompt("Your name?", "Ada"));
+        got.push(prompt("Your name?"));
+        got.push(prompt("Your name?", "Ada"));
+        window.done = true;
+        </script>"#,
+    );
+    assert!(answer(&stage, "window.done === true"));
+    assert_eq!(
+        stage.ask("JSON.stringify(got)"),
+        r#""[null,true,false,\"Ada\",\"Grace\",null]""#
+    );
+    let seen = SEEN.take();
+    let words: Vec<_> = seen.iter().map(|s| (&*s.title, &*s.text)).collect();
+    assert_eq!(words[0], ("example.test says", "Saved"));
+    assert_eq!(words[1], ("example.test says", "Delete it?"));
+    assert_eq!(words[3], ("example.test says", "Your name?"));
+    assert_eq!(seen[0].buttons, ["OK"]);
+    assert_eq!(seen[1].buttons, ["OK", "Cancel"]);
+    // Only a page that asks more than once can be told to stop.
+    assert_eq!(
+        seen.iter().map(|s| s.stop).collect::<Vec<_>>()[..2],
+        [false, true]
+    );
+}
+
+/// A page behind another one waits, and never speaks over it.
+fn a_question_waits_until_its_page_is_seen(events: &EventLoop<Message>) {
+    let stage = Stage::new(events, None);
+    canned(vec![Answer::Yes]);
+    stage.load("<body><script>window.got = confirm('Now?')</script>");
+    assert!(wait(5., || stage.popups.asks(1)));
+    wait(0.2, || false);
+    assert!(SEEN.take().is_empty());
+    assert!(answer(&stage, "got === true"));
+    assert_eq!(SEEN.take().len(), 1);
+}
+
+/// A page cannot hold the window with one question after another.
+fn a_page_can_be_kept_from_asking_again(events: &EventLoop<Message>) {
+    let stage = Stage::new(events, None);
+    canned(vec![Answer::Yes, Answer::Stop]);
+    stage.load(
+        "<body><script>let n = 0; while (n < 50 && confirm('Again?')) n++; window.done = true</script>",
+    );
+    assert!(answer(&stage, "window.done === true"));
+    assert_eq!(stage.ask("n"), "2");
+    assert_eq!(SEEN.take().len(), 2);
+}
+
+/// WebKit raises an exception when a question is never answered.
+fn closing_the_page_answers_what_is_open(events: &EventLoop<Message>) {
+    canned(vec![Answer::Leave]);
+    let stage = Stage::new(events, None);
+    stage.load("<body><script>alert('one')</script>");
+    assert!(wait(5., || stage.popups.asks(1)));
+    stage.show();
+    assert_eq!(SEEN.take().len(), 1);
+    // Another one of the same page still waits behind it.
+    let late = Rc::new(Cell::new(false));
+    let tell = late.clone();
+    let from = downloads::Origin {
+        tab: 1,
+        popup: None,
+    };
+    let tell = move |answer: Option<String>| tell.set(answer.is_none());
+    (stage.popups.dialogs).ask(from, "x".into(), dialogs::Kind::Confirm, "?", tell);
+    stage.show();
+    assert!(SEEN.take().is_empty(), "one at a time");
+    stage.popups.dialogs.forget(from);
+    assert!(late.get());
+    drop(stage);
+    dialogs::canned::drop_left();
+    wait(0.3, || false);
+}
+
+/// Cookies and storage go, and the store of another container keeps its own.
+fn clearing_erases_one_store(events: &EventLoop<Message>) {
+    let ids = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()].map(|id| *id.as_bytes());
+    let fill = "document.cookie = 'a=1; max-age=999; secure'; localStorage.a = 1; 0";
+    let look = "document.cookie + '|' + (localStorage.a || '')";
+    let has = |id| {
+        let stage = Stage::new(events, Some(id));
+        stage.load("<title>look</title>");
+        assert!(stage.until("document.title === 'look'"));
+        stage.ask(look)
+    };
+    for id in ids {
+        let stage = Stage::new(events, Some(id));
+        stage.load("<title>fill</title>");
+        assert!(stage.until("document.title === 'fill'"));
+        stage.ask(fill);
+        assert_eq!(stage.ask(look), r#""a=1|1""#);
+        // It is written a moment later.
+        wait(1., || false);
+    }
+    assert_eq!(has(ids[0]), r#""a=1|1""#);
+    let done = Rc::new(Cell::new(false));
+    let tell = done.clone();
+    macos::clear_data(Some(ids[0]), move |ok| tell.set(ok)).unwrap();
+    assert!(wait(20., || done.get()));
+    assert_eq!(has(ids[0]), r#""|""#);
+    assert_eq!(has(ids[1]), r#""a=1|1""#);
+    // Only the two stores that were made above.
+    let main = MainThreadMarker::new().unwrap();
+    for id in ids {
+        let gone = Rc::new(Cell::new(false));
+        let tell = gone.clone();
+        let done = block2::RcBlock::new(move |_: *mut objc2_foundation::NSError| tell.set(true));
+        wait(0.3, || false);
+        unsafe {
+            objc2_web_kit::WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(
+                &objc2_foundation::NSUUID::from_bytes(id),
+                &done,
+                main,
+            )
+        };
+        wait(5., || gone.get());
+    }
+}
+
+pub fn run() {
+    let main = MainThreadMarker::new().expect("run with harness = false");
+    let events = EventLoopBuilder::<Message>::with_user_event().build();
+    NSApplication::sharedApplication(main)
+        .setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    let only = std::env::args().nth(1).filter(|a| !a.starts_with('-'));
+    let mut failed = 0;
+    let mut passed = 0;
+    macro_rules! tests {
+        ($($name:ident),+ $(,)?) => {$(
+            if only.as_deref().is_none_or(|o| stringify!($name).contains(o)) {
+                let run = std::panic::AssertUnwindSafe(|| $name(&events));
+                let ok = std::panic::catch_unwind(run).is_ok();
+                println!("test {} ... {}", stringify!($name), if ok { "ok" } else { "FAILED" });
+                if ok { passed += 1 } else { failed += 1 }
+            }
+        )+};
+    }
+    tests!(
+        frames_made_by_the_page_are_shown,
+        only_frames_may_show_what_a_page_made,
+        a_page_hears_the_answer_to_its_questions,
+        a_question_waits_until_its_page_is_seen,
+        a_page_can_be_kept_from_asking_again,
+        closing_the_page_answers_what_is_open,
+        clearing_erases_one_store,
+    );
+    // WebKit makes a folder under the name of this program. Leave none behind.
+    let name = std::env::current_exe().unwrap();
+    let name = name.file_name().unwrap().to_string_lossy();
+    if let Some(home) = std::env::var_os("HOME").filter(|_| name.starts_with("mac_pages-")) {
+        for part in ["WebKit", "Caches", "HTTPStorages"] {
+            let made = std::path::Path::new(&home).join("Library").join(part);
+            let _ = std::fs::remove_dir_all(made.join(&*name));
+        }
+    }
+    println!("\ntest result: {passed} passed; {failed} failed\n");
+    std::process::exit(i32::from(failed > 0));
+}

@@ -181,3 +181,19 @@ fn oversized_legacy_database_keeps_its_sidecars_in_quarantine() {
         b"legacy"
     );
 }
+
+#[test]
+fn a_profile_that_is_open_elsewhere_is_told_apart_from_a_broken_one() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("profile.lock");
+    let other = fs::File::create_new(&path).unwrap();
+    other.try_lock().unwrap();
+    // Refused before the system credential store is asked for anything.
+    let error = Profile::unlock(root.path()).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    drop(other);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let error = Profile::unlock(root.path()).err().unwrap();
+    assert_ne!(error.kind(), io::ErrorKind::WouldBlock);
+}

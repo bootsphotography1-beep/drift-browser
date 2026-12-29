@@ -177,16 +177,13 @@ function materialAt(peeking,side) {
   }
   if (value!==lastPeek) send({peek:lastPeek=value});
 }
-let sceneryTimer, scenic = false;
+let scenic = false;
 function showScenery(on) {
   if (on === scenic) return;
   scenic = on;
   const scenery = $("scenery");
-  clearTimeout(sceneryTimer);
-
   scenery.classList.toggle("on",on);
   sky.show(on);
-  if (!on) sceneryTimer = setTimeout(sky.clear,reduced()?0:490);
 }
 /* ---------- panes ---------- */
 // Edges are left, top, right, bottom in slot units. 0 to 2 is the page area.
@@ -246,12 +243,13 @@ function fillView(v, quietly) {
     stay(settings);
     if (macBrowser) send("browserStatus");
     v.page = settings;
-    for (const f of ["work", "book", "pencil"]) needFont(f);
   }
   if (!v.page) return;
   v.n.append(v.page);
-  // Coming back starts at the top again, without a scroll event.
-  if (kind === "settings") follow();
+  // Coming back starts at the top again, without a scroll event. Nothing is
+  // measured for that: the page has no width yet, and all of it would be laid out
+  // twice while it comes in.
+  if (kind === "settings") atTop();
   if (kind === "start") arrive(v.page, quietly);
   else if (!quietly) enter(v.page.querySelector(".in"), 8, "pane");
 }
@@ -647,9 +645,14 @@ function drawPages(side, wide) {
         l = clamp(Math.round(b.l) - x, 0, W),
         u = clamp(Math.round(b.u) - y, 0, H),
         e = clamp(Math.round(Math.min(b.e, right)) - x, l, W),
-        d = clamp(Math.round(mix(Math.min(b.d, bottom), b.u, shut)) - y, u, H);
+        d = clamp(Math.round(mix(Math.min(b.d, bottom), b.u, shut)) - y, u, H),
+        // How far each edge goes along with the window's right and bottom edge. The
+        // host moves the page together with the window, long before this is heard.
+        [pl, pt, pr, pb] = values(v),
+        along = (at, mid) => +clamp(spot(at, mid.value / UNIT, 1)).toFixed(4);
       // A page that is folded up completely leaves no line behind.
-      const placed = { id: v.id, x, y, width: W, height: H, clip: shut > 0.998 ? [W, 0, 0, H] : [l, u, W - e, H - d], round };
+      const placed = { id: v.id, x, y, width: W, height: H, clip: shut > 0.998 ? [W, 0, 0, H] : [l, u, W - e, H - d], round,
+        span: [innerWidth, innerHeight, along(pl, splitX), along(pt, splitY), along(pr, splitX), along(pb, splitY)] };
       if (state.mac && held && !v.leaving && !gripping())
         placed.goal = [Math.round(size.w), Math.round(size.h), +wash.value.toFixed(3)];
       boxes.push(placed);

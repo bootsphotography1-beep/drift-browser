@@ -10,10 +10,17 @@ mod windows;
 use windows as platform;
 
 mod canvas;
+#[cfg(target_os = "macos")]
+mod dialogs;
 mod downloads;
+mod handoff;
 mod history;
 mod icons;
 mod import;
+// Run by `tests/mac_pages.rs`, which has the main thread. Unused elsewhere.
+#[cfg(all(test, target_os = "macos"))]
+#[allow(dead_code)]
+pub mod page_test;
 mod passwords;
 #[cfg_attr(windows, path = "windows_gust.rs")]
 #[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
@@ -94,6 +101,10 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tao::{
@@ -296,6 +307,8 @@ enum Command {
     MoveTab(TabId, u64),
     EditContainer(u64, String, String),
     DeleteContainer(u64),
+    /// History, cookies, site data and cache of one container.
+    ClearData(u64),
     Move,
     Resize(String),
     Minimize,
@@ -403,6 +416,10 @@ enum Event {
     Suggestions(search::Request, String),
     History(search::Request, String),
     SaveFailed,
+    /// A later launch of floe, with or without a link.
+    Link(Option<Url>),
+    /// The engine has erased the data of this container, or could not.
+    Cleared(u64, bool),
     Canvas(canvas::Reply),
     /// A download began, or it ended.
     Download(downloads::Origin, bool),
@@ -437,6 +454,9 @@ enum Event {
     /// WebKit has made the page of a new tab for another page.
     #[cfg(target_os = "macos")]
     Opened(TabId),
+    /// A page asks something, or it was answered.
+    #[cfg(target_os = "macos")]
+    Dialog,
     /// The page called `window.close()`.
     Shut(TabId),
 }
@@ -503,6 +523,45 @@ struct Placement {
     /// and only on macOS.
     #[serde(default)]
     goal: Option<[f64; 3]>,
+    /// The width and height of the window this was worked out for. Then how far
+    /// the left, top, right and bottom edge of the page go along when the window's
+    /// right and bottom edge move: 0 stays where it is, 1 goes all the way.
+    #[serde(default)]
+    span: Option<[f64; 6]>,
+}
+
+impl Placement {
+    /// The same place in a window of another size. The chrome says the exact
+    /// one a moment later, once it has laid itself out again.
+    fn follow(mut self, width: f64, height: f64) -> Self {
+        let Some([w, h, left, top, right, bottom]) = self.span else {
+            return self;
+        };
+        let (dx, dy) = (width - w, height - h);
+        // A window on a screen with a scale like 125% has no whole size, and the
+        // chrome rounds it. Then its own numbers are the right ones.
+        if dx.abs() < 2. && dy.abs() < 2. {
+            return self;
+        }
+        let b = &mut self.bounds;
+        let edge = |at: i32, by: f64| (f64::from(at) + by).round() as i32;
+        let x = edge(b.x, dx * left);
+        let y = edge(b.y, dy * top);
+        let far = edge(b.x.saturating_add_unsigned(b.width), dx * right);
+        let low = edge(b.y.saturating_add_unsigned(b.height), dy * bottom);
+        let width = far.saturating_sub(x).max(1) as u32;
+        // One that is folded up completely stays that way.
+        if b.clip[0] >= b.width {
+            b.clip[0] = width;
+        }
+        (b.x, b.y, b.width) = (x, y, width);
+        b.height = low.saturating_sub(y).max(1) as u32;
+        if let Some([w, h, _]) = &mut self.goal {
+            *w = (*w + dx * (right - left)).max(1.);
+            *h = (*h + dy * (bottom - top)).max(1.);
+        }
+        self
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -707,6 +766,9 @@ struct Shell {
     sound: Sound,
     icons: icons::Icons,
     placed: Vec<Placement>,
+    /// What the chrome asked for last. `placed` is the same for the window as it
+    /// is now.
+    asked: Vec<Placement>,
     setup: bool,
     prefs: Preferences,
     chosen: u32,
@@ -715,6 +777,19 @@ struct Shell {
     startup_url: Option<String>,
     /// The chrome has loaded and asked for its state.
     heard: bool,
+    clearing: Option<Clearing>,
+    /// This window is closing, so a later launch must open its own.
+    leaving: Arc<AtomicBool>,
+}
+
+/// While the data of a container is erased, none of its pages may run.
+struct Clearing {
+    workspace: u64,
+    since: Instant,
+    /// What floe itself keeps is gone.
+    clean: bool,
+    /// The engine needs a view of the profile that it erases.
+    _view: Option<WebView>,
 }
 
 /// An explicit launch address gets its own tab unless New Tab is already
@@ -901,10 +976,16 @@ impl Shell {
     /// Rectangles and visibility change together, so a swap never shows a
     /// gap and a new page never flashes at an old size. The chrome keeps a
     /// closing page in the list until it has glided away.
-    fn layout(&mut self, next: Vec<Placement>) -> Result<()> {
+    fn layout(&mut self, asked: Vec<Placement>) -> Result<()> {
+        // The window may have another size by now.
+        let next = self.followed(&asked);
+        self.asked = asked;
         let scale = self.window.scale_factor();
         let carried = self.opening();
-        for Placement { id, bounds, goal } in &next {
+        for Placement {
+            id, bounds, goal, ..
+        } in &next
+        {
             let seen = self.on_screen(*id);
             if let Some(page) = self.pages.get_mut(id) {
                 page.frame.place(&page.view, *bounds, scale, *goal)?;
@@ -945,11 +1026,44 @@ impl Shell {
         Ok(())
     }
 
+    fn followed(&self, asked: &[Placement]) -> Vec<Placement> {
+        let size = (self.window.inner_size()).to_logical::<f64>(self.window.scale_factor());
+        (asked.iter())
+            .map(|p| p.follow(size.width, size.height))
+            .collect()
+    }
+
+    /// The window has another size. Its pages go along in the same step, and not
+    /// only after the chrome has seen it, laid itself out and sent for them.
+    fn resized(&mut self) -> Result<()> {
+        self.chrome.set_bounds(window_bounds(&self.window))?;
+        // A minimized window has no size, and comes back with the one it had.
+        if !self.window.is_minimized() {
+            self.placed = self.followed(&self.asked);
+            let scale = self.window.scale_factor();
+            for Placement {
+                id, bounds, goal, ..
+            } in &self.placed
+            {
+                if let Some(page) = self.pages.get(id) {
+                    page.frame.place(&page.view, *bounds, scale, *goal)?;
+                }
+            }
+        }
+        let script = format!("window.maximized?.({})", self.window.is_maximized());
+        Ok(self.chrome.evaluate_script(&script)?)
+    }
+
     /// Let go of a page. One that still downloads stays, out of sight and empty.
     fn drop_page(&mut self, id: TabId) -> Result<()> {
         let Some(page) = self.pages.remove(&id) else {
             return Ok(());
         };
+        #[cfg(target_os = "macos")]
+        self.popups.dialogs.forget(downloads::Origin {
+            tab: id,
+            popup: None,
+        });
         if self.desk.holds(id) {
             platform::silence(&page.view);
             page.frame.show(&page.view, false)?;
@@ -1007,13 +1121,15 @@ impl Shell {
         self.model.tab(id).is_some() && self.model.current().tabs.iter().all(|t| t.id != id)
     }
 
-    /// An address from another application, or from a click on a link in one.
-    #[cfg(target_os = "macos")]
-    fn open(&mut self, url: Url) -> Result<()> {
-        let Some(url) = address::destination(url) else {
-            return Ok(());
-        };
-        self.model.new_tab(url.into());
+    /// An address from another application, from a click on a link in one or
+    /// from a second launch. Without one the window only comes forward.
+    fn open(&mut self, url: Option<Url>) -> Result<()> {
+        if let Some(url) = url {
+            let Some(url) = address::destination(url) else {
+                return Ok(());
+            };
+            self.model.new_tab(url.into());
+        }
         // Init syncs links delivered by application:openURLs: during launch.
         // Motion and Init can arrive in either order.
         if self.heard {
@@ -1024,6 +1140,58 @@ impl Shell {
             self.window.set_focus();
         }
         Ok(())
+    }
+
+    /// Forget what was done in a container. Its tabs, pins, saved passwords and
+    /// files stay. Its pages go first, or they would write it all back.
+    fn clear_data(&mut self, id: u64) -> Result<()> {
+        let Some(ws) = self.model.workspaces.iter().find(|w| w.id == id) else {
+            return Ok(());
+        };
+        if self.clearing.is_some() || (ws.profile.is_some() && !platform::containers(&self.chrome))
+        {
+            return Err("Browsing data cannot be cleared now".into());
+        }
+        let (profile, tabs) = (ws.profile, ws.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+        let imported = self.forget_imports(id, profile);
+        if imported.is_err() {
+            eprintln!("floe: imported history was not cleared");
+        }
+        self.closed.take_if(|(ws, _)| *ws == id);
+        self.popups.retain(|tab| !tabs.contains(&tab));
+        for tab in tabs {
+            self.drop_page(tab)?;
+            self.snapshots.remove(&tab);
+        }
+        let clean = self.search.forget(profile) && imported.is_ok();
+        let (sender, window) = (self.proxy.sender.clone(), self.window.id());
+        let view = platform::clear_store(&self.window, &self.chrome, profile, move |done| {
+            let _ = sender.send_event((window, Event::Cleared(id, done)));
+        });
+        let failed = view.is_err();
+        self.clearing = Some(Clearing {
+            workspace: id,
+            since: Instant::now(),
+            clean,
+            _view: view.unwrap_or_default(),
+        });
+        if failed {
+            return self.cleared(id, false);
+        }
+        self.sync()
+    }
+
+    fn cleared(&mut self, id: u64, erased: bool) -> Result<()> {
+        let Some(done) = self.clearing.take_if(|c| c.workspace == id) else {
+            return Ok(());
+        };
+        let script = if erased && done.clean {
+            "window.notice('Browsing data cleared.')"
+        } else {
+            "window.notice('Some browsing data could not be cleared. Try again.',8000)"
+        };
+        self.chrome.evaluate_script(script)?;
+        self.sync()
     }
 
     /// Whether a window or tab that this one opened may still answer it.
@@ -1107,7 +1275,13 @@ impl Shell {
     fn popup(&mut self, id: u32, news: popup::News) -> Result<()> {
         match news {
             popup::News::Title(title) => self.popups.describe(id, title),
-            popup::News::Page => self.popups.describe(id, String::new()),
+            popup::News::Page => {
+                #[cfg(target_os = "macos")]
+                if let Some(from) = self.popups.origin(id) {
+                    self.popups.dialogs.renew(from);
+                }
+                self.popups.describe(id, String::new());
+            }
             popup::News::Closed => {
                 if let Some(tab) = self.popups.close(id) {
                     if let Some(page) = self.pages.get(&tab).filter(|_| self.on_screen(tab)) {
@@ -1117,6 +1291,17 @@ impl Shell {
             }
         }
         Ok(())
+    }
+
+    /// Ask what a page wants to know, once its tab or its window can be seen.
+    #[cfg(target_os = "macos")]
+    fn dialogs(&self) {
+        use wry::WebViewExtMacOS;
+        dialogs::next(&self.popups, &self.proxy, |from| match from.popup {
+            Some(id) => self.popups.window(id),
+            None if self.setup || !self.visible().contains(&from.tab) => None,
+            None => self.chrome.webview().window(),
+        });
     }
 
     fn sleep_hidden(&mut self) -> bool {
@@ -1139,6 +1324,7 @@ impl Shell {
                         Url::parse(&tab.url).is_ok_and(|url| address::sensitive(&url))
                     })
                     || self.awaited(**id)
+                    || self.popups.asks(**id)
                     || self.sound.needs(**id)
                     || self.desk.holds(**id)
             })
@@ -1208,8 +1394,13 @@ impl Shell {
         if self.setup {
             return self.render();
         }
+        #[cfg(target_os = "macos")]
+        self.dialogs();
+        let here = self.model.current().id;
+        let cleared = (self.clearing.as_ref()).is_none_or(|c| c.workspace != here);
         for &id in self.model.panes() {
-            if !self.pages.contains_key(&id)
+            if cleared
+                && !self.pages.contains_key(&id)
                 && self
                     .model
                     .tab(id)
@@ -1510,6 +1701,7 @@ impl Shell {
         if self.transition.as_ref().is_some_and(|t| t.closing) {
             return true;
         }
+        self.leaving.store(true, Ordering::Relaxed);
         // The writer drains on drop. Never await a web process
         // here. A stalled renderer must not keep the window alive.
         self.desk.close();
@@ -1576,7 +1768,7 @@ impl Shell {
         platform::delete_store(&self.window, &self.chrome, profile, self.proxy.clone())?;
         self.model.remove_workspace(id);
         self.persist();
-        self.search.forget(profile);
+        self.search.forget(Some(profile));
         self.sync()?;
 
         Ok(())
@@ -1905,7 +2097,15 @@ impl Shell {
             }
             Command::Preferences(prefs) => {
                 let path = preferences::path().ok_or("No preferences directory")?;
-                preferences::save(&path, prefs)?;
+                if preferences::save(&path, prefs).is_err() {
+                    // Never hold anybody in the setup. It asks again next time.
+                    if !(self.setup && prefs.onboarded) {
+                        return Err("Preferences could not be saved".into());
+                    }
+                    self.chrome.evaluate_script(
+                        "window.notice('Your choices could not be saved. floe will ask again next time.',8000)",
+                    )?;
+                }
                 self.adopt(prefs)?;
                 if self.setup && prefs.onboarded {
                     self.setup = false;
@@ -1963,6 +2163,7 @@ impl Shell {
                     }
                 }
             }
+            Command::ClearData(id) => self.clear_data(id)?,
             Command::Minimize => self.window.set_minimized(true),
             Command::Maximize => self.window.set_maximized(!self.window.is_maximized()),
             Command::Move => {
@@ -2297,6 +2498,8 @@ impl Shell {
                     .evaluate_script("window.notice('Session changes could not be saved.')")?;
                 return Ok(());
             }
+            Event::Link(url) => return self.open(url),
+            Event::Cleared(id, clean) => return self.cleared(id, clean),
             Event::History(request, ref data) | Event::Suggestions(request, ref data) => {
                 let ws = self.model.current();
                 if !self.search.current(request)
@@ -2379,6 +2582,11 @@ impl Shell {
             }
             #[cfg(target_os = "macos")]
             Event::Opened(id) => return self.opened(id),
+            #[cfg(target_os = "macos")]
+            Event::Dialog => {
+                self.dialogs();
+                return Ok(());
+            }
             Event::Shut(id) => {
                 // Only a tab that a page opened. Others stay open.
                 let opener = self.pages.get(&id).and_then(|p| p.opener);
@@ -2416,6 +2624,13 @@ impl Shell {
             Event::Loaded(..) | Event::Page(_, Observation::Location)
         ) {
             self.expire_passwords(matches!(event, Event::Loaded(_, false)).then_some(id));
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(event, Event::Loaded(_, false)) {
+            self.popups.dialogs.renew(downloads::Origin {
+                tab: id,
+                popup: None,
+            });
         }
         let visible = self.visible().contains(&id);
         let on_screen = self.on_screen(id);
@@ -2645,6 +2860,7 @@ fn new_shell(
     target: &EventLoopWindowTarget<Message>,
     sender: EventLoopProxy<Message>,
     mut model: Browser,
+    prefs: Preferences,
     startup_url: Option<String>,
 ) -> Result<Shell> {
     let builder = WindowBuilder::new()
@@ -2691,9 +2907,6 @@ fn new_shell(
     trace("chrome view created");
     #[cfg(windows)]
     platform::shortcuts(&chrome, proxy.clone())?;
-    let prefs = preferences::path()
-        .map(|path| preferences::load_current(&path))
-        .unwrap_or_default();
     // Keep any stores from a newer OS intact, but never open their tabs
     // against the default profile on a host that cannot isolate them.
     if !platform::containers(&chrome) {
@@ -2731,6 +2944,7 @@ fn new_shell(
         sound: Sound::default(),
         idle: Idle::new(Duration::from_secs(120), 2),
         placed: Vec::new(),
+        asked: Vec::new(),
         prefs,
         chosen: 0,
         material,
@@ -2738,6 +2952,8 @@ fn new_shell(
         setup: !prefs.onboarded,
         startup_url,
         heard: false,
+        clearing: None,
+        leaving: Arc::default(),
     })
 }
 
@@ -2758,22 +2974,56 @@ mod profile_recovery;
 pub fn run() -> Result<()> {
     trace("main");
     let root = backdrop_folder().ok_or("No application storage")?;
-    let mut profile = Some(profile_recovery::open(&root)?);
+    let link = std::env::args()
+        .nth(1)
+        .and_then(|s| Url::parse(&s).ok())
+        .and_then(address::destination);
+    let opened = profile_recovery::open(&root, link.as_ref())
+        .inspect_err(|e| trace(&format!("profile not opened: {e:?}")))?;
+    let Some((opened, preflight)) = opened else {
+        trace("handed over");
+        return Ok(());
+    };
+    let mut profile = Some(opened);
+    let unreadable = |e: &dyn std::fmt::Debug| {
+        trace(&format!("profile not read: {e:?}"));
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("floe couldn't read your saved tabs")
+            .set_description(concat!(
+                "Another app may be using the file, or floe may not have access to its folder. ",
+                "Nothing was changed. Check the floe profile folder, then try again."
+            ))
+            .show();
+    };
+    let (model, prefs) = profile_recovery::load_startup(
+        &root,
+        profile.as_deref().expect("profile just opened"),
+        preflight,
+    )
+    .inspect_err(|e| {
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            unreadable(e);
+        }
+    })?;
+    trace("session loaded");
     #[cfg(target_os = "macos")]
     {
-        platform::migrate_webkit()?;
+        platform::migrate_webkit().inspect_err(|e| unreadable(e))?;
         platform::plain_pictures();
     }
     let events = EventLoopBuilder::<Message>::with_user_event().build();
-    let startup = std::env::args()
-        .nth(1)
-        .and_then(|s| Url::parse(&s).ok())
-        .and_then(address::destination)
-        .map(String::from);
-    let model = session::load()?;
-    trace("session loaded");
-    let mut first = new_shell(&events, events.create_proxy(), model, startup)?;
+    let startup = link.map(String::from);
+    let mut first = new_shell(&events, events.create_proxy(), model, prefs, startup)?;
     trace("shell prepared");
+    let (sender, window) = (events.create_proxy(), first.window.id());
+    let leaving = first.leaving.clone();
+    let listening = handoff::listen(&root, move |url| {
+        !leaving.load(Ordering::Relaxed) && sender.send_event((window, Event::Link(url))).is_ok()
+    });
+    if listening.is_err() {
+        eprintln!("floe: later launches cannot be heard");
+    }
     first.launch()?;
     #[cfg(target_os = "macos")]
     let shortcuts = first.proxy.for_window(first.window.id());
@@ -2824,6 +3074,13 @@ pub fn run() -> Result<()> {
                             Some(_) => {}
                         }
                     }
+                }
+                // An engine that never answers must not keep the pages away.
+                if let Some(late) = (shell.clearing.as_ref())
+                    .filter(|c| c.since.elapsed() >= Duration::from_secs(20))
+                    .map(|c| c.workspace)
+                {
+                    let _ = shell.cleared(late, false);
                 }
                 if shell.sleep_hidden() || settled {
                     let _ = shell.render();
@@ -2907,7 +3164,7 @@ pub fn run() -> Result<()> {
                 };
                 if let Some(shell) = id.and_then(|id| shells.get_mut(&id)) {
                     for url in urls {
-                        if shell.open(url).is_err() {
+                        if shell.open(Some(url)).is_err() {
                             eprintln!("floe: action failed");
                         }
                     }
@@ -2924,10 +3181,8 @@ pub fn run() -> Result<()> {
                 event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
                 ..
             } => {
-                if let Some(shell) = shells.get(&window_id) {
-                    let _ = shell.chrome.set_bounds(window_bounds(&shell.window));
-                    let script = format!("window.maximized?.({})", shell.window.is_maximized());
-                    let _ = shell.chrome.evaluate_script(&script);
+                if let Some(shell) = shells.get_mut(&window_id) {
+                    let _ = shell.resized();
                 }
             }
             TaoEvent::UserEvent((window_id, event)) => {
@@ -2971,6 +3226,21 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_names_one_container_and_nothing_more() {
+        assert!(matches!(
+            serde_json::from_str::<Command>(r#"{"clearData":3}"#),
+            Ok(Command::ClearData(3))
+        ));
+        for input in [
+            r#""clearData""#,
+            r#"{"clearData":"all"}"#,
+            r#"{"clearData":[1,2]}"#,
+        ] {
+            assert!(serde_json::from_str::<Command>(input).is_err());
+        }
+    }
 
     #[test]
     fn launch_reuses_new_tab_but_preserves_a_restored_split_and_profile() {
@@ -3140,6 +3410,53 @@ mod tests {
             serde_json::from_str(r#"{"slab":[8,8,648,260,16,1]}"#),
             Ok(Command::Slab([8., _, _, _, 16., 1.]))
         ));
+    }
+
+    #[test]
+    fn a_page_goes_along_when_the_window_changes_its_size() {
+        // A split at 32%, 256 px beside a sidebar and 8 px from the other edges.
+        let Ok(Command::Layout(next)) = serde_json::from_str(
+            r#"{"layout":[
+                {"id":1,"x":256,"y":8,"width":264,"height":784,"span":[1100,800,0,0,0.32,1]},
+                {"id":2,"x":528,"y":8,"width":564,"height":784,"span":[1100,800,0.32,0,1,1],"goal":[564,784,0.5]},
+                {"id":3,"x":256,"y":8,"width":836,"height":784,"clip":[836,0,0,784],"span":[1100,800,0,0,1,1]},
+                {"id":4,"x":256,"y":8,"width":836,"height":784}]}"#,
+        ) else {
+            panic!("layout did not parse");
+        };
+        let at = |p: Placement| {
+            let b = p.bounds;
+            (b.x, b.y, b.width, b.height)
+        };
+        let [left, right, shut, plain] = next[..] else {
+            panic!("four pages")
+        };
+        for (w, h) in [(900., 700.), (1400., 1000.)] {
+            let (a, b) = (left.follow(w, h), right.follow(w, h));
+            // The outer edges keep their distance, and so do the two in the middle.
+            assert_eq!((a.bounds.x, a.bounds.y), (256, 8));
+            assert_eq!(b.bounds.x + b.bounds.width as i32, w as i32 - 8);
+            assert_eq!(b.bounds.y + b.bounds.height as i32, h as i32 - 8);
+            assert_eq!(b.bounds.x - (a.bounds.x + a.bounds.width as i32), 8);
+            let goal = b.goal.unwrap();
+            assert!((goal[0] - f64::from(b.bounds.width)).abs() <= 1.);
+            assert_eq!(goal[2], 0.5);
+            let gone = shut.follow(w, h).bounds;
+            assert_eq!(gone.clip[0], gone.width);
+            assert_eq!(at(plain.follow(w, h)), at(plain));
+        }
+        // What the chrome worked out for this very window is taken as it is.
+        assert_eq!(at(right.follow(1100., 800.)), at(right));
+        assert_eq!(at(right.follow(1100.8, 799.2)), at(right));
+        // Always from what was asked for, so nothing adds up along the way.
+        let (mut w, mut last) = (1100., right);
+        while w > 700. {
+            w -= 7.;
+            last = right.follow(w, 800.);
+        }
+        assert_eq!(last.bounds.x + last.bounds.width as i32, w as i32 - 8);
+        // Smaller than the space around it, a page still has a size.
+        assert_eq!(left.follow(10., 3.).bounds.height, 1);
     }
 
     #[test]

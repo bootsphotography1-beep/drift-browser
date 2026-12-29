@@ -242,6 +242,16 @@ impl Store {
         self.journal()?.has_logins()
     }
 
+    /// Erase the imported pages. Saved logins and their journal have a file of their own.
+    pub(super) fn forget_history(&self) -> Result<()> {
+        let mut cache = HISTORY.lock().unwrap();
+        cache.take_if(|(path, _)| path == &self.path);
+        match fs::remove_file(&self.path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => Ok(result?),
+        }
+    }
+
     pub(super) fn remove(&self, proof: Option<&Verified>) -> Result<()> {
         let mut index = self.journal()?;
         if index.has_logins()? {

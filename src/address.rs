@@ -13,6 +13,23 @@ fn loopback(url: &Url) -> bool {
     matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
 }
 
+/// Whether a frame inside a page may show `url`.
+pub fn embeddable(url: &str) -> bool {
+    let Ok(url) = Url::parse(url) else {
+        return false;
+    };
+    match url.scheme() {
+        "about" => matches!(url.path(), "blank" | "srcdoc"),
+        "data" => true,
+        // Made by a page that could be shown itself, or by a sandboxed one.
+        "blob" => {
+            url.path().starts_with("null/")
+                || Url::parse(url.path()).is_ok_and(|maker| permitted(&maker))
+        }
+        _ => permitted(&url),
+    }
+}
+
 /// Upgrade only destinations supplied directly to floe. Engine requests (including
 /// POSTs and redirects) are refused in place, never replayed by the host.
 pub fn destination(mut url: Url) -> Option<Url> {
@@ -154,6 +171,41 @@ mod tests {
                 destination(Url::parse(input).unwrap()).unwrap().as_str(),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn frames_may_also_show_what_their_own_page_made() {
+        for text in [
+            "https://example.org/embed",
+            "http://127.0.0.1:8000/",
+            "about:blank",
+            "about:srcdoc",
+            "about:srcdoc#part",
+            "data:text/html,test",
+            "blob:https://example.org/id",
+            "blob:null/id",
+        ] {
+            assert!(embeddable(text), "{text}");
+            // Never as a page of its own, where it would look like a site.
+            assert!(
+                text.starts_with("http") || !permitted(&Url::parse(text).unwrap()),
+                "{text}"
+            );
+        }
+        for text in [
+            "http://example.org/",
+            "https://user@example.org/",
+            "file:///tmp/test.html",
+            "blob:file:///id",
+            "blob:http://example.org/id",
+            "javascript:alert(1)",
+            "about:config",
+            "floe:settings",
+            "itms-apps://example.org",
+            "",
+        ] {
+            assert!(!embeddable(text), "{text}");
         }
     }
 

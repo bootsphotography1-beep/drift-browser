@@ -221,10 +221,15 @@ button svg:not(.dab),
 }
 #message {
   position: absolute;
-  z-index: 6;
+  /* Over the setup, which can be all there is after a loss. */
+  z-index: 61;
   top: 7px;
   left: 50%;
+  width: max-content;
+  max-width: calc(100vw - 32px);
   padding: 7px 14px;
+  text-align: center;
+  text-wrap: balance;
   background: var(--raised);
   border-radius: 10px;
   box-shadow: 0 0 0 var(--hair) var(--stroke), 0 1px 6px var(--shadow);
@@ -361,6 +366,8 @@ body:not(.top) #scroll {
   border-radius: 8px;
   height: 36px;
   min-width: 0;
+  /* A row that is out of sight costs nothing while a long list moves. */
+  content-visibility: auto;
   transition: background-color 140ms var(--ease-s);
 }
 .tab.active {
