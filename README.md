@@ -93,7 +93,7 @@ Split View tiles pages side by side inside the floe window. Press ⌘/Ctrl + D, 
 
 floe unloads eligible hidden tabs after two minutes or when more than two are hidden. The command palette labels sleeping tabs. The [built-in blocker](assets/blocklist.txt) checks third-party ads and trackers locally. No filter updates or remote lookups are needed. The address-bar shield shows this session's blocked requests. Click it to pause or resume on the exact host. Reload to retry content already blocked. **Settings → Security** turns blocking on or off across sites. Common sign-in services are exempt. Pausing leaves cleartext protection in place.
 
-Passkeys use Windows Hello on Windows. On macOS, open **Passkey help** from the address bar on sign-in pages or press ⌘K and search for it. An ad hoc build lacks [Apple's browser entitlement](docs/architecture.md#edit-keys-and-passkeys-on-macos). Choose another sign-in method to stay in floe, or open Safari and start again from the original website. Your session stays in its own browser.
+Passkeys use Windows Hello on Windows. On macOS they need [Apple's browser entitlement](docs/architecture.md#edit-keys-and-passkeys-on-macos), which floe does not have yet. When a page asks for a passkey, the **Passkey help** chip in the address bar opens into an offer: **Sign in with Safari** opens the page there. The sign-in stays in Safari and does not carry back to floe. Passwords, your password manager and other two-factor methods work in floe as usual. The chip is there on common sign-in pages, and ⌘K finds it on any website.
 
 ## Artwork
 

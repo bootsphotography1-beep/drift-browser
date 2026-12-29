@@ -4,7 +4,6 @@
 // queue of the app itself. So they take the way of a real key from there on, also
 // the way back from WebKit when a page has no use for one.
 #import "macos-probe.h"
-#import "macos-keychain.h"
 
 // The app never becomes active, so the window with the keyboard is named here.
 // Paste reads a pasteboard of this run and not the one of whoever uses the Mac.

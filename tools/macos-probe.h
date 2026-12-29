@@ -1,7 +1,64 @@
 // What the probes in this folder share: waiting, scripts, views and real presses.
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#import <Security/Security.h>
 #import <objc/runtime.h>
+
+// floe keeps the key of its profile in the login Keychain. A probe has a home
+// of its own without one, so it answers these calls itself and keeps the test key
+// in that home, for a second start. The Keychain of whoever uses this Mac is never opened.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static NSString *secretFile(void) {
+    return [NSProcessInfo.processInfo.environment[@"HOME"] stringByAppendingPathComponent:@"probe-secrets.plist"];
+}
+static NSMutableDictionary<NSString *, NSData *> *secrets(void) {
+    static NSMutableDictionary *all; static dispatch_once_t once;
+    dispatch_once(&once, ^{ all = [NSMutableDictionary dictionaryWithContentsOfFile:secretFile()] ?: [NSMutableDictionary new]; });
+    return all;
+}
+static OSStatus keep(NSString *name, NSData *secret) {
+    @synchronized (secrets()) {
+        secrets()[name] = secret;
+        return [secrets() writeToFile:secretFile() atomically:YES] ? errSecSuccess : errSecIO;
+    }
+}
+static NSString *secretName(UInt32 s, const char *service, UInt32 a, const char *account) {
+    return [NSString stringWithFormat:@"%.*s/%.*s", (int)s, service, (int)a, account];
+}
+static OSStatus probeDefault(SecPreferencesDomain domain, SecKeychainRef *keychain) {
+    *keychain = (SecKeychainRef)CFBridgingRetain([NSMutableString stringWithString:@"probe"]);
+    return errSecSuccess;
+}
+static OSStatus probeFind(CFTypeRef from, UInt32 s, const char *service, UInt32 a, const char *account,
+                          UInt32 *length, void **data, SecKeychainItemRef *item) {
+    @synchronized (secrets()) {
+        NSString *name = secretName(s, service, a, account);
+        NSData *secret = secrets()[name];
+        if (!secret) return errSecItemNotFound;
+        if (length) *length = (UInt32)secret.length;
+        if (data) { *data = malloc(secret.length + 1); memcpy(*data, secret.bytes, secret.length); }
+        if (item) *item = (SecKeychainItemRef)CFBridgingRetain([name mutableCopy]);
+        return errSecSuccess;
+    }
+}
+static OSStatus probeAdd(SecKeychainRef to, UInt32 s, const char *service, UInt32 a, const char *account,
+                         UInt32 length, const void *data, SecKeychainItemRef *item) {
+    return keep(secretName(s, service, a, account), [NSData dataWithBytes:data length:length]);
+}
+static OSStatus probeChange(SecKeychainItemRef item, const SecKeychainAttributeList *list, UInt32 length, const void *data) {
+    return keep([(__bridge NSString *)item copy], [NSData dataWithBytes:data length:length]);
+}
+static OSStatus probeDelete(SecKeychainItemRef item) {
+    return keep([(__bridge NSString *)item copy], nil);
+}
+static OSStatus probeFree(SecKeychainAttributeList *list, void *data) { free(data); return errSecSuccess; }
+__attribute__((used, section("__DATA,__interpose"))) static const struct { const void *with, *instead; } keychain[] = {
+    {probeDefault, SecKeychainCopyDomainDefault}, {probeFind, SecKeychainFindGenericPassword},
+    {probeAdd, SecKeychainAddGenericPassword}, {probeChange, SecKeychainItemModifyAttributesAndData},
+    {probeDelete, SecKeychainItemDelete}, {probeFree, SecKeychainItemFreeContent},
+};
+#pragma clang diagnostic pop
 
 static NSWindow *mainWindow;
 static NSString *port;

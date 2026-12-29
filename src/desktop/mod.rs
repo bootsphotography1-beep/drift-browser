@@ -239,8 +239,15 @@ impl std::fmt::Debug for Command {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
+    /// Explain passkeys for the page in front, and offer Safari.
     #[cfg(target_os = "macos")]
     Passkeys,
+    #[cfg(target_os = "macos")]
+    DismissPasskeys(TabId),
+    /// Finish signing in to the page of this tab in Safari. The address is the
+    /// view's own, never one that comes with the command.
+    #[cfg(target_os = "macos")]
+    Safari(TabId),
     Password(passwords::Action),
     DetectBrowsers,
     Import(u64, import::Source),
@@ -406,6 +413,9 @@ fn shortcut(c: char) -> Option<Command> {
 enum Observation {
     Focus,
     Location,
+    /// The page asked for a passkey, which this build may not be able to use.
+    #[cfg(target_os = "macos")]
+    Passkey,
     /// Whether this document can still answer its opener.
     Interactive(bool),
     /// The page has drawn itself for the first time.
@@ -418,6 +428,22 @@ enum Observation {
     Scroll(u32),
 }
 
+/// How far the offer to sign in with Safari has come on a page.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Passkey {
+    #[default]
+    None,
+    Offered,
+    /// Put away by hand. The page cannot bring it back.
+    Dismissed,
+    Sent,
+    /// Safari got the front page, because the address held something private.
+    SentHome,
+    Failed,
+}
+
 impl std::fmt::Debug for Event {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Event(redacted)")
@@ -427,6 +453,9 @@ impl std::fmt::Debug for Event {
 enum Event {
     #[cfg(target_os = "macos")]
     BrowserChanged(bool),
+    /// What became of handing this tab's page to Safari.
+    #[cfg(target_os = "macos")]
+    Safari(TabId, Passkey),
     Browsers(Vec<import::Profile>),
     Login(TabId, Box<passwords::Form>),
     Verified(uuid::Uuid, bool),
@@ -633,6 +662,8 @@ struct Page {
     asked: bool,
     dirty: bool,
     playing: bool,
+    #[cfg(target_os = "macos")]
+    passkey: Passkey,
     scroll: u32,
     restore: Option<Snapshot>,
 }
@@ -670,6 +701,8 @@ impl Page {
             asked: false,
             dirty: false,
             playing: false,
+            #[cfg(target_os = "macos")]
+            passkey: Passkey::None,
             scroll: 0,
             restore: None,
         })
@@ -723,6 +756,8 @@ impl Page {
 fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBuilder<'a> {
     let channel = uuid::Uuid::new_v4().simple().to_string();
     let (title, load, page) = (route.clone(), route.clone(), route.clone());
+    #[cfg(target_os = "macos")]
+    let builder = platform::watch_passkeys(builder);
     builder
         .with_visible(false)
         .with_focused(false)
@@ -850,6 +885,39 @@ fn startup_tab(model: &mut Browser) -> TabId {
 impl Shell {
     // History changes need not load a document. Read the native view on
     // selection too, including engines without the Navigation API.
+    #[cfg(target_os = "macos")]
+    fn passkey(&mut self, id: TabId, now: Passkey) -> Result<()> {
+        if let Some(page) = self.pages.get_mut(&id).filter(|p| p.passkey != now) {
+            page.passkey = now;
+            self.render_page(id)?;
+        }
+        Ok(())
+    }
+
+    /// Only a click in the chrome gets here, and only for the tab in front.
+    /// Safari gets an address and nothing else: no cookies, no request, no form.
+    #[cfg(target_os = "macos")]
+    fn open_in_safari(&mut self, id: TabId) -> Result<()> {
+        if self.model.current().active != id {
+            return Ok(());
+        }
+        let shown = self.pages.get(&id).and_then(|p| platform::shown(&p.view));
+        let shown = shown.and_then(|url| Url::parse(&url).ok());
+        let target = shown.as_ref().and_then(address::handoff);
+        let (Some(shown), Some(target)) = (shown, target) else {
+            return self.passkey(id, Passkey::Failed);
+        };
+        let sent = if shown == target {
+            Passkey::Sent
+        } else {
+            Passkey::SentHome
+        };
+        platform::open_in_safari(&target, &self.proxy, move |opened| {
+            Event::Safari(id, if opened { sent } else { Passkey::Failed })
+        });
+        Ok(())
+    }
+
     fn refresh_url(&mut self, id: TabId) -> bool {
         let (Some(page), Some(tab)) = (self.pages.get(&id), self.model.tab_mut(id)) else {
             return false;
@@ -1517,7 +1585,8 @@ impl Shell {
             Some(p) if p.blank && t.url == BLANK => "about:blank#page",
             _ => &t.url,
         };
-        json!({
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut tab = json!({
             "id": t.id, "title": t.title, "url": url, "pinned": t.pinned,
             "folder": t.folder, "saved": t.saved,
             "icon": self.icons.key(t.id, &t.url),
@@ -1525,7 +1594,12 @@ impl Shell {
             "going": page.is_some_and(|p| p.going),
             "fresh": page.is_some_and(|p| !p.settled),
             "asleep": page.is_none() && web
-        })
+        });
+        #[cfg(target_os = "macos")]
+        {
+            tab["passkey"] = json!(page.map(|p| p.passkey).unwrap_or_default());
+        }
+        tab
     }
 
     // The tab list is unchanged during a document load. Send only the
@@ -1573,7 +1647,8 @@ impl Shell {
                 "title": tab.title, "url": tab.url, "icon": self.icons.key(now.id, &tab.url),
             }))
         });
-        json!({
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut state = json!({
             "shield": self.shield_state(),
             "sound": sound,
             "canRestore": self.closed.as_ref().is_some_and(|(id,_,_)| *id==ws.id),
@@ -1588,7 +1663,12 @@ impl Shell {
             "maximized": self.window.is_maximized(),
             "spaces": self.model.workspaces.iter().filter(|s|supported || s.profile.is_none()).map(|s| json!([s.id, s.name, s.color, s.tabs.len()])).collect::<Vec<_>>(),
             "tabs": tabs(ws),
-        })
+        });
+        #[cfg(target_os = "macos")]
+        {
+            state["passkeys"] = json!(platform::passkeys());
+        }
+        state
     }
 
     fn render(&self) -> Result<()> {
@@ -1994,7 +2074,14 @@ impl Shell {
         }
         match command {
             #[cfg(target_os = "macos")]
-            Command::Passkeys => platform::passkey_help(&self.chrome)?,
+            Command::Passkeys => {
+                platform::ask_for_passkeys();
+                self.passkey(self.model.current().active, Passkey::Offered)?;
+            }
+            #[cfg(target_os = "macos")]
+            Command::DismissPasskeys(id) => self.passkey(id, Passkey::Dismissed)?,
+            #[cfg(target_os = "macos")]
+            Command::Safari(id) => self.open_in_safari(id)?,
             Command::Password(action) => return self.password_action(action),
             Command::Import(id, import::Source::Passwords) => return self.verify_import(id),
             Command::DetectBrowsers => self.detect_browsers()?,
@@ -2759,7 +2846,18 @@ impl Shell {
             | Event::Stopped(id, _) => id,
             #[cfg(windows)]
             Event::Begun(id) => id,
+            #[cfg(target_os = "macos")]
+            Event::Safari(id, now) => return self.passkey(id, now),
         };
+        #[cfg(target_os = "macos")]
+        if matches!(event, Event::Page(_, Observation::Passkey)) {
+            // A page can only ask once. What it is told about is decided here.
+            let quiet = (self.pages.get(&id)).is_none_or(|p| p.passkey != Passkey::None);
+            if quiet || !platform::passkeys().blocked() {
+                return Ok(());
+            }
+            return self.passkey(id, Passkey::Offered);
+        }
         if matches!(
             event,
             Event::Loaded(..) | Event::Page(_, Observation::Location)
@@ -2951,6 +3049,10 @@ impl Shell {
                     page.scroll = 0;
                     page.playing = false;
                     page.dirty = false;
+                    #[cfg(target_os = "macos")]
+                    {
+                        page.passkey = Passkey::None;
+                    }
                     self.sound.release(id);
                     if page.ears.is_none() {
                         self.sound.hear(id, false);
@@ -3590,16 +3692,43 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "macos")]
-    fn passkey_help_is_chrome_only_and_accepts_no_destination() {
-        let body = r#"channel:"passkeys""#;
+    fn the_safari_handoff_is_chrome_only_and_accepts_no_destination() {
+        for (sent, known) in [
+            (r#""passkeys""#, true),
+            (r#"{"safari":4}"#, true),
+            (r#"{"dismissPasskeys":4}"#, true),
+            (r#"{"passkeys":"https://example.org/"}"#, false),
+            (r#"{"safari":"https://example.org/"}"#, false),
+            (r#"{"safari":[4,"https://example.org/"]}"#, false),
+            (r#"{"safari":{"id":4,"url":"file:///etc/hosts"}}"#, false),
+        ] {
+            let body = format!("channel:{sent}");
+            assert_eq!(
+                chrome_command(BLANK, &body, "channel").is_some(),
+                known,
+                "{sent}"
+            );
+            // Not from a page, and not without the key of this window.
+            assert!(chrome_command("https://auth.openai.com/", &body, "channel").is_none());
+            assert!(chrome_command(BLANK, &body, "other").is_none());
+            assert!(serde_json::from_str::<Observation>(sent).is_err(), "{sent}");
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_page_that_wants_a_passkey_can_say_nothing_else() {
         assert!(matches!(
-            chrome_command(BLANK, body, "channel"),
-            Some(Command::Passkeys)
+            serde_json::from_str(r#""passkey""#),
+            Ok(Observation::Passkey)
         ));
-        assert!(chrome_command("https://auth.openai.com/", body, "channel").is_none());
-        assert!(chrome_command(BLANK, body, "other").is_none());
-        assert!(serde_json::from_str::<Observation>(r#""passkeys""#).is_err());
-        assert!(serde_json::from_str::<Command>(r#"{"passkeys":"https://example.org/"}"#).is_err());
+        for more in [
+            r#"{"passkey":"https://example.org/"}"#,
+            r#"{"passkey":{"challenge":[1,2]}}"#,
+            r#"{"passkey":true}"#,
+        ] {
+            assert!(serde_json::from_str::<Observation>(more).is_err(), "{more}");
+        }
     }
 
     #[test]

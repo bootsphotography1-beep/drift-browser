@@ -701,24 +701,39 @@ fn answer(chrome: &WebView) -> Result<()> {
 // credentials. Its state must never decide which DOM APIs a page can call.
 const PASSKEYS: &str = "com.apple.developer.web-browser.public-key-credential";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Access {
-    Unprovisioned,
-    Unavailable,
+/// Whether pages in floe can use the passkeys of this Mac.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Access {
+    /// This build has no entitlement, or macOS cannot tell.
+    Unsupported,
     Authorized,
     Denied,
     Undecided,
 }
 
-fn request_passkey_access() -> Access {
+impl Access {
+    /// A ceremony is certain to fail. While macOS still asks, it is not.
+    pub fn blocked(self) -> bool {
+        matches!(self, Self::Unsupported | Self::Denied)
+    }
+}
+
+pub fn passkeys() -> Access {
+    passkey_access(false)
+}
+
+fn passkey_access(ask: bool) -> Access {
     use objc2::runtime::AnyClass;
     #[link(name = "AuthenticationServices", kind = "framework")]
     extern "C" {}
-    if !entitled(PASSKEYS) {
-        return Access::Unprovisioned;
+    // The signature of a running app does not change.
+    static ENTITLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !ENTITLED.get_or_init(|| entitled(PASSKEYS)) {
+        return Access::Unsupported;
     }
     let Some(class) = AnyClass::get(c"ASAuthorizationWebBrowserPublicKeyCredentialManager") else {
-        return Access::Unavailable;
+        return Access::Unsupported;
     };
     // ASAuthorizationWebBrowserPublicKeyCredentialManagerAuthorizationState
     // is an NSInteger in the macOS 13.3+ public SDK.
@@ -728,7 +743,7 @@ fn request_passkey_access() -> Access {
         match state {
             0 => Access::Authorized,
             1 => Access::Denied,
-            2 => {
+            2 if ask => {
                 let held = manager.clone();
                 let answered = RcBlock::new(move |_: isize| {
                     let _ = &held;
@@ -737,7 +752,8 @@ fn request_passkey_access() -> Access {
                     msg_send![&*manager, requestAuthorizationForPublicKeyCredentials: &*answered];
                 Access::Undecided
             }
-            _ => Access::Unavailable,
+            2 => Access::Undecided,
+            _ => Access::Unsupported,
         }
     }
 }
@@ -745,42 +761,59 @@ fn request_passkey_access() -> Access {
 pub fn ask_for_passkeys() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        request_passkey_access();
+        passkey_access(true);
     });
 }
 
-/// Only the trusted browser UI can invoke this. Opening Safari starts a
-/// separate session. Even the URL could contain a one-time code or state.
-pub fn passkey_help(chrome: &WebView) -> Result<()> {
-    use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSWorkspace};
-    use objc2_foundation::NSURL;
-    let main = MainThreadMarker::new().ok_or("Expected main thread")?;
-    let window = chrome.webview().window().ok_or("Missing browser window")?;
-    let reason = match request_passkey_access() {
-        Access::Unprovisioned => "This build of floe needs Apple's browser entitlement to use passkeys and security keys.",
-        Access::Unavailable => "This version of macOS cannot report browser passkey access.",
-        Access::Denied => "macOS has denied floe access to platform passkeys. Check passkey access in System Settings.",
-        Access::Undecided => return Ok(()), // macOS is asking for permission.
-        Access::Authorized => "macOS allows floe to use platform passkeys. Choose the passkey option on the site and follow the system prompt.",
+/// Hear of ceremonies that cannot succeed here, in every frame. A build that can
+/// use passkeys leaves its pages alone.
+pub fn watch_passkeys(builder: wry::WebViewBuilder<'_>) -> wry::WebViewBuilder<'_> {
+    if passkeys() == Access::Authorized {
+        return builder;
+    }
+    builder.with_initialization_script_for_main_only(include_str!("ceremony.js"), false)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static HANDED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Opens Safari itself, whatever the default browser is. LaunchServices gets the
+/// address and nothing else. The caller has checked it with `address::handoff`.
+pub fn open_in_safari(
+    url: &url::Url,
+    proxy: &Proxy,
+    answer: impl Fn(bool) -> Event + Send + 'static,
+) {
+    // A test never opens anything. It sees what Safari would have been given.
+    #[cfg(test)]
+    if true {
+        HANDED.with_borrow_mut(|all| all.push(url.to_string()));
+        let _ = proxy.send_event(answer(true));
+        return;
+    }
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+    use objc2_foundation::NSArray;
+    let workspace = NSWorkspace::sharedWorkspace();
+    let safari =
+        workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str("com.apple.Safari"));
+    let target = NSURL::URLWithString(&NSString::from_str(url.as_str()));
+    let (Some(safari), Some(target)) = (safari, target) else {
+        let _ = proxy.send_event(answer(false));
+        return;
     };
-    let text = NSString::from_str;
-    let alert = NSAlert::new(main);
-    alert.setMessageText(&text("Passkeys in floe"));
-    alert.setInformativeText(&text(&format!(
-        "{reason}\n\nTo stay in floe, choose another sign-in method if needed. \
-         To use a passkey in Safari, start again from the original website. \
-         Your address and session stay in floe."
-    )));
-    alert.addButtonWithTitle(&text("Stay in floe"));
-    alert.addButtonWithTitle(&text("Open Safari"));
-    let answered = RcBlock::new(move |choice: isize| {
-        if choice == NSAlertSecondButtonReturn {
-            let app = NSURL::fileURLWithPath_isDirectory(&text("/Applications/Safari.app"), true);
-            NSWorkspace::sharedWorkspace().openURL(&app);
-        }
+    let (sender, window) = (proxy.sender.clone(), proxy.target.get());
+    // AppKit answers on a queue of its own.
+    let done = RcBlock::new(move |_: *mut NSRunningApplication, error: *mut NSError| {
+        let _ = sender.send_event((window, answer(error.is_null())));
     });
-    alert.beginSheetModalForWindow_completionHandler(&window, Some(&answered));
-    Ok(())
+    workspace.openURLs_withApplicationAtURL_configuration_completionHandler(
+        &NSArray::from_retained_slice(&[target]),
+        &safari,
+        &NSWorkspaceOpenConfiguration::configuration(),
+        Some(&done),
+    );
 }
 
 fn entitled(name: &str) -> bool {
@@ -824,7 +857,10 @@ fn entitled(name: &str) -> bool {
 fn a_test_binary_has_no_entitlement_for_passkeys() {
     assert!(!entitled(PASSKEYS));
     ask_for_passkeys(); // asks nothing
-    assert_eq!(request_passkey_access(), Access::Unprovisioned);
+    assert_eq!(passkeys(), Access::Unsupported);
+    assert!(passkeys().blocked() && Access::Denied.blocked());
+    // Safari is no help while macOS still asks, or when floe can do it itself.
+    assert!(!Access::Undecided.blocked() && !Access::Authorized.blocked());
 }
 
 #[derive(Default)]

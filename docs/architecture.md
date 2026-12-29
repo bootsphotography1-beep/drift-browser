@@ -197,7 +197,14 @@ Apple's `com.apple.developer.web-browser.public-key-credential` entitlement cove
 
 [Associated domains for a WKWebView](https://developer.apple.com/documentation/authenticationservices/supporting-passkeys) require cooperation from the RP. A general browser cannot claim another organization's website. Routing page requests through `ASAuthorizationController` with the platform or security-key provider would still require authorization. `ASWebAuthenticationSession` is for a service with an agreed callback. It cannot return a website's WebAuthn assertion or transfer a signed-in Safari session to a floe container.
 
-On a Mac, **Passkey help** in the command palette reads the current authorization state. A shortcut appears in the address bar on common HTTPS sign-in pages, including `auth.openai.com`. This URL check only controls visibility. The command takes no parameters and is confined to trusted chrome. **Open Safari** launches the system app without sending a URL, cookies or login state. Start over from the original website in Safari, or use another method offered by the site to stay in floe.
+So a build without the entitlement offers Safari instead:
+
+- `ceremony.js` hears that a page called `navigator.credentials.get` or `create` for a passkey, in tabs, frames and sign-in popups. It passes the call on untouched, returns WebKit's own promise and sends the host one fixed word (`Observation::Passkey`), never the options, the site or the outcome. A page that only fills passkeys into a field (`mediation: "conditional"`) is left alone, because it does so without being asked. A page can send the word by itself. All that does is open the offer, once per document. After **Not now** only the person can open it again.
+- `passkeys.js` draws the offer. The **Passkey help** chip grows into it in the address bar, on the same curve as everything else. The chip also shows on common HTTPS sign-in pages, including `auth.openai.com`, and the command palette has it on any website. Those checks only control visibility.
+- **Sign in with Safari** (`Command::Safari`) is confined to trusted chrome and names a tab, not an address. The host reads the address of the active tab from its web view and passes it through `address::handoff`: https, or http on this computer, without a user name or password. An address that carries a code, token or state, itself or inside a parameter, is reduced to the front page of its site. macOS then opens it with the app whose bundle ID is `com.apple.Safari`. Only the address goes along: no cookies, form data, referrer or container.
+- Nothing comes back. The offer says that the sign-in stays in Safari. As described above, `ASWebAuthenticationSession` cannot return it for a site floe has no agreement with, and floe does not copy cookies out of Safari.
+
+Setup has a page about this on a Mac (`letter.js`). With the entitlement and the person's permission, setup skips that page and no offer opens by itself.
 
 **What is missing is Apple's approval.** [Apple's documentation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential) says that to request it "you must hold the Account Holder role for an organization's Apple Developer account". No code or certificate replaces that. The steps:
 
@@ -215,7 +222,7 @@ sh tools/macos-app.sh
 
 The script checks that the profile fits, embeds it and claims the entitlement. It has not been run with a real profile yet.
 
-On a Mac, `sh tools/macos-popups.sh` checks the native methods and refusal of unrelated RP IDs in a tab and a popup. With `passkeys` it checks the public OpenAI origin and the help sheet in an ad hoc build without initiating sign-in.
+On a Mac, `sh tools/macos-popups.sh` checks the native methods and refusal of unrelated RP IDs in a tab and a popup. With `passkeys` it checks the public OpenAI origin and the offer of Safari in an ad hoc build, without signing in or opening Safari. The probes answer floe's Keychain calls themselves, with a test key in their temporary home, so they never open the login Keychain.
 
 WebView2 hands WebAuthn to Windows. `tools/perf.py --passkeys-virtual` checks native functions, registration and sign-in with a virtual authenticator, the origin in both responses and rejection of unrelated RP IDs. `--passkeys` also requests and aborts a Windows Security prompt. Run the latter on an interactive desktop where you can cancel the test dialog if Windows keeps it open.
 

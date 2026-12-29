@@ -54,7 +54,8 @@ const letterUI = (() => {
     alpine: "slow snow and high peaks",
     coast: "harbor lights and long waves",
   };
-  const PAGES = [
+  // Built with the letter, because only a Mac has the page about passkeys.
+  const questions = () => [
     {
       id: "place",
       say: `I look out on${w("scene")}`,
@@ -73,9 +74,22 @@ const letterUI = (() => {
       say: `My glass is${w("clarity")}`,
       pick: () => `${claritySlider()}<p>This card is made of it. Drag, and look at the view behind.</p>`,
     },
+    // Nothing to pick. It says where a passkey sign-in goes until floe can do it.
+    ...(state.mac && state.passkeys !== "authorized"
+      ? [
+          {
+            id: "passkeys",
+            say: `I use passkeys<br><span class="phrase">in <span class="w">Safari</span><span class="tail">.</span></span>`,
+            pick: () => `${passkeyDemo}<p>floe can’t use passkeys on a Mac yet, so it offers Sign in with Safari when a page wants one. Passwords, your password manager and other 2FA still work right here.</p>`,
+          },
+        ]
+      : []),
     { id: "go" },
   ];
-  const LAST = PAGES.length - 1;
+  // An address field in small: the chip becomes the offer, and goes back.
+  const passkeyDemo = `<div class="asks" aria-hidden="true"><i class="site">${glyph("lock").outerHTML}</i><i class="chip">${glyph("key-round").outerHTML}Passkey help</i><i class="offer">Sign in with Safari</i></div>`;
+  let PAGES = [],
+    LAST = 0;
   // One petal lights with every page, and the blossom is whole on the last.
   const petals = (page, count) => Math.round((5 * page) / count);
 
@@ -98,6 +112,8 @@ const letterUI = (() => {
     open = false; // the first page is in
 
   function build() {
+    PAGES = questions();
+    LAST = PAGES.length - 1;
     node = el(`<div id="letter" role="dialog" aria-label="Set up floe"><div class="sheet"></div><div class="slip"></div>
       ${PAGES.slice(0, -1)
         .map(
@@ -248,7 +264,7 @@ const letterUI = (() => {
       );
     }
     // Typing can start before the page is all there.
-    first(page)?.focus({ preventScroll: true });
+    (first(page) || next).focus({ preventScroll: true });
     sync();
     if (!docks) say();
     if (page.dataset.page === "tabs") lookOut();

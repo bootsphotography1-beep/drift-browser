@@ -223,6 +223,93 @@ impl Tour {
     }
 }
 
+/// From a page that asks for a passkey to Safari, in the shell.
+fn passkeys(tour: &mut Tour, other: &str) {
+    let at_b = format!("{other}/b");
+    let id = tour.shell.model.current().active;
+    let ask = |tour: &mut Tour, how: &str| {
+        tour.script(&format!(
+            "navigator.credentials.{how}({{publicKey:{{challenge:new Uint8Array(32),timeout:1000}}}}).catch(()=>0);1"
+        ));
+    };
+    let handed = || platform::HANDED.with_borrow(Vec::clone);
+    let check = |tour: &mut Tour, name: &str, want: Passkey, given: &[&str]| {
+        tour.run(3., |shell| shell.pages[&id].passkey == want);
+        tour.run(0.4, |_| false); // and it stays that way
+        let now = tour.shell.pages[&id].passkey;
+        let tab = tour.shell.tab_state(tour.shell.model.tab(id).unwrap())["passkey"].clone();
+        let ok = now == want && tab == json!(want) && handed() == given;
+        println!(
+            "{} {name}{}",
+            if ok { "PASS" } else { "FAIL" },
+            if ok {
+                String::new()
+            } else {
+                format!(": {now:?} {tab} {:?}", handed())
+            }
+        );
+        tour.failed += usize::from(!ok);
+    };
+    tour.go(&at_b);
+    tour.run(6., |shell| {
+        shell.model.tab(id).unwrap().url == at_b && !shell.pages[&id].loading
+    });
+    check(tour, "a page that asks for nothing", Passkey::None, &[]);
+    ask(tour, "get");
+    check(
+        tour,
+        "a page that asks for a passkey",
+        Passkey::Offered,
+        &[],
+    );
+    tour.shell.command(Command::DismissPasskeys(id)).unwrap();
+    ask(tour, "create");
+    check(tour, "an offer that was put away", Passkey::Dismissed, &[]);
+    tour.shell.command(Command::Passkeys).unwrap();
+    check(tour, "help that was asked for", Passkey::Offered, &[]);
+    tour.shell.command(Command::Safari(TabId::MAX)).unwrap();
+    check(
+        tour,
+        "Safari for a tab that is not in front",
+        Passkey::Offered,
+        &[],
+    );
+    tour.shell.command(Command::Safari(id)).unwrap();
+    check(tour, "the page in Safari", Passkey::Sent, &[&at_b]);
+    let private = format!("{other}/b?code=private");
+    tour.go(&private);
+    tour.run(6., |shell| {
+        shell.model.tab(id).unwrap().url == private && !shell.pages[&id].loading
+    });
+    check(tour, "the next page starts afresh", Passkey::None, &[&at_b]);
+    ask(tour, "create");
+    check(
+        tour,
+        "a page that makes a passkey",
+        Passkey::Offered,
+        &[&at_b],
+    );
+    tour.shell.command(Command::Safari(id)).unwrap();
+    let front = format!("{other}/");
+    check(
+        tour,
+        "a private address stays in floe",
+        Passkey::SentHome,
+        &[&at_b, &front],
+    );
+    // Not even an address that the engine shows gets out unless it is a web page.
+    tour.shell.command(Command::New).unwrap();
+    let blank = tour.shell.model.current().active;
+    tour.shell.command(Command::Safari(blank)).unwrap();
+    tour.run(0.4, |_| false);
+    let ok = handed().len() == 2;
+    println!(
+        "{} a new tab has nothing for Safari",
+        if ok { "PASS" } else { "FAIL" }
+    );
+    tour.failed += usize::from(!ok);
+}
+
 pub fn navigation() {
     keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
     let args: Vec<String> = std::env::args().skip(2).collect();
@@ -322,6 +409,7 @@ pub fn navigation() {
         "PAGE A",
         false,
     );
+    passkeys(&mut tour, other);
     // Nothing was there before. The tab may name what it could not open.
     tour.shell.command(Command::New).unwrap();
     tour.go(dead);
@@ -498,6 +586,86 @@ fn webkit_owns_passkeys_and_rejects_unrelated_relying_parties(events: &EventLoop
         stage.ask("result").as_str(),
         r#""SecurityError""# | r#""NotAllowedError""#
     ));
+}
+
+/// The shell hears that a page wants a passkey, in one word. WebKit and the page
+/// go on as if nobody was listening.
+fn a_page_that_wants_a_passkey_is_heard(_: &EventLoop<Message>) {
+    let main = MainThreadMarker::new().unwrap();
+    let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(640., 480.));
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(main),
+            rect,
+            NSWindowStyleMask::Titled,
+            NSBackingStoreType::Buffered,
+            true,
+        )
+    };
+    unsafe { window.setReleasedWhenClosed(false) };
+    let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let ears = heard.clone();
+    let view = platform::watch_passkeys(WebViewBuilder::new().with_incognito(true))
+        .with_ipc_handler(move |request| ears.borrow_mut().push(request.into_body()))
+        .build_as_child(&popup::Anchor(window.contentView().unwrap()))
+        .unwrap();
+    // Every step says so when it is through, on the same channel.
+    let load = |script: &str| {
+        heard.borrow_mut().clear();
+        let html = format!(
+            "<body><script>const key = {{ challenge: new Uint8Array(32), timeout: 2000 }},
+               done = what => webkit.messageHandlers.ipc.postMessage('done ' + what);
+             {script}</script>"
+        );
+        let site = NSURL::URLWithString(&NSString::from_str(SITE)).unwrap();
+        unsafe {
+            view.webview()
+                .loadHTMLString_baseURL(&NSString::from_str(&html), Some(&site))
+        };
+        wait(10., || heard.borrow().iter().any(|s| s.starts_with("done")));
+        heard.borrow().clone()
+    };
+    const ASKED: &str = r#""passkey""#;
+    for name in ["get", "create"] {
+        let all = load(&format!(
+            "navigator.credentials.{name}({{ publicKey: key }}).then(() => done('ok'), e => done(e instanceof DOMException || e instanceof TypeError));"
+        ));
+        assert_eq!(all, [ASKED, "done true"], "{name}");
+    }
+    // Nobody has chosen a passkey yet, or it is about something else.
+    for quiet in [
+        "{ publicKey: key, mediation: 'conditional', signal: AbortSignal.timeout(50) }",
+        "{ password: true }",
+        "{}",
+        "undefined",
+        "{ get publicKey() { throw 1 } }",
+    ] {
+        let all = load(&format!(
+            "navigator.credentials.get({quiet}).then(() => done('ok'), () => done('no')); setTimeout(() => done('late'), 500);"
+        ));
+        assert!(all[0].starts_with("done"), "{quiet}: {all:?}");
+    }
+    // It is told as little when the page tries to put more into the word.
+    let all = load(
+        "JSON.stringify = () => 'stolen'; Function.prototype.bind = () => () => done('taken');
+         navigator.credentials.get({ publicKey: key }).then(() => done('ok'), () => done('no'));",
+    );
+    assert_eq!(all, [ASKED, "done no"]);
+    // A sign-in often lives in a frame.
+    let all = load(
+        "const f = document.createElement('iframe');
+         f.srcdoc = `<script>navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32) } }).catch(() => {}).then(() => webkit.messageHandlers.ipc.postMessage('done frame'))<\\/script>`;
+         document.body.append(f);",
+    );
+    assert_eq!(all, [ASKED, "done frame"]);
+    // The page sees the engine's own functions, and calls them the same way.
+    let all = load(
+        "const c = navigator.credentials, native = f => Function.prototype.toString.call(f).includes('[native code]');
+         let wrong; try { c.get.call({}).catch(() => {}) } catch { wrong = true }
+         done(native(c.get) && native(c.create) && c.get.name === 'get' && c.create.length === CredentialsContainer.prototype.create.length
+           && !Object.hasOwn(c, 'get') && c.get({}) instanceof Promise);",
+    );
+    assert_eq!(all, ["done true"]);
 }
 
 /// A page of its own still has to come from the web. The address bar would show
@@ -689,6 +857,7 @@ pub fn run() {
     tests!(
         frames_made_by_the_page_are_shown,
         webkit_owns_passkeys_and_rejects_unrelated_relying_parties,
+        a_page_that_wants_a_passkey_is_heard,
         only_frames_may_show_what_a_page_made,
         a_page_hears_the_answer_to_its_questions,
         a_question_waits_until_its_page_is_seen,
