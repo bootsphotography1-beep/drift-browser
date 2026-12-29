@@ -1,4 +1,4 @@
-use super::{Event, Proxy, Result, TabId};
+use super::{shield::Shield, Event, Proxy, Result, TabId, WindowId};
 use block2::RcBlock;
 use floe::filter::Policy;
 use objc2::{
@@ -7,7 +7,7 @@ use objc2::{
     DefinedClass, MainThreadMarker,
 };
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags as Flags};
-use objc2_foundation::{NSError, NSString};
+use objc2_foundation::{NSError, NSString, NSURLRequest, NSURL};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKUserContentController};
 use std::{ptr::NonNull, rc::Rc};
 use wry::{WebView, WebViewExtMacOS};
@@ -927,6 +927,10 @@ pub struct Rules {
     slot: usize,
     views: Vec<objc2::rc::Weak<WKUserContentController>>,
     waiting: Vec<(Proxy, TabId)>,
+    /// The page floe was started for, and where it goes.
+    first: Option<(TabId, Retained<WryWebView>, Retained<NSURLRequest>)>,
+    /// Who hears that a list has changed. Before there is a window, nobody.
+    listener: Option<(tao::event_loop::EventLoopProxy<super::Message>, WindowId)>,
 }
 
 impl Rules {
@@ -934,6 +938,33 @@ impl Rules {
         self.views.retain(|view| view.load().is_some());
         self.views.push(objc2::rc::Weak::new(controller));
     }
+}
+
+/// Begin with the rules while AppKit and the first views are still being made.
+/// A page needs them before it may load anything. They are compiled anew at
+/// every start, so a stale list on disk is never trusted. If this fails, the
+/// first page tries again in `install` and stays paused until it succeeds.
+pub fn prepare_rules(shield: &Rc<Shield>) -> Result<()> {
+    compile(shield, None)
+}
+
+pub fn listen_to_rules(proxy: &Proxy) {
+    proxy.shield.rules.borrow_mut().listener = Some((proxy.sender.clone(), proxy.target.get()));
+}
+
+/// Send the first page off as soon as the rules are on its view. The event that
+/// says so waits until AppKit has finished launching. Returns false if the rules
+/// are there already, because then that event is on its way.
+pub fn send_first(view: &WebView, proxy: &Proxy, id: TabId, url: &str) -> bool {
+    let mut rules = proxy.shield.rules.borrow_mut();
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else {
+        return false;
+    };
+    if !rules.waiting.iter().any(|(_, waiting)| *waiting == id) {
+        return false;
+    }
+    rules.first = Some((id, view.webview(), NSURLRequest::requestWithURL(&url)));
+    true
 }
 
 /// A popup loads synchronously, after its opener has installed the rules.
@@ -956,7 +987,7 @@ pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
         return Ok(());
     }
     if !proxy.shield.updating.get() {
-        compile(&proxy, None)?;
+        compile(&proxy.shield, None)?;
     }
     let mut rules = proxy.shield.rules.borrow_mut();
     rules.track(&controller);
@@ -965,23 +996,22 @@ pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
 }
 
 pub fn change_rules(proxy: &Proxy, next: Policy) -> Result<()> {
-    compile(proxy, Some(next))
+    compile(&proxy.shield, Some(next))
 }
 
-fn compile(proxy: &Proxy, next: Option<Policy>) -> Result<()> {
+fn compile(shield: &Rc<Shield>, next: Option<Policy>) -> Result<()> {
     let main = MainThreadMarker::new().ok_or("WebKit requires the main thread")?;
     let store =
         unsafe { WKContentRuleListStore::defaultStore(main) }.ok_or("No WebKit rule store")?;
-    let proxy = proxy.clone();
+    let shield = shield.clone();
     let policy = next
         .as_ref()
         .cloned()
-        .unwrap_or_else(|| proxy.shield.policy.borrow().clone());
-    let json = proxy.shield.filter.webkit_policy(&policy);
-    let slot = 1 - proxy.shield.rules.borrow().slot;
-    proxy.shield.updating.set(true);
+        .unwrap_or_else(|| shield.policy.borrow().clone());
+    let json = shield.filter.webkit_policy(&policy);
+    let slot = 1 - shield.rules.borrow().slot;
+    shield.updating.set(true);
     let finished = RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
-        let shield = &proxy.shield;
         // Keep the previous compiled list in force until both compilation
         // and the atomic settings write have succeeded. Never reload a POST.
         let mut rules = shield.rules.borrow_mut();
@@ -1002,10 +1032,17 @@ fn compile(proxy: &Proxy, next: Option<Policy>) -> Result<()> {
             rules.slot = slot;
         }
         shield.updating.set(false);
+        // Every view that waits has the list by now. Without it, none loads.
+        if let Some((_, view, request)) = rules.first.take().filter(|_| success) {
+            super::trace("first page sent");
+            unsafe { view.loadRequest(&request) };
+        }
         for (route, id) in rules.waiting.drain(..) {
             let _ = route.send_event(Event::Ready(id, success));
         }
-        let _ = proxy.send_event(Event::ShieldChanged(success));
+        if let Some((sender, window)) = &rules.listener {
+            let _ = sender.send_event((*window, Event::ShieldChanged(success)));
+        }
     });
     unsafe {
         store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(

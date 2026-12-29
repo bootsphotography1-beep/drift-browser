@@ -174,6 +174,7 @@ function highlight(n, jump) {
       results.scrollTop = y < results.scrollTop ? y : y + ROW_HEIGHT - results.clientHeight;
     showOptions();
   }
+  scrolled = true;
   const old = results.querySelector(".chosen");
   old?.classList.remove("chosen");
   old?.setAttribute("aria-selected", "false");
@@ -359,7 +360,9 @@ function renderSuggestions(request, hits, selected) {
     expand(suggestionMenu, true);
     editor.setAttribute("aria-expanded", "true");
   }
-  results.scrollTop = 0;
+  // Even asking for the position would lay the page out in the middle of typing.
+  if (scrolled) results.scrollTop = 0;
+  scrolled = false;
   shownRevision = request;
   showOptions(true);
   highlight(selected, true);
@@ -368,7 +371,7 @@ function renderSuggestions(request, hits, selected) {
 // Keep the complete list for keyboard navigation. A large imported folder
 // can match thousands of split commands, but only a screenful needs icons.
 const results = $("results"), ROW_HEIGHT = 38;
-let shownRevision, firstOption;
+let shownRevision, firstOption, scrolled = false;
 function showOptions(refresh = false) {
   if (!editor || shownRevision !== revision) return;
   const first = floating && !refresh ? Math.max(0, Math.floor(results.scrollTop / ROW_HEIGHT) - 6) : 0;
@@ -389,7 +392,9 @@ function showOptions(refresh = false) {
       row[0] === previous[0] && row[2] === previous[2] && row[3] === previous[3] &&
       row[4] === previous[4] && row[1].select === previous[1].select);
     let b = old;
-    if (!same || old.id !== "result-" + i) {
+    if (!same && old && previous && row[4] && previous[4] && old.id === "result-" + i) {
+      reuse(old, row, previous);
+    } else if (!same || old.id !== "result-" + i) {
       b = option(row, i);
       if (old) old.replaceWith(b);
       else results.append(b);
@@ -408,9 +413,32 @@ function showOptions(refresh = false) {
     else editor.setAttribute("aria-activedescendant", "result-" + index);
   }
 }
-results.onscroll = () => { if (floating) showOptions(); };
+results.onscroll = () => {
+  scrolled = true;
+  if (floating) showOptions();
+};
+// A found page takes over the row of another. Only what differs is written, and
+// an icon is drawn again only for another kind of match.
+function describe(b, [label, , key, value]) {
+  b.title = !value || label === value ? label : label + " — " + value;
+  b.setAttribute("aria-label", label + ", " + key);
+}
+function reuse(b, row, previous) {
+  describe(b, row);
+  const [mark, label, hint] = b.children;
+  if (row[4] !== previous[4] || row[1].select || previous[1].select) mark.replaceWith(markFor(row));
+  if (row[0] !== previous[0]) label.textContent = row[0];
+  if (row[2] !== previous[2]) hint.textContent = row[2];
+}
+function markFor([, action, , , symbol], icon) {
+  const tab = action.select && state.tabs.find(t => t.id === action.select);
+  if (!tab) return glyph(symbol || icon);
+  const mark = el('<i class="mark"></i>');
+  drawMark(mark, tab, false);
+  return mark;
+}
 function option(row, i) {
-  const [label, action, key, value, symbol] = row;
+  const [label, action, key, , symbol] = row;
   const b = button(label, () => {
     if (revision === shownRevision && rows[i] === b.row) finish(b.row[1]);
   });
@@ -418,8 +446,7 @@ function option(row, i) {
   b.setAttribute("aria-selected", "false");
   if (symbol) {
     b.className = "suggestion";
-    b.title = !value || label === value ? label : label + " — " + value;
-    b.setAttribute("aria-label", label + ", " + key);
+    describe(b, row);
   }
   b.id = "result-" + i;
   b.setAttribute("role", "option");
@@ -431,10 +458,7 @@ function option(row, i) {
         : action.pin
           ? "pin"
           : "search";
-  const tab = action.select && state.tabs.find(t => t.id === action.select);
-  const mark = tab ? el('<i class="mark"></i>') : glyph(symbol || icon);
-  if (tab) drawMark(mark, tab, false);
-  b.append(mark, text("span", label));
+  b.append(markFor(row, icon), text("span", label));
   if (key) {
     // A shortcut is drawn as the keys it is made of, as in Settings.
     const keys = !symbol && key.startsWith(primary) && [primary.replace("+", ""), key.slice(primary.length)];

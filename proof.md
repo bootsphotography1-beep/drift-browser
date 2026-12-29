@@ -738,3 +738,46 @@ Address p95 increased 1.3 ms. The spaced edits still received 420 replies per fi
 - Both machines passed `cargo clippy --all-targets --locked -- -D warnings`. Windows also passed formatting, JS syntax, Ruff and `tools/perf.py --autocomplete --migration --address --pins --shield` on the release build. The real browser inventory test stayed ignored on both machines.
 
 Not checked: Mac UI timings or GPU frame capture, live search engines, screen readers, real user profiles and crash recovery during the write window.
+
+## Launch, typing and minimized windows, 28 December 2026
+
+Baseline `a03bf1b` (origin/staging). All builds are release builds.
+
+**macOS launch.** The first page waited for its content rules twice: they were compiled after the views existed, and the event that reported them waited until AppKit had finished launching. They now start compiling first, and the completion handler loads the page itself once the list is on its view. Links that start floe take the same path. The rules are still compiled at every start, and a failed compilation still loads nothing. Warming a WebKit process and splitting the chrome document from its view showed no clear gain and were left out.
+
+MacBook Air, macOS 27, alternating order, six runs each in one session, 16 to 18% background CPU. Milliseconds from process start to an input event in the page, median (range):
+
+| Launch | Baseline | Now | Chrome |
+| --- | ---: | ---: | ---: |
+| Fresh profile | 481 (286 to 507) | 351 (302 to 387) | 400 (375 to 457) |
+| Same profile again | 474 (423 to 529) | 372 (338 to 447) | 395 (344 to 433) |
+
+The Mac was in use, so these cannot be compared with the 385 / 377 ms of an earlier session. The ranges overlap. The chrome itself is not ready sooner (370 to 358 ms fresh).
+
+**Typing on Windows.** Suggestion rows are updated in place instead of being replaced, and the list is only scrolled back if it was scrolled. `tools/rapid_search.py`, three runs per build, median / p95 in ms:
+
+| Measurement | Baseline | Now |
+| --- | ---: | ---: |
+| Last address edit to list update | 3.85 / 5.3 | 3.8 / 4.1 |
+| Address reply handler, 420 calls | 0.3 / 3.1 | 0.1 / 0.2 |
+| Last palette edit to list update | 2.0 / 2.5 | 1.9 / 2.9 |
+| Go to matching local result | 45.35 / 61.43 | 42.56 / 55.97 |
+| Full chrome render | 1.5 / 3.1 | 1.5 / 2.8 |
+
+The previous 6.0 to 7.3 ms p95 did not reproduce exactly on the unchanged baseline, which gave 4.5, 7.9 and 5.3 in three sessions. With 30 samples p95 moves that much. The new build gave 5.2 and 4.1.
+
+**A minimized window on Windows** with an animating page, two runs per build:
+
+| | Baseline | Now |
+| --- | ---: | ---: |
+| CPU, percent of one core | 21.9, 39.4 | 0.0, 0.3 |
+| Frames per second | 144 to 145 | 0 |
+| Private memory of all processes, MiB | 255.0, 250.5 | 237.7, 239.2 |
+
+### Checks
+
+- Windows: formatting, strict Clippy, 121 library and 76 binary tests, the ignored `webview_privacy` test, `tests/login_flow.py` and `tests/password_forms.py` pass.
+- macOS: formatting, strict Clippy, 123 library, 85 binary and 1 WebKit rules test, `tests/login_flow.py` and `tools/macos-popups.sh` pass. In a first page, opened by argument and by `open`, a Google Analytics request was refused and a control request loaded. A first page with an untrusted certificate was never requested.
+- `tools/perf.py` suites pass on Windows, including the new `--minimized`, except for these. `--craft`, `--widgets` and `--lifecycle` fail the same way on the baseline. `--downloads` fails now and then on both builds. `--passkeys` stopped on both builds because a Windows Security dialog was already open.
+
+Not checked: Mac memory, idle CPU and typing latency, a Mac without other apps running, a forced rule compilation failure in the running app, `--google`, `--swipe` and `--passkeys-virtual`, real profiles.

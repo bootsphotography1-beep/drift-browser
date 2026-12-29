@@ -560,6 +560,13 @@ impl Frame {
     }
 }
 
+/// Whether a view draws. Its native window stays, and with it the keyboard focus.
+pub fn draw(view: &WebView, on: bool) {
+    unsafe {
+        let _ = view.controller().SetIsVisible(on);
+    }
+}
+
 pub fn containers(chrome: &WebView) -> bool {
     chrome
         .environment()

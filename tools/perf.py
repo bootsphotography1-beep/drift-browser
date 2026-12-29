@@ -999,6 +999,46 @@ def search_palette(app):
         app.ws = primary
 
 
+def minimized(exe, url):
+    """Nothing is drawn in a minimized window, and all of it comes back."""
+    import ctypes
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), url)
+        try:
+            app.attach()
+            app.check("active().title==='Local fixture' && !active().loading && !active().fresh")
+            page = Target(app.port, url)
+            page.js(
+                "document.body.insertAdjacentHTML('beforeend','<input id=q>');"
+                "q.focus();q.value='kept';window.n=0;(function f(){n++;requestAnimationFrame(f)})()"
+            )
+            window = windows_of(app)["floe"]
+
+            def frames():
+                before = page.js("n")
+                time.sleep(0.5)
+                return page.js("n") - before
+
+            def show(how, seen):
+                ctypes.windll.user32.ShowWindow(ctypes.c_void_p(window), how)
+                app.check(f"document.visibilityState==='{seen}'")
+                wait_for(lambda: page.js("document.visibilityState") == seen)
+
+            wait_for(lambda: frames() > 5)
+            show(6, "hidden")  # SW_MINIMIZE
+            assert frames() == 0
+            show(9, "visible")  # SW_RESTORE
+            wait_for(lambda: frames() > 5)
+            assert page.js("document.activeElement===q && q.value") == "kept"
+            assert not app.errors, app.errors[:1]
+            page.ws.close()
+            app.close()
+            print("PASS minimized pages and chrome stop drawing, focus and input return")
+        finally:
+            app.cleanup()
+
+
 def autocomplete(exe, url):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         root = Path(folder)
@@ -1046,7 +1086,8 @@ def autocomplete(exe, url):
                     lookupTimes.push(performance.now() - start);
                     if (lookupTimes.length === 4) observer.disconnect();
                 });
-                observer.observe($("results"), {childList:true});
+                // A row can take over another hit without being replaced.
+                observer.observe($("results"), {childList:true, subtree:true});
             })()""")
             for n, letter in enumerate("fixt", 1):
                 app.rpc("Input.insertText", text=letter)
@@ -4508,6 +4549,7 @@ def main():
     parser.add_argument("--stress", action="store_true")
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--soak", type=int, default=130)
+    parser.add_argument("--minimized", action="store_true")
     parser.add_argument("--autocomplete", action="store_true")
     parser.add_argument("--ui", action="store_true")
     parser.add_argument("--migration", action="store_true")
@@ -4546,7 +4588,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/fixture"
     chosen = [
         f
-        for f in (autocomplete, ui, migration, address, lifecycle, setup, calm, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, passkeys_virtual, swipe, pins, sound, downloads, shield, security)
+        for f in (minimized, autocomplete, ui, migration, address, lifecycle, setup, calm, handoff, icons, craft, stores, google, borders, tiling, arrange, scenery, places, popups, widgets, tiles, folders, arrival, passkeys, passkeys_virtual, swipe, pins, sound, downloads, shield, security)
         if getattr(args, f.__name__)
     ]
     if chosen:

@@ -530,6 +530,8 @@ struct Page {
     last_sample: Option<Instant>,
     view: WebView,
     ready: bool,
+    /// The address it was sent to before `Ready` came.
+    sent: Option<String>,
     /// There is a document to show.
     drawn: bool,
     /// When the native view was first shown.
@@ -567,6 +569,7 @@ impl Page {
             last_sample: None,
             view,
             ready: false,
+            sent: None,
             drawn: false,
             revealed: None,
             settled: false,
@@ -715,6 +718,9 @@ struct Shell {
     startup_url: Option<String>,
     /// The chrome has loaded and asked for its state.
     heard: bool,
+    /// Nobody can see the window, so nothing in it is drawn.
+    #[cfg(windows)]
+    minimized: bool,
 }
 
 /// An explicit launch address gets its own tab unless New Tab is already
@@ -844,6 +850,7 @@ impl Shell {
             .startup_url
             .as_deref()
             .and_then(|text| address::resolve_input(text, self.prefs.search))
+            .filter(|(url, _)| address::permitted(url))
         else {
             return Ok(());
         };
@@ -851,13 +858,34 @@ impl Shell {
         let id = startup_tab(&mut self.model);
         if let Some(tab) = self.model.tab_mut(id) {
             tab.title = url.host_str().unwrap_or_default().into();
-            tab.url = url.into();
+            tab.url = url.as_str().into();
         }
-        let page = self.create(id, self.likely(), None)?;
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut page = self.create(id, self.likely(), None)?;
+        #[cfg(target_os = "macos")]
+        if platform::send_first(&page.view, &self.proxy, id, url.as_str()) {
+            page.sent = Some(url.into());
+        }
         self.pages.insert(id, page);
         self.persist();
         trace("page view created");
         Ok(())
+    }
+
+    /// WebView2 cannot tell that its window was minimized. Until it is told, a
+    /// page keeps drawing for nobody. Sound goes on, as it does in a hidden tab.
+    #[cfg(windows)]
+    fn minimize(&mut self, minimized: bool) {
+        if self.minimized == minimized || self.motion.is_none() {
+            return;
+        }
+        self.minimized = minimized;
+        platform::draw(&self.chrome, !minimized);
+        for page in self.placed.iter().filter_map(|p| self.pages.get(&p.id)) {
+            if page.revealed.is_some() {
+                platform::draw(&page.view, !minimized);
+            }
+        }
     }
 
     /// Where the chrome will most likely put a single page, so that it is not
@@ -1013,6 +1041,12 @@ impl Shell {
         let Some(url) = address::destination(url) else {
             return Ok(());
         };
+        // A link that started floe goes ahead of the interface, like one on the
+        // command line.
+        if !self.heard && !self.setup && self.pages.is_empty() {
+            self.startup_url = Some(url.into());
+            return self.launch();
+        }
         self.model.new_tab(url.into());
         // Init syncs links delivered by application:openURLs: during launch.
         // Motion and Init can arrive in either order.
@@ -2417,6 +2451,7 @@ impl Shell {
                 page.ready = true;
                 // The page that opened it has already sent it somewhere.
                 if page.opener.is_none()
+                    && page.sent.take().as_ref() != Some(&tab.url)
                     && Url::parse(&tab.url).is_ok_and(|u| address::permitted(&u))
                 {
                     page.view.load_url(&tab.url)?;
@@ -2625,6 +2660,7 @@ fn chrome_builder(builder: WebViewBuilder<'_>, commands: Proxy, face: Face) -> W
 fn new_shell(
     target: &EventLoopWindowTarget<Message>,
     sender: EventLoopProxy<Message>,
+    shield: Rc<shield::Shield>,
     mut model: Browser,
     startup_url: Option<String>,
 ) -> Result<Shell> {
@@ -2650,10 +2686,12 @@ fn new_shell(
     trace("window built");
 
     let proxy = Proxy {
-        shield: Rc::new(shield::Shield::load()),
+        shield,
         sender,
         target: Rc::new(Cell::new(window.id())),
     };
+    #[cfg(target_os = "macos")]
+    platform::listen_to_rules(&proxy);
     #[cfg(windows)]
     let mut context = wry::WebContext::new(platform::profile_directory());
     #[cfg(windows)]
@@ -2719,6 +2757,8 @@ fn new_shell(
         setup: !prefs.onboarded,
         startup_url,
         heard: false,
+        #[cfg(windows)]
+        minimized: false,
     })
 }
 
@@ -2729,6 +2769,12 @@ pub fn run() -> Result<()> {
         platform::migrate_webkit()?;
         platform::plain_pictures();
     }
+    let shield = Rc::new(shield::Shield::load());
+    #[cfg(target_os = "macos")]
+    if platform::prepare_rules(&shield).is_err() {
+        // The first page tries again, and stays paused if it cannot.
+        eprintln!("floe: content rules were not prepared");
+    }
     let events = EventLoopBuilder::<Message>::with_user_event().build();
     let startup = std::env::args()
         .nth(1)
@@ -2737,7 +2783,7 @@ pub fn run() -> Result<()> {
         .map(String::from);
     let model = session::load()?;
     trace("session loaded");
-    let mut first = new_shell(&events, events.create_proxy(), model, startup)?;
+    let mut first = new_shell(&events, events.create_proxy(), shield, model, startup)?;
     trace("shell prepared");
     first.launch()?;
     #[cfg(target_os = "macos")]
@@ -2884,7 +2930,9 @@ pub fn run() -> Result<()> {
                 event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
                 ..
             } => {
-                if let Some(shell) = shells.get(&window_id) {
+                if let Some(shell) = shells.get_mut(&window_id) {
+                    #[cfg(windows)]
+                    shell.minimize(shell.window.is_minimized());
                     let _ = shell.chrome.set_bounds(window_bounds(&shell.window));
                     let script = format!("window.maximized?.({})", shell.window.is_maximized());
                     let _ = shell.chrome.evaluate_script(&script);
