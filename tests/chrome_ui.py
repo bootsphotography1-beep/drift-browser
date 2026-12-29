@@ -254,6 +254,8 @@ def saved_rows_drag_close_remove_and_undo(browser, html):
         app.render(state(tabs, folders, active=4))
         assert app.js("!arranged")
 
+    # The indented trailing edge of the last folder still accepts a drop.
+    assert app.js("placeNear(3, 125, geometry.get(1).y + 42, 14).folder") == 9001
     move(3, "saved", "geometry.savedY + 10")
     move(3, {"folder": 9001}, "geometry.get(9001).y + 16")
     move(3, "regular", "geometry.height - 10")

@@ -809,8 +809,10 @@ function placeNear(id, x, y, left) {
     }
     const head = from;
     if (l.of) from += 38;
-    // The heading itself accepts a drop, including into an empty section.
-    if (l.saved && y >= head - 22 && y < head && l.places.length) return l.places[0].how;
+    // Along the indented edge, leave room to append to the last pinned
+    // folder. The middle of the heading always accepts the first Saved row.
+    const inset = kept && left > 7 ? 8 : 0;
+    if (l.saved && y >= head - 22 + inset && y < head && l.places.length) return l.places[0].how;
     // An empty heading offers only its own area. A small movement on
     // the first regular row should never silently save it.
     if (free && (!l.empty || y < head + 12))
