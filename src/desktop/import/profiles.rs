@@ -1,14 +1,14 @@
 //! Discovery exposes labels and capabilities, never paths, to the webview.
 use super::{
-    is_link, open_regular_file, read_bounded, Link, Result, MAX_DEPTH, MAX_JSON_BYTES, MAX_LINKS,
-    MAX_PLIST_BYTES, MAX_SQLITE_BYTES, MAX_SQLITE_WAL_BYTES,
+    is_link, read_bounded, Link, Result, MAX_DEPTH, MAX_JSON_BYTES, MAX_LINKS, MAX_PLIST_BYTES,
+    MAX_SQLITE_BYTES, MAX_SQLITE_WAL_BYTES,
 };
-use rusqlite::{Connection, OpenFlags};
+mod wal;
+use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    fs,
-    io::{self, Read},
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -286,37 +286,10 @@ pub(super) fn detect() -> Vec<Profile> {
     vec![]
 }
 
-fn copy_bounded(source: &Path, dest: &Path, max_bytes: u64) -> Result<()> {
-    let src = open_regular_file(source, max_bytes)?;
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut dst = opts.open(dest)?;
-    let copied = io::copy(&mut src.take(max_bytes.saturating_add(1)), &mut dst)?;
-    if copied > max_bytes {
-        return Err("Import file exceeds size limit".into());
-    }
-    Ok(())
-}
-
-// SQLite must never open the source, even in read-only mode (it can create
-// shared memory beside a WAL). Rebuild the index in a private temporary dir
-// using bounded copies that reject symlinks and Windows reparse points.
+// Never open the original with SQLite, even read-only. That could create
+// shared memory next to a live WAL. Keep both bounded copies in RAM.
 fn snapshot<T>(source: &Path, read: impl Fn(&Connection) -> Result<T>) -> Result<T> {
     let attempt = || {
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("floe-import-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let temp = builder.tempdir()?;
-        let copy = temp.path().join("snapshot");
         let mut wal = source.as_os_str().to_owned();
         wal.push("-wal");
         let wal = PathBuf::from(wal);
@@ -344,25 +317,22 @@ fn snapshot<T>(source: &Path, read: impl Fn(&Connection) -> Result<T>) -> Result
             Ok((metadata.len(), metadata.modified()?, log))
         };
         let before = stamp()?;
-        copy_bounded(source, &copy, MAX_SQLITE_BYTES)?;
-        if before.2.is_some() {
-            copy_bounded(
-                &wal,
-                &temp.path().join("snapshot-wal"),
-                MAX_SQLITE_WAL_BYTES,
-            )?;
-        }
+        let mut image = zeroize::Zeroizing::new(read_bounded(source, MAX_SQLITE_BYTES)?);
+        let log = zeroize::Zeroizing::new(if before.2.is_some() {
+            read_bounded(&wal, MAX_SQLITE_WAL_BYTES)?
+        } else {
+            Vec::new()
+        });
         if stamp()? != before {
             return Err("The browser is writing. Retry the copy.".into());
         }
-        let db = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        wal::snapshot(&mut image, &log)?;
+        let mut db = Connection::open_in_memory()?;
+        db.deserialize_read_exact("main", &image[..], image.len(), true)?;
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;",
         )?;
-        let result = read(&db);
-        // Drop handle explicitly before temp directory cleanup (required on Windows).
-        drop(db);
-        result
+        read(&db)
     };
     for delay in [40, 120] {
         if let Ok(value) = attempt() {

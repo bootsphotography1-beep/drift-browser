@@ -4,13 +4,15 @@ import argparse
 import http.server
 import json
 import sqlite3
+import subprocess
+import uuid
 import tempfile
 import threading
 import time
 from collections import defaultdict
 from pathlib import Path
 
-from perf import App, Fixture, key, search_palette, summary
+from perf import App, Fixture, key, search_palette, sealed, summary
 
 
 class Results(Fixture):
@@ -160,6 +162,15 @@ def run(exe, root, url, samples):
         samples["full render ms"].extend(app.js("renderCosts"))
         assert not app.errors, app.errors[:1]
         app.close()
+        if (root / "floe/profile.key-id").exists():
+            for name in ("session.json", "history.json", "pins.json", "imports-personal.sqlite"):
+                sealed(root / "floe" / name, url, "archive.test", "research.test")
+            app = App(exe, root, None, keep=True)
+            app.attach()
+            app.check(f"active().url==={dest} && active().title==='Result 19'")
+            app.close()
+            return
+        # A comparison build from before profile encryption uses plain JSON.
         session = json.loads((root / "floe/session.json").read_text())
         ws = next(w for w in session["workspaces"] if w["id"] == session["current"])
         assert (
@@ -170,6 +181,11 @@ def run(exe, root, url, samples):
         assert saved["pages"][0]["value"] == f"{url}?q=19"
     finally:
         app.cleanup()
+        marker = root / "floe/profile.key-id"
+        if marker.exists():
+            account = uuid.UUID(bytes=marker.read_bytes()[:16])
+            subprocess.run(["cmdkey", f"/delete:{account}.org.floe.browser.local-profile.v1"],
+                           stdout=subprocess.DEVNULL, check=True)
 
 
 if __name__ == "__main__":

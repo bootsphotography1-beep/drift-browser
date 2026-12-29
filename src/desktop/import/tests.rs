@@ -52,7 +52,7 @@ fn history_is_durable_searchable_and_deduplicated_by_container() {
     assert_eq!(personal.save_history(links()).unwrap(), 0);
     assert!(!work.exists());
     assert_eq!(work.save_history(links()).unwrap(), 1);
-    work.remove().unwrap();
+    work.remove(None).unwrap();
     assert!(!work.exists());
     assert_eq!(personal.search("SITE", || false).unwrap().len(), 1);
     assert_eq!(
@@ -111,7 +111,7 @@ fn store_remove_cleans_sidecars_and_search_bounds_query() {
         p.push(suffix);
         fs::write(p, b"sidecar").unwrap();
     }
-    store.remove().unwrap();
+    store.remove(None).unwrap();
     assert!(!store.exists());
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut p = store.path.as_os_str().to_owned();

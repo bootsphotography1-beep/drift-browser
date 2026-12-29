@@ -1546,6 +1546,42 @@ impl Shell {
         Ok(())
     }
 
+    fn delete_container(
+        &mut self,
+        id: u64,
+        profile: [u8; 16],
+        proof: Option<&passwords::Verified>,
+    ) -> Result<()> {
+        if !platform::containers(&self.chrome) {
+            return Ok(());
+        }
+        let Some(ws) = self
+            .model
+            .workspaces
+            .iter()
+            .find(|w| w.id == id && w.profile == Some(profile))
+        else {
+            return Ok(());
+        };
+        self.remove_imports(id, profile, proof)?;
+        if self.closed.as_ref().is_some_and(|(ws, _)| *ws == id) {
+            self.closed = None;
+        }
+        // Nothing may hold the profile while it is erased.
+        (self.popups).retain(|id| ws.tabs.iter().all(|t| t.id != id));
+        for tab in &ws.tabs {
+            self.desk.cancel_from(tab.id);
+            self.pages.remove(&tab.id);
+        }
+        platform::delete_store(&self.window, &self.chrome, profile, self.proxy.clone())?;
+        self.model.remove_workspace(id);
+        self.persist();
+        self.search.forget(profile);
+        self.sync()?;
+
+        Ok(())
+    }
+
     fn command(&mut self, command: Command) -> Result<()> {
         if let Command::Daylight(minute, scene) = command {
             let light = serde_json::to_string(&daylight::at(minute, scene))?;
@@ -1913,34 +1949,17 @@ impl Shell {
                 }
             }
             Command::DeleteContainer(id) => {
-                if self.closed.as_ref().is_some_and(|(ws, _)| *ws == id) {
-                    self.closed = None;
-                }
-                if platform::containers(&self.chrome) {
-                    if let Some(ws) = self
-                        .model
-                        .workspaces
-                        .iter()
-                        .find(|w| w.id == id && w.profile.is_some())
-                    {
-                        let profile = ws.profile.unwrap();
-                        self.remove_imports(id, profile)?;
-                        // Nothing may hold the profile while it is erased.
-                        (self.popups).retain(|id| ws.tabs.iter().all(|t| t.id != id));
-                        for tab in &ws.tabs {
-                            self.desk.cancel_from(tab.id);
-                            self.pages.remove(&tab.id);
-                        }
-                        platform::delete_store(
-                            &self.window,
-                            &self.chrome,
-                            profile,
-                            self.proxy.clone(),
-                        )?;
-                        self.model.remove_workspace(id);
-                        self.persist();
-                        self.search.forget(profile);
-                        self.sync()?;
+                if let Some(profile) = self
+                    .model
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == id)
+                    .and_then(|w| w.profile)
+                {
+                    if import::Store::for_profile(Some(profile))?.has_logins()? {
+                        self.verify_container_deletion(id, profile)?;
+                    } else {
+                        self.delete_container(id, profile, None)?;
                     }
                 }
             }
@@ -2722,8 +2741,24 @@ fn new_shell(
     })
 }
 
+#[cfg(not(test))]
+use floe::profile::active as local_profile;
+
+#[cfg(test)]
+fn local_profile() -> std::io::Result<std::sync::Arc<floe::profile::Profile>> {
+    use std::sync::{Arc, OnceLock};
+    static PROFILE: OnceLock<Arc<floe::profile::Profile>> = OnceLock::new();
+    Ok(PROFILE
+        .get_or_init(|| Arc::new(floe::profile::Profile::ephemeral().unwrap()))
+        .clone())
+}
+
+mod profile_recovery;
+
 pub fn run() -> Result<()> {
     trace("main");
+    let root = backdrop_folder().ok_or("No application storage")?;
+    let mut profile = Some(profile_recovery::open(&root)?);
     #[cfg(target_os = "macos")]
     {
         platform::migrate_webkit()?;
@@ -2748,6 +2783,11 @@ pub fn run() -> Result<()> {
     let mut next = Instant::now() + TICK;
     #[cfg_attr(target_os = "macos", allow(unused_variables))]
     events.run(move |event, target, flow| {
+        if matches!(event, TaoEvent::LoopDestroyed) {
+            shells.clear();
+            profile.take();
+            return;
+        }
         if Instant::now() >= next {
             next = Instant::now() + TICK;
             for shell in shells.values_mut() {

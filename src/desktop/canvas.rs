@@ -323,12 +323,14 @@ fn load(entry: &keyring::Entry) -> Result<Option<Account>, &'static str> {
     };
     let result = serde_json::from_slice(&secret).map_err(|_| STORAGE);
     secret.zeroize();
+    #[cfg(windows)]
+    floe::profile::vault::keep_local(entry).map_err(|_| STORAGE)?;
     result.map(Some)
 }
 
 fn save(entry: &keyring::Entry, account: &Account) -> Result<(), &'static str> {
     let mut secret = serde_json::to_vec(account).map_err(|_| STORAGE)?;
-    let result = entry.set_secret(&secret).map_err(|_| STORAGE);
+    let result = floe::profile::vault::store_secret(entry, &mut secret).map_err(|_| STORAGE);
     secret.zeroize();
     result
 }
@@ -346,10 +348,7 @@ fn retire_legacy(path: &Path) -> Result<bool, &'static str> {
 fn run(entry: &keyring::Entry, request: Request) -> Result<Reply, &'static str> {
     match request {
         Request::Disconnect => {
-            match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => (),
-                Err(_) => return Err(STORAGE),
-            }
+            floe::profile::vault::delete(entry).map_err(|_| STORAGE)?;
             Ok(Reply::default())
         }
         Request::Connect(account) => {
@@ -384,13 +383,13 @@ fn run(entry: &keyring::Entry, request: Request) -> Result<Reply, &'static str> 
 // A fresh floe data directory must not discover another installation's
 // account merely because both processes run under the same OS login.
 fn account_id(path: &Path, create: bool) -> Result<Option<uuid::Uuid>, &'static str> {
-    match floe::storage::read(path, 16) {
+    match super::local_profile().map_err(|_| STORAGE)?.read(path, 16) {
         Ok(bytes) => uuid::Uuid::from_slice(&bytes)
             .map(Some)
             .map_err(|_| STORAGE),
         Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
             let id = uuid::Uuid::new_v4();
-            floe::storage::write_atomic(path, id.as_bytes()).map_err(|_| STORAGE)?;
+            super::session::write_atomic(path, id.as_bytes()).map_err(|_| STORAGE)?;
             Ok(Some(id))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -650,7 +649,7 @@ mod tests {
         let first = account_id(&path, true).unwrap().unwrap();
         assert_eq!(account_id(&path, false).unwrap(), Some(first));
         assert_ne!(account_id(&other, true).unwrap(), Some(first));
-        assert_eq!(fs::read(&path).unwrap(), first.as_bytes());
+        assert_ne!(fs::read(&path).unwrap(), first.as_bytes());
         fs::write(&path, "invalid").unwrap();
         assert_eq!(account_id(&path, true).unwrap_err(), STORAGE);
     }

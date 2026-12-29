@@ -131,6 +131,7 @@ enum Operation {
     Reveal(String, usize),
     Copy,
     Delete,
+    DeleteContainer(u64, [u8; 16]),
     Fill(String),
 }
 
@@ -145,9 +146,15 @@ struct Request {
 
 pub(super) struct Verified(());
 
+#[cfg(test)]
+pub(super) fn test_verification() -> Verified {
+    Verified(())
+}
+
 impl Request {
     fn matches_destination(&self, url: &str) -> bool {
         match self.op {
+            Operation::DeleteContainer(..) => true, // chrome action, independent of the page
             Operation::Fill(_) => origin(url).as_ref() == Some(&self.account.0),
             _ => url == SETTINGS,
         }
@@ -364,9 +371,12 @@ impl Shell {
                 // no Verified capability to read an existing credential.
                 let store = Store::for_profile(self.model.current().profile)?;
                 if !store.blocked(&site)? {
-                    store.save_login(&site, &user, &o.form.secret)?;
-                    self.chrome
-                        .evaluate_script("window.notice('Password saved')")?;
+                    let notice = if store.save_login(&site, &user, &o.form.secret).is_ok() {
+                        "window.notice('Password saved')"
+                    } else {
+                        "window.notice('Could not confirm the save. Unlock Passwords in Settings to check and recover pending changes.')"
+                    };
+                    self.chrome.evaluate_script(notice)?;
                 }
                 Ok(())
             }
@@ -391,12 +401,22 @@ impl Shell {
         self.verify_password(Operation::Import, Account::default())
     }
 
+    pub(super) fn verify_container_deletion(&mut self, id: u64, profile: [u8; 16]) -> Result<()> {
+        if self.vault.pending.is_some() {
+            return Err("Verification in progress".into());
+        }
+        self.verify_password(Operation::DeleteContainer(id, profile), Account::default())
+    }
+
     fn verify_password(&mut self, op: Operation, account: Account) -> Result<()> {
         let reason = match op {
             Operation::Unlock => "View saved logins".into(),
             Operation::Import => "Import passwords".into(),
             Operation::Fill(_) => format!("Fill a password on {}", account.0),
             Operation::Copy => format!("Copy a password for {}", account.0),
+            Operation::DeleteContainer(..) => {
+                "Delete this container and its saved passwords".into()
+            }
             Operation::Delete => format!("Delete a password for {}", account.0),
             Operation::Reveal(..) => format!("Show a password for {}", account.0),
         };
@@ -446,7 +466,13 @@ impl Shell {
             Operation::Import => {
                 self.start_import(ws.id, import::Source::Passwords, Some(proof))?
             }
-            Operation::Unlock => self.show_logins(&store)?,
+            Operation::Unlock => {
+                store.recover_logins(&proof)?;
+                self.show_logins(&store)?;
+            }
+            Operation::DeleteContainer(id, profile) => {
+                self.delete_container(id, profile, Some(&proof))?;
+            }
             Operation::Delete => {
                 store.delete_login(&proof, site, user)?;
                 self.show_logins(&store)?;

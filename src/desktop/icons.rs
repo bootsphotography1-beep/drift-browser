@@ -101,7 +101,7 @@ impl Icons {
     /// Icons can always be fetched again, so an unreadable file is just empty.
     pub fn load() -> Self {
         let tabs = path()
-            .and_then(|p| floe::storage::read(&p, 64 * 1024 * 1024).ok())
+            .and_then(|p| super::local_profile().ok()?.read(&p, 64 * 1024 * 1024).ok())
             .map(|bytes| Self::decode(&bytes))
             .unwrap_or_default();
         Self {
@@ -118,7 +118,7 @@ impl Icons {
 
     pub fn save(&self) -> io::Result<()> {
         let Some(path) = path() else { return Ok(()) };
-        floe::storage::write_atomic(&path, &serde_json::to_vec(&self.tabs)?)
+        super::local_profile()?.write(&path, &serde_json::to_vec(&self.tabs)?)
     }
 
     /// Records what the page at `url` uses. `None` means it has no icon.

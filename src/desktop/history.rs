@@ -130,7 +130,8 @@ impl History {
             let Some(path) = history.path(ws.profile) else {
                 continue;
             };
-            let Some(mut book) = floe::storage::read(&path, 32 * 1024 * 1024)
+            let Some(mut book) = super::local_profile()
+                .and_then(|p| p.read(&path, 32 * 1024 * 1024))
                 .ok()
                 .and_then(|data| serde_json::from_slice::<Book>(&data).ok())
             else {

@@ -37,13 +37,13 @@ pub fn save(folder: &Path, data: &str) -> io::Result<()> {
     if mime(&bytes).is_none() {
         return refuse("This is not a picture");
     }
-    crate::storage::write_atomic(&folder.join(FILE_NAME), &bytes)
+    crate::profile::write(&folder.join(FILE_NAME), &bytes)
 }
 
 /// The picture as a `data:` URL, if there is one that can be shown.
 pub fn load(folder: &Path) -> Option<String> {
     let path = folder.join(FILE_NAME);
-    let bytes = crate::storage::read(&path, LIMIT as u64).ok()?;
+    let bytes = crate::profile::read(&path, LIMIT as u64).ok()?;
     let mime = mime(&bytes)?;
     Some(format!(
         "data:{mime};base64,{}",

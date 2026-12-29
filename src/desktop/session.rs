@@ -84,18 +84,23 @@ fn decode_pins(bytes: &[u8]) -> Option<Vec<ContainerPins>> {
     Some(entries)
 }
 
-pub(super) use floe::storage::write_atomic;
+pub(super) fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    super::local_profile()?.write(path, data)
+}
+
+fn quarantine(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let recovery = path.with_extension(format!("invalid-{}", uuid::Uuid::new_v4()));
+    write_atomic(&recovery, bytes)?;
+    fs::remove_file(path)
+}
 
 fn load_pins_from(path: &Path) -> io::Result<Vec<ContainerPins>> {
-    match floe::storage::read(path, 128 * 1024 * 1024) {
+    match super::local_profile()?.read(path, 128 * 1024 * 1024) {
         Ok(bytes) => {
             if let Some(pins) = decode_pins(&bytes) {
                 return Ok(pins);
             }
-            fs::rename(
-                path,
-                path.with_extension(format!("invalid-{}", uuid::Uuid::new_v4())),
-            )?;
+            quarantine(path, &bytes)?;
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
@@ -104,7 +109,7 @@ fn load_pins_from(path: &Path) -> io::Result<Vec<ContainerPins>> {
 }
 
 fn load_from(session_path: &Path, pins_path: &Path, restore_session: bool) -> io::Result<Browser> {
-    match floe::storage::read(session_path, 128 * 1024 * 1024) {
+    match super::local_profile()?.read(session_path, 128 * 1024 * 1024) {
         Ok(bytes) => {
             if let Some(model) = decode(&bytes) {
                 // A crash after committing the session can leave an older pin
@@ -115,10 +120,7 @@ fn load_from(session_path: &Path, pins_path: &Path, restore_session: bool) -> io
                     Browser::from_saved_pins(&model.saved_pins())
                 });
             }
-            fs::rename(
-                session_path,
-                session_path.with_extension(format!("invalid-{}", uuid::Uuid::new_v4())),
-            )?;
+            quarantine(session_path, &bytes)?;
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
@@ -320,7 +322,7 @@ fn pins_recover_when_session_is_missing_or_corrupt_and_reject_bad_urls() {
     save_to(&session_path, &pins_path, &model).unwrap();
 
     // Corrupt session.json while pins.json remains intact.
-    fs::write(&session_path, b"not valid json").unwrap();
+    write_atomic(&session_path, b"not valid json").unwrap();
     let recovered = load_from(&session_path, &pins_path, true).unwrap();
     assert!(recovered.workspaces[0]
         .tabs
@@ -399,9 +401,11 @@ fn saved_credentials_are_not_replayed_or_written_to_pins() {
     assert_eq!(restored.tab(old).unwrap().url, "https://site.test/");
     save_to(&session, &pins, &model).unwrap();
     for file in [session, pins] {
-        assert!(!fs::read_to_string(file)
+        let data = super::local_profile()
             .unwrap()
-            .contains("private-fixture"));
+            .read(&file, 1024 * 1024)
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&data).contains("private-fixture"));
     }
     assert!(model.tab(id).unwrap().url.contains("private-fixture"));
 }

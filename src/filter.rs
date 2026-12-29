@@ -52,7 +52,7 @@ impl Default for Policy {
 
 impl Policy {
     pub fn load(path: &Path) -> Self {
-        crate::storage::read(path, 1024 * 1024)
+        crate::profile::read(path, 1024 * 1024)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
             .filter(|p| p.paused.iter().all(|h| valid_site(h)))
@@ -64,7 +64,7 @@ impl Policy {
         if bytes.len() > 1024 * 1024 || !self.paused.iter().all(|h| valid_site(h)) {
             return Err(std::io::Error::other("Invalid site exceptions"));
         }
-        crate::storage::write_atomic(path, &bytes)
+        crate::profile::write(path, &bytes)
     }
 }
 
@@ -498,7 +498,7 @@ mod tests {
     fn invalid_pause_file_cannot_inject_a_webkit_pattern() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shield.json");
-        std::fs::write(
+        crate::profile::write(
             &path,
             br#"{"enabled":false,"paused":[".*","news.example/path"]}"#,
         )

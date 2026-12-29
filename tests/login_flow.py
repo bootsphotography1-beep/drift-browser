@@ -97,6 +97,17 @@ def close(pid):
         user.EnumWindows(visit, 0)
 
 
+def remove_test_key():
+    marker = data / "profile.key-id"
+    if not marker.exists():
+        return
+    account = str(uuid.UUID(bytes=marker.read_bytes()[:16]))
+    service = "org.floe.browser.local-profile.v1"
+    command = (["security", "delete-generic-password", "-a", account, "-s", service]
+               if sys.platform == "darwin" else ["cmdkey", f"/delete:{account}.{service}"])
+    subprocess.run(command, stdout=subprocess.DEVNULL, check=True)
+
+
 def run(*args):
     done.clear()
     child = subprocess.Popen([exe, *args], env=env)
@@ -104,7 +115,7 @@ def run(*args):
         for _ in range(150):
             if done.wait(0.1) or child.poll() is not None:
                 break
-        print("POSTs", posts, "results", results, flush=True)
+        print("Test requests", len(posts), "results", len(results), flush=True)
         assert done.is_set(), "no result from test page"
         # Allow the WebKit network process to flush the persistent cookie.
         time.sleep(3 if sys.platform == "darwin" else 1)
@@ -147,6 +158,8 @@ if __name__ == "__main__":
             jar = library / "HTTPStorages" / (identity + ".binarycookies")
             cleanup.callback(jar.unlink, missing_ok=True)
             data = root / "Library/Application Support/floe"
+            env["HOME"] = str(Path.home())
+            env["FLOE_TEST_PROFILE_DIR"] = str(data)
             bundle = root / "Test.app/Contents"
             (bundle / "MacOS").mkdir(parents=True)
             (bundle / "Info.plist").write_bytes(plistlib.dumps(dict(
@@ -164,11 +177,12 @@ if __name__ == "__main__":
         else:
             raise SystemExit("Requires macOS or Windows")
         data.mkdir(parents=True)
+        cleanup.callback(remove_test_key)
         (data / "preferences.json").write_text('{"onboarded":true}')
         run(site + "/start?private=path")
-        saved = (data / "session.json").read_text()
-        assert "fixture-secret" not in saved
-        assert f'"{site}/"' in saved
+        saved = (data / "session.json").read_bytes()
+        assert saved.startswith(b"FLOE\x00\x01")
+        assert b"fixture-secret" not in saved and site.encode() not in saved
         run()
         assert posts == [(path, site + "/", site, None, b"state=fixture") for path in ("/sso", "/mfa")]
         assert visits == [("/callback?code=fixture-secret", "login=yes"), ("/", "login=yes")], visits
