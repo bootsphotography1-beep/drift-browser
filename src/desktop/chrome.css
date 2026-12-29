@@ -439,21 +439,15 @@ body:not(.top) #scroll {
 .act svg {
   width: 14px !important;
 }
-.regular .pin {
-  right: 27px;
-}
-.act.tile {
-  right: 50px;
-}
-.pinned .act.tile {
-  display: none;
+.regular .remove {
+  right: 29px;
 }
 .tab:focus-within .act {
   opacity: 1;
   pointer-events: auto;
 }
 .regular .tab:focus-within .select {
-  padding-right: 74px;
+  padding-right: var(--actions, 30px);
 }
 .pinned .tab:not(.active) {
   background-color: var(--hover);
@@ -505,14 +499,6 @@ body:not(.wide, .top) .select {
   min-width: 22px;
   flex: 1;
   height: 100%;
-}
-@container (max-width:150px) {
-  .tab .act.tile {
-    display: none !important;
-  }
-  .regular .tab:is(:hover, :focus-within) .select {
-    padding-right: 50px;
-  }
 }
 @container (max-width:98px) {
   .tab .act,
@@ -629,7 +615,7 @@ body:not(.wide, .top) .select {
     pointer-events: auto;
   }
   .regular .tab:hover .select {
-    padding-right: 74px;
+    padding-right: var(--actions, 30px);
   }
   .btn:hover {
     filter: brightness(1.08);

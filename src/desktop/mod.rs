@@ -92,7 +92,7 @@ use floe::{
     address, backdrop, daylight,
     idle::Idle,
     layout::{self, Shape},
-    model::{Browser, FolderId, TabId, MAX_PANES},
+    model::{Browser, FolderId, TabHome, TabId, MAX_PANES},
     preferences::{self, Font, Preferences, Scene},
     sound::Sound,
 };
@@ -262,6 +262,8 @@ enum Command {
     Dismiss,
     New,
     Close(TabId),
+    RemoveSaved(TabId),
+    UndoRemoval(TabId),
     CloseActive,
     Select(TabId),
     Pin(TabId),
@@ -281,8 +283,8 @@ enum Command {
     DropTab(TabId),
     Unsplit(TabId),
     /// The tabs in their new order after one was moved, the split it is in or
-    /// has left, and the folder it lies in.
-    Arrange(Vec<TabId>, TabId, Vec<TabId>, Option<FolderId>),
+    /// has left, and the destination section or folder.
+    Arrange(Vec<TabId>, TabId, Vec<TabId>, TabHome),
     /// Another order or shape for the panes on screen.
     Tile(Vec<TabId>, Shape),
     /// A new folder, pinned or not, around this tab. It gets its name next.
@@ -292,7 +294,7 @@ enum Command {
     PinFolder(FolderId, bool),
     FoldFolder(FolderId, bool),
     DeleteFolder(FolderId),
-    Shelve(TabId, Option<FolderId>),
+    Shelve(TabId, TabHome),
     /// Something is dragged across the pages, and nothing in them gets marked.
     Hold(bool),
     Settings,
@@ -792,7 +794,7 @@ struct Shell {
     transition: Option<Transition>,
     peek: u32,
     motion: Option<bool>,
-    closed: Option<(u64, floe::model::Tab)>,
+    closed: Option<(u64, floe::model::Tab, usize)>,
     palette: Option<Palette>,
     pages: HashMap<TabId, Page>,
     snapshots: HashMap<TabId, Snapshot>,
@@ -1118,6 +1120,18 @@ impl Shell {
         Ok(self.chrome.evaluate_script(&script)?)
     }
 
+    /// Closing a pin keeps its identity and favicon but drops even a playing
+    /// or dirty page. Only a durable URL may be used on the next visit.
+    fn unload_pin(&mut self, id: TabId) -> Result<()> {
+        if let Some(pin) = self.model.tab_mut(id) {
+            session::retire(pin);
+            self.drop_page(id)?;
+            self.snapshots.remove(&id);
+            self.popups.retain(|opener| opener != id);
+        }
+        Ok(())
+    }
+
     /// Let go of a page. One that still downloads stays, out of sight and empty.
     fn drop_page(&mut self, id: TabId) -> Result<()> {
         let Some(page) = self.pages.remove(&id) else {
@@ -1227,7 +1241,7 @@ impl Shell {
         if imported.is_err() {
             eprintln!("floe: imported history was not cleared");
         }
-        self.closed.take_if(|(ws, _)| *ws == id);
+        self.closed.take_if(|(ws, _, _)| *ws == id);
         self.popups.retain(|tab| !tabs.contains(&tab));
         for tab in tabs {
             self.drop_page(tab)?;
@@ -1505,7 +1519,7 @@ impl Shell {
         };
         json!({
             "id": t.id, "title": t.title, "url": url, "pinned": t.pinned,
-            "folder": t.folder,
+            "folder": t.folder, "saved": t.saved,
             "icon": self.icons.key(t.id, &t.url),
             "loading": page.is_some_and(|p| p.loading || p.going),
             "going": page.is_some_and(|p| p.going),
@@ -1562,7 +1576,8 @@ impl Shell {
         json!({
             "shield": self.shield_state(),
             "sound": sound,
-            "canRestore": self.closed.as_ref().is_some_and(|(id,_)| *id==ws.id),
+            "canRestore": self.closed.as_ref().is_some_and(|(id,_,_)| *id==ws.id),
+            "removed": self.closed.as_ref().filter(|(id,t,_)| *id == ws.id && t.pinned).map(|(_,t,_)| t.id),
             "current": ws.id, "active": ws.active, "panes": self.visible(),
             "shape": ws.shape(), "splits": splits(ws), "folders": ws.folders(),
             "setup": self.setup, "prefs":self.prefs, "chosen": self.chosen,
@@ -1836,7 +1851,7 @@ impl Shell {
             return Ok(());
         };
         self.remove_imports(id, profile, proof)?;
-        if self.closed.as_ref().is_some_and(|(ws, _)| *ws == id) {
+        if self.closed.as_ref().is_some_and(|(ws, _, _)| *ws == id) {
             self.closed = None;
         }
         // Nothing may hold the profile while it is erased.
@@ -2282,8 +2297,8 @@ impl Shell {
                     self.sync()?;
                 }
             }
-            Command::Arrange(tabs, id, split, folder) => {
-                self.model.arrange(&tabs, id, &split, folder);
+            Command::Arrange(tabs, id, split, home) => {
+                self.model.arrange(&tabs, id, &split, home);
                 self.sync()?;
             }
             Command::Tile(panes, shape) => {
@@ -2319,8 +2334,8 @@ impl Shell {
                     self.sync()?;
                 }
             }
-            Command::Shelve(id, folder) => {
-                if self.model.shelve(id, folder) {
+            Command::Shelve(id, home) => {
+                if self.model.shelve(id, home) {
                     self.sync()?;
                 }
             }
@@ -2447,12 +2462,25 @@ impl Shell {
                 self.show_start()?;
             }
             Command::CloseActive => return self.command(Command::Close(active)),
-            Command::Restore => {
-                if let Some((ws, tab)) = self.closed.take() {
-                    if self.model.current().id == ws {
-                        self.model.reopen(tab);
-                        self.sync()?;
-                    }
+            Command::Restore | Command::UndoRemoval(_) => {
+                let ws = self.model.current().id;
+                if let Some((_, tab, index)) = self.closed.take_if(|(owner, tab, _)| {
+                    *owner == ws
+                        && match command {
+                            Command::UndoRemoval(id) => tab.id == id && tab.pinned,
+                            _ => true,
+                        }
+                }) {
+                    self.model.reopen_at(tab, index);
+                    self.sync()?;
+                }
+            }
+            Command::RemoveSaved(id) => {
+                self.refresh_url(id);
+                if let Some((index, mut tab)) = self.model.remove_saved(id) {
+                    session::retire(&mut tab);
+                    self.closed = Some((self.model.current().id, tab, index));
+                    self.sync()?;
                 }
             }
             Command::Close(id) => {
@@ -2467,25 +2495,25 @@ impl Shell {
                 else {
                     return Ok(());
                 };
+                let foreground = active == id || tab.is_grid_pin();
                 self.model.close(id);
-                if let Some(pin) = self.model.tab_mut(id) {
-                    // A pin keeps its identity and favicon, but has no page to
-                    // glide away or reopen. Drop even a playing or dirty page.
-                    session::retire(pin);
-                    self.drop_page(id)?;
-                    self.snapshots.remove(&id);
-                    self.popups.retain(|opener| opener != id);
-                    self.show_start()?;
+                if tab.pinned {
+                    self.unload_pin(id)?;
+                    if foreground {
+                        self.show_start()?;
+                    } else {
+                        self.sync()?;
+                    }
                 } else {
                     session::retire(&mut tab);
-                    self.closed = Some((self.model.current().id, tab));
+                    self.closed = Some((self.model.current().id, tab, usize::MAX));
                     self.sync()?;
                 }
             }
             Command::CloseAll => {
                 let ws_id = self.model.current().id;
                 if self.model.close_all_unpinned(ws_id) > 0 {
-                    if self.closed.as_ref().is_some_and(|(id, _)| *id == ws_id) {
+                    if self.closed.as_ref().is_some_and(|(id, _, _)| *id == ws_id) {
                         self.closed = None;
                     }
                     self.sync()?;
@@ -2702,6 +2730,7 @@ impl Shell {
                 if let (Some(opener), Some(_)) = (opener, self.model.tab(id)) {
                     let active = self.model.current().active == id;
                     self.model.close(id);
+                    self.unload_pin(id)?;
                     if active && self.model.tab(opener).is_some() {
                         self.model.select(opener);
                     }
@@ -3547,7 +3576,10 @@ mod tests {
             r#"{"close":1}"#,
             r#"{"addFolder":[true,1]}"#,
             r#"{"tile":[[1,2],"top"]}"#,
-            r#"{"arrange":[[1,2],1,[],null]}"#,
+            r#"{"arrange":[[1,2],1,[],"saved"]}"#,
+            r#"{"shelve":[1,{"folder":3}]}"#,
+            r#"{"removeSaved":1}"#,
+            r#"{"undoRemoval":1}"#,
             r#"{"containerMenu":{"x":4,"y":9,"width":44,"height":18,"about":{"pane":1}}}"#,
             r#"{"media":[1,"toggle"]}"#,
         ] {

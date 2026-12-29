@@ -75,15 +75,17 @@ function inky(img) {
 function tabMotion(start) {
   const motion = floeCurve.make(start, () => { tabDirty = true; drawLater(); });
   const to = motion.to.bind(motion);
-  motion.to = (v,token) => to(v, floeCurve.MS[token] || (token === "pane" ? 300 : 240));
+  motion.to = (v,token) => to(v, typeof token === "number" ? token : floeCurve.MS[token] || (token === "pane" ? 300 : 240));
   return motion;
 }
-/* The list has three parts: the pinned grid with the pinned folders under it, the
+/* The list has a pinned grid with pinned folders under it, full-width Saved rows, the
    other folders, and the loose tabs. Tabs that share a split are one block, in the
    order of their panes. It lies where the first loose one of them is, and a pinned
    one leaves the grid for as long as it is there. While a tab is dragged,
    `arranged` holds how the list would be if it were let go. */
-let arranged = null; // { tabs, id, split, folder }
+let arranged = null; // { tabs, id, split, folder, saved }
+const savedRow = (tab) => tab.pinned && (tab.saved || tab.folder !== null);
+const tabHome = (t) => t.folder !== null ? { folder: t.folder } : t.saved ? "saved" : t.pinned ? "grid" : "regular";
 function blocksOf(ws = state, how = ws === state ? arranged : null) {
   const all = ws.splits.map((s) => [...s]),
     at = how ? all.findIndex((s) => s.includes(how.id)) : -1;
@@ -97,6 +99,7 @@ function listed(ws = state, how = ws === state ? arranged : null) {
   const at = how && new Map(how.tabs.map((id, i) => [id, i])),
     order = at ? [...ws.tabs].sort((a, b) => (at.get(a.id) ?? 1e9) - (at.get(b.id) ?? 1e9)) : ws.tabs,
     grid = [],
+    saved = [],
     rest = [],
     shelves = ws.folders.map((folder) => ({ folder, ids: [] })),
     shelfOf = new Map(shelves.map((s) => [s.folder.id, s.ids])),
@@ -108,7 +111,8 @@ function listed(ws = state, how = ws === state ? arranged : null) {
   const home = (t) => {
     const f = how?.id === t.id ? how.folder : t.folder;
     if (f !== null) return shelfOf.get(f) || rest;
-    return t.pinned && t.folder === null ? grid : rest;
+    if (how?.id === t.id ? how.saved : t.saved) return saved;
+    return t.pinned && !t.saved && t.folder === null ? grid : rest;
   };
   for (const t of order) {
     const block = blockOf.get(t.id),
@@ -120,7 +124,7 @@ function listed(ws = state, how = ws === state ? arranged : null) {
     if (!block) home(t).push(t.id);
     else if (leads.get(block) === t) (home(t) === grid ? rest : home(t)).push(...block);
   }
-  return { grid, shelves, rest, blocks, blockOf };
+  return { grid, shelves, saved, rest, blocks, blockOf };
 }
 /* One element per tab, kept for as long as the tab lives. Every tab is placed
    by numbers, so the open list, the pinned grid and the top bar are the same
@@ -136,10 +140,12 @@ const tabList = $("tabs"),
   pinnedHead = el('<div class="pinned-head" aria-hidden="true"><span>Pinned</span><span class="pinned-count"></span></div>'),
   pinnedGroup = el('<div class="pinned" role="group" aria-label="Pinned"></div>'),
   keptGroup = el('<div class="regular kept" role="group" aria-label="Pinned folders"></div>'),
+  savedHead = el('<div class="pinned-head saved-head" aria-hidden="true">Saved</div>'),
+  savedGroup = el('<div class="regular saved" role="group" aria-label="Saved"></div>'),
   regularGroup = el('<div class="regular loose"></div>');
 const lit = { n: el('<i class="lit" aria-hidden="true"></i>') },
   rule = { n: el('<i class="rule" aria-hidden="true"></i>') };
-tabList.append(lit.n, rule.n, pinnedHead, pinnedGroup, keptGroup, regularGroup);
+tabList.append(lit.n, rule.n, pinnedHead, savedHead, pinnedGroup, keptGroup, savedGroup, regularGroup);
 // One card lies behind each split. The first one is always there.
 const cards = [];
 function newCard() {
@@ -156,7 +162,9 @@ lit.bottom = tabMotion(0);
 rule.x = tabMotion(0);
 rule.y = tabMotion(0);
 rule.o = tabMotion(0);
-const newShift = tabMotion(0),
+const savedFade = tabMotion(0),
+  savedShift = tabMotion(0),
+  newShift = tabMotion(0),
   newDrop = tabMotion(0);
 /* At the side, changing containers moves one reel. The tabs that go are lifted
    into a picture, the new ones are laid next to it, and `reel` carries both. It
@@ -174,8 +182,8 @@ function liftList(id) {
   const n = el('<div class="leftover" inert aria-hidden="true"><div></div></div>'),
     scroll = $("scroll"),
     page = n.firstChild;
-  page.append(...cards.map((c) => c.n.cloneNode()), lit.n.cloneNode(), pinnedHead.cloneNode(true));
-  for (const group of [pinnedGroup, keptGroup, regularGroup]) {
+  page.append(...cards.map((c) => c.n.cloneNode()), lit.n.cloneNode(), pinnedHead.cloneNode(true), savedHead.cloneNode(true), rule.n.cloneNode());
+  for (const group of [pinnedGroup, keptGroup, savedGroup, regularGroup]) {
     const copy = group.cloneNode();
     copy.removeAttribute("role");
     copy.removeAttribute("aria-label");
@@ -227,10 +235,10 @@ function chipWidth(name) {
 }
 /* Where every tab and folder belongs. What lies in a folder also gets `end`, the
    edge it is cut at, and `f`, how much of it is seen. */
-function tabGeometry(ws = state, space4 = room4tabs, how = ws === state ? arranged : null) {
+function tabGeometry(ws = state, space4 = room4tabs, how = ws === state ? arranged : null, rows = listed(ws, how)) {
   const { p, wide } = strip,
     g = new Map(),
-    { grid: pins, shelves, rest, blocks, blockOf } = listed(ws, how),
+    { grid: pins, shelves, saved, rest, blocks, blockOf } = rows,
     n = pins.length,
     kept = shelves.filter((s) => s.folder.pinned),
     loose = shelves.filter((s) => !s.folder.pinned);
@@ -238,9 +246,9 @@ function tabGeometry(ws = state, space4 = room4tabs, how = ws === state ? arrang
   g.pinCount = n + kept.reduce((sum, s) => sum + s.ids.length, 0);
   if (across()) {
     const pad = 3,
-      ruled = n || kept.length,
+      ruled = n || kept.length || saved.length,
       chips = new Map(shelves.map((s) => [s, chipWidth(s.folder.name)])),
-      weight = shelves.reduce((sum, s) => sum + s.ids.length * foldOf(ws, s.folder), rest.length),
+      weight = shelves.reduce((sum, s) => sum + s.ids.length * foldOf(ws, s.folder), rest.length + saved.length),
       fixed = n * 44 + (ruled ? 11 : 0) + [...chips.values()].reduce((a, b) => a + b + 2, 0) + blocks.length * 2 * pad,
       tw = clamp((space4 - fixed) / Math.max(1, weight) - 2, 38, 190);
     pins.forEach((id, i) => g.set(id, { x: i * 44, y: 4, w: 38 }));
@@ -272,6 +280,7 @@ function tabGeometry(ws = state, space4 = room4tabs, how = ws === state ? arrang
       for (const one of [...s.ids.map((id) => g.get(id)), ...g.cards.slice(cards)]) Object.assign(one, { end: x - 2, f });
     };
     kept.forEach(shelve);
+    run(saved);
     g.rule = ruled ? { x: x + 1, y: 12 } : null;
     if (ruled) x += 11;
     loose.forEach(shelve);
@@ -323,11 +332,19 @@ function tabGeometry(ws = state, space4 = room4tabs, how = ws === state ? arrang
     for (const one of [...s.ids.map((id) => g.get(id)), ...g.cards.slice(cards)]) Object.assign(one, { end: y, f });
   };
   kept.forEach(shelve);
+  // During a drag the empty heading is a target above New Tab.
+  g.savedY = y;
+  g.showSaved = saved.length > 0 || (ws === state && !!drag?.moved);
+  if (g.showSaved) {
+    y += 22;
+    run(saved, 0, full);
+    g.rule = { x: 8, y: y + 5 };
+    y += 12;
+  } else g.rule = null;
   g.newY = y;
   y += 38;
   loose.forEach(shelve);
   run(rest, 0, full);
-  g.rule = null;
   g.width = full;
   g.height = y;
   return g;
@@ -350,12 +367,9 @@ function makeCell(id) {
   c.sk = el('<i class="sk line" aria-hidden="true"></i>');
   c.sk.style.width = 34 + ((id * 37) % 32) + "%";
   c.select.append(c.mark, c.label, c.sk, c.zz);
-  c.pin = button("", () => send({ pin: id }));
-  c.pin.append(glyph("pin"));
-  c.pin.className = "act pin";
-  c.tile = button("", () => send(paned(id) ? { unsplit: id } : { dropTab: id }));
-  c.tile.append(glyph("split"));
-  c.tile.className = "act tile";
+  c.remove = button("", () => send({ removeSaved: id }));
+  c.remove.append(glyph("trash-2"));
+  c.remove.className = "act remove";
   c.close = button("", () => send({ close: id }));
   // Closing a background pin mustn't take the cursor out of New Tab search.
   c.close.onmousedown = e => {
@@ -366,13 +380,13 @@ function makeCell(id) {
   c.select.onauxclick = (e) => {
     if (e.button === 1 && !c.close.hidden) c.close.click();
   };
-  n.append(c.select, c.tile, c.pin, c.close);
+  n.append(c.select, c.remove, c.close);
   return c;
 }
 const LATE = 12000; // a page that takes longer is not about to arrive
 function fillCell(c, tab, active = state.active, ws = state) {
   // Folding a folder says nothing new about a thousand tabs.
-  const known = [tab.title, tab.url, tab.icon, tab.loading, tab.asleep, tab.pinned, tab.id === active,
+  const known = [tab.title, tab.url, tab.icon, tab.loading, tab.asleep, tab.pinned, tab.saved, tab.folder, tab.id === active,
     paned(tab.id, ws), ws.folders.find((f) => f.id === tab.folder)?.name, iconNow()].join("\n");
   if (c.known === known) return void (c.tab = tab);
   c.known = known;
@@ -401,22 +415,23 @@ function fillCell(c, tab, active = state.active, ws = state) {
   const naming = tab.loading && c.hope && title === host,
     named = c.n.classList.contains("naming") && !naming;
   c.pinned = tab.pinned;
-  c.grid = tab.pinned && !folder && !split;
+  c.grid = tab.pinned && !tab.saved && !folder && !split;
   drawMark(c.mark, tab, c.hope, c.grid);
   c.n.classList.toggle("naming", naming);
   c.n.classList.toggle("active", on);
   c.n.classList.toggle("paned", split);
   c.select.setAttribute("aria-current", on);
   c.select.setAttribute("aria-busy", tab.loading);
-  const where = [split && "In Split View", folder && "In folder " + folder.name].filter(Boolean).join(", ");
+  const where = [split && "In Split View", tab.saved && "In Saved", folder && "In folder " + folder.name].filter(Boolean).join(", ");
   if (where) c.select.setAttribute("aria-description", where);
   else c.select.removeAttribute("aria-description");
   say(c.select, title + (tab.asleep ? ", sleeping" : ""));
-  say(c.pin, tab.pinned ? "Unpin this tab" : "Pin this tab");
-  say(c.tile, split ? "Take out of Split View" : "Open in Split View");
-  c.pin.hidden = c.grid;
-  say(c.close, tab.pinned && !folder ? "Close " + title + " and keep pinned" : "Close " + title);
-  c.zz.style.display = tab.asleep ? "" : "none";
+  const kept = savedRow(tab);
+  c.remove.hidden = !kept;
+  c.n.classList.toggle("persistent", !!kept);
+  c.n.classList.toggle("unloaded", !!tab.asleep);
+  say(c.remove, tab.saved ? "Remove from Saved" : "Remove from pinned folder");
+  say(c.close, tab.pinned ? "Close tab and keep " + (tab.saved ? "saved" : "pinned") : "Close " + title);
   if (c.label.textContent !== title) c.label.textContent = title;
   if (named) sharpen(c.label, 1);
 }
@@ -581,22 +596,46 @@ function moveCards(glide = true, wait = 0, snap = false) {
 }
 const alike = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
 const samePlace = (a, b) =>
-  a === b || !!(a && b && a.id === b.id && a.folder === b.folder && alike(a.split, b.split) && alike(a.tabs, b.tabs));
+  a === b || !!(a && b && a.id === b.id && a.folder === b.folder && !!a.saved === !!b.saved && alike(a.split, b.split) && alike(a.tabs, b.tabs));
+// The heading, divider and New Tab follow the same glides as the rows.
+function moveSections(previous, wait = 0, snap = false) {
+  const shift = (motion, from, to) => {
+    if (snap || from == null || to == null) return motion.set(0);
+    if (from === to) return;
+    motion.set(motion.value + from - to);
+    const go = () => motion.to(0, "pane");
+    if (wait && !reduced()) setTimeout(go, wait);
+    else go();
+  };
+  shift(savedShift, previous?.savedY, geometry.savedY);
+  if (!snap) shift(newDrop, previous?.newY, geometry.newY);
+  if (snap) rule.o.set(geometry.rule ? 1 : 0);
+  if (geometry.rule && previous?.rule && !snap) glideFrom(rule, drawn(rule, previous.rule), geometry.rule, "pane", wait);
+  rule.o.to(geometry.rule ? 1 : 0, "menu");
+  savedFade.to(geometry.showSaved ? 1 : 0, "menu");
+}
 /* Show the list in the order it would have. Everything in the way glides aside. */
 function rearrange(next) {
   if (samePlace(next, arranged)) return;
-  const was = standing();
+  const previous = geometry, moved = next?.id ?? arranged.id;
   arranged = next;
-  geometry = tabGeometry();
-  const { grid, blockOf } = listed(),
-    tiles = new Set(grid),
-    from = next && state.tabs.find((t) => t.id === next.id)?.folder;
-  for (const [id, c] of cells) {
-    c.n.classList.toggle("paned", blockOf.has(id));
+  const rows = listed();
+  geometry = tabGeometry(state, room4tabs, arranged, rows);
+  moveSections(previous);
+  const from = next && state.tabs.find((t) => t.id === next.id)?.folder;
+  // Only the dragged row and its original split can change presentation.
+  for (const id of state.splits.find((ids) => ids.includes(moved)) || [moved]) {
+    const c = cells.get(id);
+    if (!c) continue;
+    c.n.classList.toggle("paned", rows.blockOf.has(id));
     c.known = null;
-    c.grid = tiles.has(id);
+    c.grid = rows.grid.includes(id);
   }
-  for (const [id, c] of movers()) if (was.has(id) && geometry.has(id)) glideFrom(c, was.get(id), geometry.get(id), "menu");
+  for (const [id, c] of movers()) {
+    const was = previous.get(id), now = geometry.get(id);
+    if (!was || !now || (was.x === now.x && was.y === now.y && was.w === now.w)) continue;
+    glideFrom(c, drawn(c, was), now, "menu");
+  }
   for (const [id, h] of heads) h.n.classList.toggle("aimed", next?.folder === id && id !== from);
   moveCards();
   tabDirty = true;
@@ -610,7 +649,7 @@ function rearrange(next) {
 let seats = null; // { of, id, ... }
 function placesOf(id) {
   if (seats?.of === state && seats.id === id) return seats;
-  const { grid, shelves, rest, blocks } = listed(state, null),
+  const { grid, shelves, saved, rest, blocks } = listed(state, null),
     byId = new Map(state.tabs.map((t) => [t.id, t])),
     tab = byId.get(id),
     block = blocks.find((b) => b.includes(id)),
@@ -619,6 +658,7 @@ function placesOf(id) {
     lists = [
       { ids: grid, folder: null, grid: true },
       ...shelves.map((s) => ({ ids: s.ids, folder: s.folder.id, shut: !s.folder.open })),
+      ...(saved.length || (drag?.moved && !across()) ? [{ ids: saved, folder: null, saved: true, empty: !saved.length }] : []),
       { ids: rest, folder: null },
     ],
     // The whole order is only written down for the place that is taken.
@@ -630,7 +670,7 @@ function placesOf(id) {
     for (let i = 0; i <= mates.length; i++) {
       const next = [...mates.slice(0, i), id, ...mates.slice(i)],
         ids = [...list.ids.slice(0, from), ...next, ...list.ids.slice(from + block.length)];
-      seats.inBlock.push({ tabs: order(list, ids), id, split: next, folder: tab.folder });
+      seats.inBlock.push({ tabs: order(list, ids), id, split: next, folder: tab.folder, saved: tab.saved });
     }
   }
   for (const list of lists) list.ids = list.ids.filter((x) => x !== id);
@@ -653,7 +693,7 @@ function placesOf(id) {
   let before = 0;
   for (const list of lists) {
     const shelf = left.shelves.find((s) => s.folder.id === list.folder),
-      ids = list.grid ? left.grid : shelf ? shelf.ids : left.rest,
+      ids = list.grid ? left.grid : list.saved ? left.saved : shelf ? shelf.ids : left.rest,
       seen = ranks(ids),
       gaps = [0]; // edges of blocks above each place
     ids.forEach((x, i) => {
@@ -663,7 +703,7 @@ function placesOf(id) {
     const one = { ...list, of: shelf?.folder, count: ids.length, gaps, places: [] };
     seats.lists.push(one);
     const barred =
-      (block && tab.pinned && tab.folder === null) || (tile ? !list.grid && list.folder === null : list.grid);
+      (block && tab.pinned && !tab.saved && tab.folder === null) || (tile ? !list.grid && list.folder === null : list.grid);
     if (!barred) {
       let at = 0;
       for (let i = 0; i <= list.ids.length; i++) {
@@ -679,6 +719,7 @@ function placesOf(id) {
               id,
               split: mates,
               folder: list.folder,
+              saved: list.saved,
             };
             Object.defineProperty(this, "how", { value: how });
             return how;
@@ -689,7 +730,7 @@ function placesOf(id) {
     before += list.ids.length;
   }
   // Folders come in the order they were made, but pinned ones are shown first.
-  const row = (l) => (l.grid ? 0 : !l.of ? 3 : l.of.pinned ? 1 : 2);
+  const row = (l) => (l.grid ? 0 : l.saved ? 2 : !l.of ? 4 : l.of.pinned ? 1 : 3);
   seats.lists.sort((a, b) => row(a) - row(b));
   return seats;
 }
@@ -703,7 +744,7 @@ function placeNear(id, x, y, left) {
     { p, wide } = strip,
     { tile: pin, inBlock, lists, blocks } = placesOf(id),
     [grid, ...others] = lists,
-    kept = others.some((l) => l.of?.pinned),
+    kept = others.some((l) => l.of?.pinned || (top && l.saved)),
     fold = (l) => (l.of ? foldOf(state, l.of) : 1);
   let best,
     least = Infinity;
@@ -728,7 +769,7 @@ function placeNear(id, x, y, left) {
       tabs = 0, // and how many tabs come before
       ruling = !!(grid.count || kept); // the line between pinned and loose
     others.forEach((l, i) => {
-      if (ruling && !l.of?.pinned) {
+      if (ruling && !l.saved && !l.of?.pinned) {
         ruling = false;
         edge += 11;
       }
@@ -761,13 +802,20 @@ function placeNear(id, x, y, left) {
     loose = false;
   const free = !pin || y >= from;
   for (const l of others) {
-    if (!loose && !l.of?.pinned) {
+    if (l.saved) from += 22;
+    if (!loose && !l.saved && !l.of?.pinned) {
       loose = true;
       from += 38; // the button for a new tab
     }
     const head = from;
     if (l.of) from += 38;
-    if (free)
+    // Along the indented edge, leave room to append to the last pinned
+    // folder. The middle of the heading always accepts the first Saved row.
+    const inset = kept && left > 7 ? 8 : 0;
+    if (l.saved && y >= head - 22 + inset && y < head && l.places.length) return l.places[0].how;
+    // An empty heading offers only its own area. A small movement on
+    // the first regular row should never silently save it.
+    if (free && (!l.empty || y < head + 12))
       for (const place of l.places)
         offer(
           place,
@@ -775,6 +823,7 @@ function placeNear(id, x, y, left) {
             ? Math.abs(head + 18 - y) + Math.abs(left) * 0.3
             : Math.abs(from + place.at * 38 + l.gaps[place.at] * 4 + 18 - y) + Math.abs((l.of ? 14 : 0) - left) * 0.3,
         );
+    if (l.saved) from += 12;
     from += (l.count * 38 + l.gaps[l.count] * 4 + (l.of && !l.count ? HINT : 0)) * fold(l);
   }
   return best?.how;
@@ -818,7 +867,7 @@ function renderTabs() {
   if (drag?.moved) return;
   // Loading, title and icon updates don't move a tab. Keep scroll, focus
   // and in-progress glides intact instead of measuring the whole strip.
-  const key = JSON.stringify([state.current, state.tabs.map(t => [t.id, t.folder, t.pinned]),
+  const key = JSON.stringify([state.current, state.tabs.map(t => [t.id, t.folder, t.pinned, t.saved]),
     state.folders, state.active, state.splits, arranged, iconNow()]);
   if (key === listKey) {
     for (const tab of state.tabs) {
@@ -845,7 +894,7 @@ function renderTabs() {
   // 1. where everything is now
   const was = standing(),
     litWas = lit.at,
-    ruleWas = geometry?.rule && drawn(rule, geometry.rule),
+    previous = geometry,
     widthWas = geometry && Math.min(geometry.width, room4tabs);
   // 2. the new list
   const held = document.activeElement,
@@ -889,12 +938,13 @@ function renderTabs() {
     foldTo(f.id, f.open);
     fillHead(h, f, state.tabs.filter((t) => t.folder === f.id).length);
   }
-  const { grid, shelves, rest } = listed(),
+  const { grid, shelves, saved, rest } = listed(),
     byId = new Map(state.tabs.map((t) => [t.id, t])),
     shelf = (pinned) => shelves.filter((s) => s.folder.pinned === pinned).flatMap((s) => [s.folder.id, ...s.ids]);
   for (const [group, ids] of [
     [pinnedGroup, grid],
     [keptGroup, shelf(true)],
+    [savedGroup, saved],
     [regularGroup, [...shelf(false), ...rest]],
   ]) {
     let next = group.firstElementChild;
@@ -921,7 +971,7 @@ function renderTabs() {
   pinnedHead.hidden = !(grid.length || kept) || across();
   pinnedHead.lastChild.textContent = geometry.pinCount || "";
   // A closed row fades first. Then the gap closes behind it.
-  const wait = closing ? 90 : 0;
+  const wait = closing ? 130 : 0;
   for (const [id, c] of movers()) if (was.has(id) && !swap) glideFrom(c, was.get(id), geometry.get(id), "pane", wait);
   if (!first && !swap && !way)
     for (const c of fresh) {
@@ -939,9 +989,7 @@ function renderTabs() {
     lit.o.set(swap || way ? 1 : 0);
   }
   lit.o.to(chosen ? 1 : 0, "menu");
-  if (swap) rule.o.set(geometry.rule ? 1 : 0);
-  if (geometry.rule && ruleWas && !way && !swap) glideFrom(rule, ruleWas, geometry.rule, "pane");
-  rule.o.to(geometry.rule ? 1 : 0, "menu");
+  moveSections(previous, wait, swap || way);
   if (swap) newShift.set(0);
   if (across() && widthWas !== undefined && !swap) {
     const gap = widthWas - Math.min(geometry.width, room4tabs);
@@ -971,7 +1019,8 @@ function renderTabs() {
 }
 
 function drawTabs(p, wide, side) {
-  if (!tabDirty && strip.wide === wide && !across() && !strip.top) return;
+  const sameStrip = strip.wide === wide && strip.p === p && !across() && !strip.top;
+  if (!tabDirty && sameStrip) return;
   tabDirty = false;
   strip = { p, wide, side, top:across() };
   if (!state || !geometry) return;
@@ -983,7 +1032,9 @@ function drawTabs(p, wide, side) {
   if (top && leftovers.size) dropLeftovers();
   const slid = top ? 0 : reelOff();
   for (const { n, at } of leftovers.values()) put(n, { transform: at2(at - reel.value, 0) });
-  geometry = tabGeometry();
+  // During a drag, rearrange already computed these positions. Only a
+  // resize or a folding folder changes them between pointer events.
+  if (!drag?.moved || !sameStrip || [...folds.values()].some((f) => f.moving)) geometry = tabGeometry();
   put(tabList, { width: geometry.width + "px", height: geometry.height + "px" });
   // What a folder does not show yet is cut off at its edge and fades with it.
   const beyond = (g, r, h = 36) =>
@@ -1011,7 +1062,7 @@ function drawTabs(p, wide, side) {
     });
     const shown = say * (1 - f) * (top && c.grid ? 0 : 1);
     put(c.label, { opacity: shown });
-    put(c.zz, { opacity: shown });
+    put(c.zz, { visibility: shown > 0.5 ? "" : "hidden" });
     return r;
   };
   const paintHead = (h, g) => {
@@ -1082,12 +1133,16 @@ function drawTabs(p, wide, side) {
   if (geometry.rule) {
     const r = drawn(rule, geometry.rule);
     put(rule.n, {
-      transform: at2(r.x, r.y),
-      width: top ? "1px" : side - 16 + "px",
-      height: top ? "20px" : "1px",
+      transform: at2(r.x + slid, r.y),
+      width: top ? "1px" : full - 16 + "px",
+      height: top ? "20px" : "var(--hair)",
     });
   }
   put(rule.n, { opacity: rule.o.value });
+  put(savedHead, {
+    transform: at2(slid, (geometry.savedY || 0) + savedShift.value),
+    opacity: top ? 0 : say * savedFade.value,
+  });
   put(pinnedHead, {
     transform: at2(slid, 38),
     opacity: !top && !pinnedHead.hidden ? say : 0,

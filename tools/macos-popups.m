@@ -576,7 +576,7 @@ static void panes(WKWebView *chrome) {
     check(chrome, @"!!naming && document.activeElement.matches('.rename')");
     js(chrome, @"document.activeElement.value='Reading';naming.end(true);0");
     check(chrome, @"state.folders.length===1 && state.folders[0].pinned && state.folders[0].name==='Reading'");
-    js(chrome, [NSString stringWithFormat:@"send({shelve:[%ld,state.folders[0].id]});0", b]);
+    js(chrome, [NSString stringWithFormat:@"send({shelve:[%ld,{folder:state.folders[0].id}]});0", b]);
     check(chrome, [NSString stringWithFormat:@"state.tabs.find(t=>t.id===%ld).pinned && %@", b, REST]);
     js(chrome, @"heads.values().next().value.fold.click();0");
     check(chrome, [NSString stringWithFormat:@"!state.folders[0].open && getComputedStyle(cells.get(%ld).n).visibility==='hidden' && %@", b, REST]);

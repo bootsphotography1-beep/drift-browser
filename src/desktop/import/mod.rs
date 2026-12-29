@@ -186,6 +186,7 @@ fn merge(model: &mut Browser, id: u64, links: Vec<Link>) -> usize {
         .into_iter()
         .filter(|l| seen.insert(l.url.clone()))
         .map(|l| SavedPin {
+            saved: false,
             url: l.url,
             title: l.title,
             folder: Some(0),

@@ -80,6 +80,12 @@ fn decode_pins(bytes: &[u8]) -> Option<Vec<ContainerPins>> {
             }
         }
         for pin in &mut entry.pins {
+            if pin
+                .folder
+                .is_some_and(|index| pin.saved || index >= entry.folders.len())
+            {
+                return None;
+            }
             durable(&mut pin.url, &mut pin.title)?;
         }
     }
@@ -221,6 +227,64 @@ impl Drop for TestDir {
 }
 
 #[test]
+fn legacy_pins_and_duplicate_saved_rows_survive_encrypted_restart() {
+    use floe::model::TabHome;
+    let dir = TestDir::new("saved-rows");
+    let session = dir.0.join("session.json");
+    let pins = dir.0.join("pins.json");
+    let missing = dir.0.join("missing.json");
+    let mut model = Browser::default();
+    let url = "https://private.example/article";
+    let tile = model.new_tab(url.into());
+    model.toggle_pin(tile);
+    let row = model.new_tab(url.into());
+    model.add_folder(true, Some(row));
+    // Serialize the previous schema into the same authenticated stores.
+    let mut old = serde_json::to_value(&model).unwrap();
+    let mut backup = serde_json::to_value(model.saved_pins()).unwrap();
+    for t in old["workspaces"][0]["tabs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .chain(backup[0]["pins"].as_array_mut().unwrap())
+    {
+        t.as_object_mut().unwrap().remove("saved");
+    }
+    write_atomic(&session, &serde_json::to_vec(&old).unwrap()).unwrap();
+    write_atomic(&pins, &serde_json::to_vec(&backup).unwrap()).unwrap();
+    let load = |path: &Path, restore| {
+        load_from(path, &pins, restore, |_, _| panic!("unexpected recovery"))
+            .unwrap()
+            .0
+    };
+    for path in [&session, &missing] {
+        assert_eq!(load(path, true).saved_pins(), model.saved_pins());
+    }
+    let mut upgraded = load(&session, true);
+    for title in ["Reading", "Later"] {
+        let id = upgraded.new_tab(url.into());
+        upgraded.tab_mut(id).unwrap().title = title.into();
+        upgraded.shelve(id, TabHome::Saved);
+    }
+    save_to(&session, &pins, &upgraded).unwrap();
+    for path in [&session, &pins] {
+        assert!(!String::from_utf8_lossy(&fs::read(path).unwrap()).contains(url));
+    }
+    for (path, restore) in [
+        (&session, true),
+        (&session, false),
+        (&missing, true),
+        (&missing, false),
+    ] {
+        let mut restarted = load(path, restore);
+        assert!(!restarted.tab(restarted.current().active).unwrap().pinned);
+        assert_eq!(restarted.saved_pins(), upgraded.saved_pins());
+        restarted.merge_pins(&upgraded.saved_pins());
+        assert_eq!(restarted.saved_pins(), upgraded.saved_pins());
+    }
+}
+
+#[test]
 fn restores_pins_and_stable_profiles_and_rejects_local_paths() {
     let mut model = Browser::first_run();
     let id = model.add_workspace("Studio".into());
@@ -345,7 +409,7 @@ fn folders_and_splits_survive_a_restart_in_their_own_container() {
         (&[b, a][..], Shape::Top)
     );
 
-    // Every tab is closed. The pinned folder is still there after a restart,
+    // Closing every page keeps the pinned folder and its rows after a restart,
     // from the session as well as from the pins alone.
     let mut emptied = model.clone();
     emptied.remove_folder(loose);
@@ -357,6 +421,7 @@ fn folders_and_splits_survive_a_restart_in_their_own_container() {
     for path in [&session_path, &dir.0.join("missing.json")] {
         let next = load_from(path, &pins_path, true, no_prompt).unwrap().0;
         let ws = next.workspaces.iter().find(|w| w.name == "Work").unwrap();
+        assert_eq!(ws.tabs.iter().filter(|t| t.folder.is_some()).count(), 2);
         assert_eq!(ws.folders().len(), 1);
         assert_eq!(ws.folders()[0].name, "Reading");
         assert!(ws.folders()[0].pinned && !ws.folders()[0].open);
