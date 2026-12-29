@@ -77,9 +77,38 @@ function showLoginOffer({ site, user, users, save, token }) {
   group.append(unlock, search, list, link);
   part.append(group, text("p", "Each container has its own logins. Choose an account on a sign-in page and verify with your device to fill it. Anyone with clipboard access can read a copied password."));
   let timer, hide, token, entries = [];
+  function closeEditor() {
+    const editor = list.querySelector(".login-editor");
+    if (!editor) return;
+    for (const input of editor.querySelectorAll("input")) input.value = "";
+    editor.remove();
+  }
   function mask() {
     clearTimeout(hide);
+    closeEditor();
     for (const n of list.querySelectorAll("output")) n.textContent = "••••••••";
+  }
+  function edit(item, i, user) {
+    mask();
+    const editor = el('<div class="login-editor"><div class="login-fields"><label>Username<input autocomplete="off" spellcheck="false"></label><label>New password<input type="password" autocomplete="new-password" placeholder="Leave blank to keep current"></label></div><div class="login-tools"></div></div>');
+    const [name, password] = editor.querySelectorAll("input");
+    name.value = user;
+    const save = loginButton("Save changes", () => {
+      if (!token || save.disabled) return;
+      request({ edit: [token, i, name.value.trim(), password.value] });
+      closeEditor();
+    });
+    editor.oninput = () => {
+      const value = name.value.trim();
+      save.disabled = !value || value === password.value || (value === user && !password.value);
+    };
+    editor.oninput();
+    editor.onkeydown = e => {
+      if (e.key === "Escape") { e.stopPropagation(); closeEditor(); }
+    };
+    editor.lastChild.append(loginButton("Cancel", closeEditor), save);
+    item.append(editor);
+    name.focus();
   }
   window.lockPasswords = notify => {
     clearTimeout(timer);
@@ -110,9 +139,17 @@ function showLoginOffer({ site, user, users, save, token }) {
         if (remove.dataset.confirm) return act("delete");
         remove.dataset.confirm = "yes";
         remove.textContent = "Confirm delete";
+        remove.focus({ preventScroll: true });
         remove.onblur = () => { delete remove.dataset.confirm; remove.textContent = "Delete"; };
       });
-      tools.append(loginButton("Show", () => act("reveal")), loginButton("Copy", () => act("copy")), remove);
+      remove.className = "remove-login";
+      // WebKit otherwise blurs the focused button on the second press,
+      // canceling confirmation before it can dispatch the click.
+      remove.onmousedown = e => {
+        if (remove.dataset.confirm && e.button === 0) e.preventDefault();
+      };
+      tools.append(loginButton("Show", () => act("reveal")), loginButton("Copy", () => act("copy")),
+        loginButton("Edit", () => edit(item, i, user)), remove);
       list.append(item);
     });
     if (!list.childElementCount) list.append(text("p", entries.length ? "No matching logins." : "No logins saved in this container."));

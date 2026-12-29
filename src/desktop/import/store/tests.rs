@@ -134,6 +134,58 @@ fn csv_rejects_control_usernames_and_oversized_fields() {
 }
 
 #[test]
+fn verified_edit_keeps_the_origin_and_rejects_missing_or_conflicting_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let vault = Fixture::default();
+    let store = vault.store(&temp);
+    let proof = test_verification();
+    store.save_login(SITE, "alice", "fixture-first").unwrap();
+    store.save_login(SITE, "other", "fixture-other").unwrap();
+    let edit = |old, new, password| store.edit_login(&proof, SITE, old, new, password);
+    assert!(edit("alice", "other", "fixture-new").is_err());
+    assert!(edit("missing", "missing", "fixture-new").is_err());
+    edit("alice", "alice", "fixture-next").unwrap();
+    edit("alice", "renamed", "").unwrap();
+    assert!(store.read_login(&proof, SITE, "alice").is_err());
+    assert_eq!(
+        &*store.read_login(&proof, SITE, "renamed").unwrap(),
+        "fixture-next"
+    );
+    edit("renamed", "final", "fixture-new").unwrap();
+    assert_eq!(
+        &*store.read_login(&proof, SITE, "final").unwrap(),
+        "fixture-new"
+    );
+    assert_eq!(
+        &*store.read_login(&proof, SITE, "other").unwrap(),
+        "fixture-other"
+    );
+    assert_eq!(vault.secrets.lock().unwrap().len(), 2);
+    assert!(!String::from_utf8_lossy(&index_bytes(&store)).contains("fixture-"));
+}
+
+#[test]
+fn interrupted_rename_keeps_one_recoverable_login() {
+    let temp = tempfile::tempdir().unwrap();
+    let vault = Fixture::default();
+    let store = vault.store(&temp);
+    let proof = test_verification();
+    store.save_login(SITE, "alice", "fixture-first").unwrap();
+    vault.error_after_write.store(true, Ordering::Relaxed);
+    assert!(store
+        .edit_login(&proof, SITE, "alice", "renamed", "fixture-new")
+        .is_err());
+    vault.error_after_write.store(false, Ordering::Relaxed);
+    store.recover_logins(&proof).unwrap();
+    assert_eq!(
+        &*store.read_login(&proof, SITE, "alice").unwrap(),
+        "fixture-first"
+    );
+    assert!(store.read_login(&proof, SITE, "renamed").is_err());
+    assert_eq!(vault.secrets.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn login_crud_rolls_back_failures_and_keeps_secrets_out_of_the_index() {
     let temp = tempfile::tempdir().unwrap();
     let vault = Fixture::default();

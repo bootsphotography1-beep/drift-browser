@@ -227,7 +227,15 @@ fn window_bounds(window: &Window) -> Rect {
     .rect()
 }
 
-#[derive(Debug, Deserialize)]
+// These messages can contain URLs, authorization codes and passwords.
+// Keep event-loop diagnostics and panic reports independent of payloads.
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Command(redacted)")
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
     #[cfg(target_os = "macos")]
@@ -405,7 +413,12 @@ enum Observation {
     Scroll(u32),
 }
 
-#[derive(Debug)]
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Event(redacted)")
+    }
+}
+
 enum Event {
     #[cfg(target_os = "macos")]
     BrowserChanged(bool),
@@ -2882,10 +2895,11 @@ fn chrome_builder(builder: WebViewBuilder<'_>, commands: Proxy, face: Face) -> W
         })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_initialization_script(tiles())
-        .with_ipc_handler(move |request| {
-            if let Some(action) =
-                chrome_command(&request.uri().to_string(), request.body(), &channel)
-            {
+        .with_ipc_handler(move |mut request| {
+            use zeroize::Zeroize;
+            let action = chrome_command(&request.uri().to_string(), request.body(), &channel);
+            request.body_mut().zeroize();
+            if let Some(action) = action {
                 let _ = commands.send_event(Event::Command(action));
             }
         })
@@ -3019,14 +3033,14 @@ pub fn run() -> Result<()> {
         .and_then(|s| Url::parse(&s).ok())
         .and_then(address::destination);
     let opened = profile_recovery::open(&root, link.as_ref())
-        .inspect_err(|e| trace(&format!("profile not opened: {e:?}")))?;
+        .inspect_err(|e| trace(&format!("profile not opened: {:?}", e.kind())))?;
     let Some((opened, preflight)) = opened else {
         trace("handed over");
         return Ok(());
     };
     let mut profile = Some(opened);
-    let unreadable = |e: &dyn std::fmt::Debug| {
-        trace(&format!("profile not read: {e:?}"));
+    let unreadable = |e: &std::io::Error| {
+        trace(&format!("profile not read: {:?}", e.kind()));
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("floe couldn't read your saved tabs")
@@ -3320,6 +3334,24 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_formatting_omits_url_tokens_and_login_fields() {
+        let marker = "private-fixture";
+        let link = Url::parse(&format!("https://example.org/?code={marker}")).unwrap();
+        for event in [
+            Event::Link(Some(link.clone())),
+            Event::Command(Command::Go(link.to_string())),
+            Event::Title(1, marker.into()),
+            Event::Command(Command::Password(passwords::Action::Save(
+                marker.into(),
+                marker.into(),
+            ))),
+        ] {
+            assert!(!format!("{event:?}").contains(marker));
+        }
+        assert!(!format!("{:?}", Command::Go(link.to_string())).contains(marker));
+    }
+
+    #[test]
     fn privileged_commands_require_local_source_and_per_view_channel() {
         let (html, key) = chrome_document(Face::Window);
         let (palette, other) = chrome_document(Face::Palette);
@@ -3353,6 +3385,7 @@ mod tests {
             r#"{"import":[1,"passwords"]}"#,
             r#"{"password":"unlock"}"#,
             r#"{"password":{"fill":["nonce",0]}}"#,
+            r#"{"password":{"edit":["nonce",0,"alice","fixture-new"]}}"#,
             r#""downloadList""#,
             r#"{"suggest":[1,1,1,true,"test"]}"#,
         ] {
@@ -3419,6 +3452,12 @@ mod tests {
     #[test]
     fn only_the_chrome_can_touch_files() {
         for input in [
+            r#"{"password":"unlock"}"#,
+            r#"{"password":{"reveal":["list",0]}}"#,
+            r#"{"password":{"copy":["list",0]}}"#,
+            r#"{"password":{"delete":["list",0]}}"#,
+            r#"{"password":{"edit":["list",0,"alice","fixture-new"]}}"#,
+            r#"{"password":{"fill":["offer",0]}}"#,
             r#""detectBrowsers""#,
             r#"{"import":[1,{"browser":{"index":0,"bookmarks":true,"history":false}}]}"#,
             r#"{"import":[1,"passwords"]}"#,

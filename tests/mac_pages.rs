@@ -8,5 +8,9 @@ mod desktop;
 
 fn main() {
     #[cfg(target_os = "macos")]
-    desktop::page_test::run();
+    if std::env::args().nth(1).as_deref() == Some("--login-redirect") {
+        desktop::page_test::login_redirect();
+    } else {
+        desktop::page_test::run();
+    }
 }

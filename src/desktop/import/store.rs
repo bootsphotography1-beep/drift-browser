@@ -162,6 +162,17 @@ impl Store {
         self.journal()?.save(origin, user, password)
     }
 
+    pub fn edit_login(
+        &self,
+        proof: &Verified,
+        origin: &str,
+        user: &str,
+        name: &str,
+        password: &str,
+    ) -> Result<()> {
+        self.journal()?.edit(proof, origin, user, name, password)
+    }
+
     pub fn delete_login(&self, _: &Verified, origin: &str, user: &str) -> Result<()> {
         self.journal()?.delete(origin, user)
     }
