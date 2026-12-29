@@ -9,7 +9,14 @@ An experimental desktop browser built in Rust with [Tao](https://github.com/taur
 
 **v0.2 is a development build.** Use it for testing. The main window restores containers, pins, folders, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Files go to the system's Downloads folder. There are no extensions. See the [architecture and limits](docs/architecture.md).
 
-The first launch encrypts existing floe profile files automatically. Keep the profile folder and its Keychain or Windows Credential Manager entry together. Losing that key prevents recovery. WebKit and WebView2 manage their own site data and caches. Turn on FileVault or BitLocker for whole-device protection.
+The first launch encrypts existing floe profile files automatically. **Do not open the upgraded profile with an older build.** Keep the folder and its matching Keychain or Windows Credential Manager entry together. A folder copy alone cannot restore your data. WebKit and WebView2 manage their own site data and caches. Turn on FileVault or BitLocker for whole-device protection.
+
+### If the local profile won't open
+
+- Quit other copies of floe. If your credential store is locked or access was denied, unlock it and retry. A locally signed Mac build may ask for access again after an update.
+- If a file is damaged, floe offers to move it aside and use the other files. With a missing key or damaged key file, you can quit or start a new encrypted profile. Starting fresh cannot decrypt old files or sign you out of websites.
+- Before restoring, quit floe and preserve the entire folder, including `profile.key-id` and `quarantine`. Look in `~/Library/Application Support/floe` on Mac or `%LOCALAPPDATA%\floe` on Windows. Quarantine keeps the original bytes, so older files may contain readable data. Keep them private. Restore matching files and system credentials together. OS backup and device transfer have not been verified. A permanently lost key cannot be recreated.
+- After an interrupted password change or import, unlock **Settings → Passwords** in that container to finish pending changes. Reimport the CSV to add missing entries. The original CSV is unencrypted.
 
 ## Run
 
@@ -62,7 +69,7 @@ floe checks Chrome (including Beta and Canary), Chromium, Safari, Arc, Brave, Ed
 
 Bookmarks become sleeping tabs in a collapsed **Imported bookmarks** folder. The command palette searches imported titles and URLs in the current container. Before import, counts show readable entries. After import, counts reflect new, distinct web addresses. Local files, scripts and URLs containing credentials are skipped.
 
-**Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and encrypts each container’s site and username index separately from imported history. It skips accounts already imported for that site. After device verification, use **Settings → Passwords** to search, reveal, copy or delete saved logins. Select an account in the prompt on a matching login page to fill it. Delete the unencrypted export after importing.
+**Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and encrypts each container’s site and username index separately from imported history. It skips existing entries with a saved password. New vault entries use random identifiers. Older labels may still show sites and usernames. Other programs with access to your system credentials may be able to read saved passwords. After device verification, use **Settings → Passwords** to search, reveal, copy or delete saved logins. Select an account in the prompt on a matching login page to fill it. Delete the unencrypted export after importing.
 
 ### Setup and browsing
 
