@@ -126,16 +126,14 @@ dropped.
 - **macOS: Keychain.** The key is stored through the native keyring backend
   in the login Keychain.
   <!-- Sources: src/profile/vault.rs:6-11; docs/architecture.md:16. -->
-- **Windows: Credential Manager.** floe writes a generic, current-user
-  credential with local-machine persistence, so a profile or login key
-  should not roam to another machine on a managed account. There is no
-  separate floe-managed DPAPI file in this design.
-  <!-- Sources: src/profile/vault.rs:1-2,13-49;
-       crypto-proof.md ("There is no separate app-managed DPAPI file");
-       audit A key-handling row. -->
-  <!-- TODO-FIN: this corrects the "DPAPI on Windows" shorthand in the brief.
-       Credential Manager is what the code uses; confirm the wording, or point
-       to a source that supports calling it DPAPI-backed, before publishing. -->
+- **Windows: Credential Manager.** Keys are protected by Windows Credential
+  Manager (DPAPI-backed, tied to the user's Windows login). floe writes a
+  generic, current-user credential with local-machine persistence, so a
+  profile or login key should not roam to another machine on a managed
+  account.
+  <!-- Sources: src/profile/vault.rs:1-2,13-49 (current-user generic
+       credential, CRED_PERSIST_LOCAL_MACHINE); docs/architecture.md:16,266;
+       wording confirmed by the maintainer, 2026-12-29. -->
 
 The file `profile.key-id` in your profile folder does not hold the key. It
 holds a public random UUID that locates the credential above, plus a sealed
@@ -373,7 +371,7 @@ Planned, not done. Nothing in this table is a promise that it has happened.
 | Reproducible builds anyone can verify against source | Planned — not done. Audits checked that crate archives match the lockfile; that is not build reproducibility. <!-- Sources: audit A reproducibility section; no reproducible-build procedure in repo at 77809bc. --> |
 | Signed distribution builds (notarized Mac builds, signed Windows builds) with published hashes | Planned — not done. Local ad hoc signing exists; notarization and Authenticode do not (see limitations above). <!-- Sources: tools/macos-app.sh:87-95; audit A findings P1-02, P2-06. --> |
 | Independent security / cryptographic audit | Planned — not done. No independent review has taken place (see above). <!-- Sources: encryption proof.md:81; crypto-proof.md Not checked. --> |
-| Open development (public repository, public issues handled safely) | Planned — not done. Before any public release: a verified private reporting route (see [SECURITY.md](../SECURITY.md)), a decision on the internal `proof.md` log and on a personal email address in reachable history, and third-party licence/logo notices. <!-- Sources: audit C open-source trust blockers 3-7; Cargo.toml:6. --> |
+| Open development (public repository, public issues handled safely) | Planned — not done. The private reporting route is now documented in [SECURITY.md](../SECURITY.md). Still to decide before any public release: the internal `proof.md` log, a personal email address in reachable history, and third-party licence/logo notices. <!-- Sources: audit C open-source trust blockers 3-7; Cargo.toml:6. --> |
 | Scheduled `cargo audit` in CI | Planned — not done. Scans so far were manual point-in-time runs (see above). <!-- Sources: audit A finding P2-08; audit C blocker 4; repo search at 77809bc. --> |
 
 ## How to check these claims

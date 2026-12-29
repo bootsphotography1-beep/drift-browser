@@ -1,8 +1,7 @@
 # Security policy
 
-<!-- Draft prepared 2026-12-29 against commit 77809bc. Items marked TODO-FIN must be
-     filled and the private reporting route tested before this file is published.
-     Source for the reporting-route requirement: audit A, finding P2-08
+<!-- Prepared 2026-12-29 against commit 77809bc. Source for the private
+     reporting route: audit A, finding P2-08
      (floe-audits-2026-12-28/audit-a-security.md). -->
 
 This file is for people who find a security problem in floe. For what floe
@@ -12,16 +11,18 @@ does and does not protect, see [docs/security.md](docs/security.md).
 
 | Version | Supported |
 | --- | --- |
-| 0.2.0 (current development build) | Yes |
-| Earlier builds | No |
+| Latest release | Yes |
+| Older versions | No |
 
 <!-- Sources: Cargo.toml:3 (version 0.2.0), README.md:10 ("v0.2 is a development
-     build"), commit 77809bc. TODO-FIN: confirm this table, and whether any future
-     release branch will be supported, before publishing. -->
+     build"), commit 77809bc. Supported-versions policy confirmed by the
+     maintainer, 2026-12-29. -->
 
-floe has no stable release yet, so security fixes are made in the current
-development build only.
-<!-- Source: README.md:10; Cargo.toml:3,6 (publish = false). -->
+Only the latest release receives security fixes. floe has no stable release
+yet — 0.2.0 is still a development build — so until a first stable release
+exists, the current development build is the version to report against and
+to update to.
+<!-- Sources: README.md:10; Cargo.toml:3,6 (publish = false). -->
 
 ## Reporting a vulnerability
 
@@ -29,12 +30,12 @@ development build only.
 put other people's profiles, passwords and logs at risk before a fix exists.
 <!-- Source: audit A finding P2-08, scenario and fix. -->
 
-**TODO-FIN — private reporting contact:** add one monitored private route
-here before publishing, and test that it works. For example, a private
-vulnerability-reporting form or a monitored security inbox. Do not publish a
-personal address that is not monitored for these reports.
-<!-- TODO-FIN: fill in the route. Audit A P2-08 requires a monitored private
-     route and verification before linking it from the README. -->
+Report privately by email to **bootsphotography1@gmail.com**, with the
+subject prefix `[floe security]` — for example,
+`[floe security] Profile recovery prompt …`. Please use that prefix so
+security reports are not lost among other mail.
+<!-- Source: maintainer-confirmed reporting route, 2026-12-29; audit A P2-08
+     requires a monitored private route instead of a public issue. -->
 
 When you report, please include:
 
@@ -56,25 +57,21 @@ Redaction is part of the report, not an optional extra.
 
 ## Disclosure timeline
 
-**TODO-FIN: confirm these target times before publishing.** They are draft
-targets, not promises already in place.
+These are target times, confirmed by the maintainer on 2026-12-29.
 
 - **Acknowledgement:** aim to acknowledge a private report within 3 business
   days.
 - **Triage:** aim to confirm or dispute the report, and agree a severity,
   within 7 business days of acknowledgement.
-- **Fix:** aim to release a fix for supported builds as soon as the severity
-  allows, and to tell the reporter what users should do in the meantime. For
-  a development build with no release channel yet, the "fix" may be a commit
-  on the development branch plus a note telling users to update or stop using
-  the affected feature.
+- **Fix:** aim to release a fix for the latest release as soon as the
+  severity allows, and to tell the reporter what users should do in the
+  meantime. Until a first stable release exists, the "fix" may be a commit
+  on the development branch plus a note telling users to update or stop
+  using the affected feature.
 - **Coordinated disclosure:** agree a disclosure date with the reporter.
   The aim is to publish details after a fix is available, and to credit the
   reporter unless they prefer to stay anonymous. If no date is agreed, the
-  draft default is 90 days after acknowledgement.
-
-<!-- TODO-FIN: confirm or replace every time above, including whether a 90-day
-     default is realistic for a solo-maintained development build. -->
+  default is 90 days after acknowledgement.
 
 ## Scope
 
