@@ -224,7 +224,7 @@ function commandRows(query) {
     ["Pin Folder", { addFolder: [true, null] }],
     ["Downloads", "downloads", primary + "J"],
     ["Settings", "settings", primary + ","],
-    ...(state.mac ? [["Passkey help", "passkeys"]] : []),
+    ...(state.mac && /^https?:/.test(active().url) ? [["Passkey help", "passkeys"]] : []),
     ["Replay setup", "replay"],
     ...(state.containers ? [["New container", "createContainer"]] : []),
     [
@@ -689,14 +689,6 @@ function dawn() {
   });
   setTimeout(rise, 1500); // a hidden window has no frames
 }
-// A discovery hint only. The command is also available on every Mac tab.
-// No page script watches or wraps navigator.credentials.
-function showPasskeyHelp(address) {
-  if (!address.startsWith("https://")) return false;
-  const { hostname, pathname } = new URL(address);
-  return /^(auth|accounts|login|signin)\./i.test(hostname) ||
-    /\/(login|sign-in|signin|passkeys?|webauthn)(\/|$)/i.test(pathname);
-}
 window.pageChanged = (workspace, tab, shield) => {
   if (state?.current !== workspace) return;
   const i = state.tabs.findIndex(t => t.id === tab.id);
@@ -712,7 +704,7 @@ window.pageChanged = (workspace, tab, shield) => {
   security.update(shield);
   if (tab.id === state.active) {
     if (!mode && !editor) rest();
-    $("passkeys").hidden = !state.mac || state.setup || !showPasskeyHelp(tab.url);
+    passkeyUI.update();
     if ("early" in root.dataset && !tab.fresh) appear();
   }
   const cell = cells.get(tab.id);
@@ -776,7 +768,7 @@ window.render = (next) => {
     }
     return;
   }
-  $("passkeys").hidden = !state.mac || state.setup || !showPasskeyHelp(active().url);
+  passkeyUI.update();
   security.update(state.shield);
   state.slots = placesIn(state.shape, state.panes.length);
   maximized(state.maximized);

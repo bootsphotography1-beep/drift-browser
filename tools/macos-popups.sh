@@ -3,14 +3,14 @@
 # with its own profile and clipboard. "pictures" runs only that part.
 # "live" also asks Google and Apple whether they accept the browser. It signs
 # in nowhere. "audio" closes tabs that play a tone and looks for what is left.
-# "passkeys" checks the public OpenAI login origin and help sheet in an ad hoc build.
+# "passkeys" checks the public OpenAI login origin and the offer of Safari in an ad hoc build.
 set -eu
 cd "$(dirname "$0")/.."
 [ -n "${FLOE_EXE:-}" ] || cargo build --locked
 probe=$(mktemp -d)
 server=
 trap 'kill $server 2>/dev/null || true; wait 2>/dev/null; rm -rf "$probe"' EXIT
-clang -dynamiclib -fobjc-arc -framework AppKit -framework WebKit \
+clang -dynamiclib -fobjc-arc -framework AppKit -framework WebKit -framework Security \
     tools/macos-popups.m -o "$probe/popups.dylib"
 python3 - "$probe/port" <<'PY' &
 import http.server, pathlib, sys

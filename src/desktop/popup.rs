@@ -265,7 +265,7 @@ mod native {
     use super::*;
     use crate::desktop::{
         dialogs::{site, Kind},
-        page, platform,
+        page, platform, Observation,
     };
     use block2::DynBlock;
     use objc2::{
@@ -625,6 +625,14 @@ mod native {
                 .with_user_agent(platform::desktop())
                 // Only then does wry turn a response into a download. Desk decides.
                 .with_download_started_handler(|_, _| false);
+            // Safari could not answer the page behind this window. The offer is made
+            // for that page, and this is all that the window can say to it.
+            let (opener, asks) = (me.opener, me.proxy.clone());
+            let builder = platform::watch_passkeys(builder).with_ipc_handler(move |request| {
+                if let Ok(wish @ Observation::Passkey) = serde_json::from_str(request.body()) {
+                    let _ = asks.send_event(Event::Page(opener, wish));
+                }
+            });
             let built = dress(builder, id, &me.proxy).build_as_child(&Anchor(content.clone()))?;
             platform::verify_store(&built, me.profile)?;
             let from = Origin {

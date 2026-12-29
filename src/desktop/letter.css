@@ -236,6 +236,74 @@
   color: var(--glass-muted);
 }
 
+/* Mac only: what a page that wants a passkey does to the address field. */
+#letter .asks {
+  position: relative;
+  height: 44px;
+  margin: 18px 12px 0;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--raised) 60%, transparent);
+  box-shadow: inset 0 0 0 var(--hair) var(--stroke);
+  font: 600 13px/18px var(--fu);
+}
+#letter .asks + p {
+  margin-top: 18px;
+  max-width: 36ch;
+}
+#letter .asks i {
+  position: absolute;
+  inset: 5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-style: normal;
+}
+#letter .asks svg {
+  width: 14px;
+  height: 14px;
+}
+#letter .site {
+  left: 14px !important;
+  color: var(--glass-muted);
+}
+#letter .site::after {
+  content: "";
+  width: 72px;
+  height: 6px;
+  border-radius: 3px;
+  background: currentColor;
+  opacity: 0.4;
+}
+#letter .chip {
+  justify-content: flex-end;
+  padding-right: 10px;
+  color: var(--accent);
+}
+#letter .offer {
+  justify-content: center;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+#letter .pg:not([inert]) .offer {
+  animation: offer 6s var(--s) infinite;
+}
+#letter .pg:not([inert]) .chip {
+  animation: chip 6s var(--s) infinite;
+}
+/* Each step eases on the same curve as the real one. It rests much longer than it moves. */
+@keyframes offer {
+  0%, 22% { clip-path: inset(3px 0 3px calc(100% - 118px) round 8px); opacity: 0; }
+  24% { opacity: 1; }
+  30%, 82% { clip-path: inset(0 round 9px); opacity: 1; }
+  88% { opacity: 1; }
+  90%, 100% { clip-path: inset(3px 0 3px calc(100% - 118px) round 8px); opacity: 0; }
+}
+@keyframes chip {
+  0%, 22%, 90%, 100% { opacity: 1; }
+  25%, 87% { opacity: 0; }
+}
+
 /* The window in small, drawn to its own rules: icons in one column, a line for
    each name, the tab in use on a slab, and the evening behind the glass. */
 #letter .shot {
@@ -502,6 +570,9 @@
   #letter *,
   #letter .rows::before {
     transition: none;
+  }
+  #letter .pg:not([inert]) :is(.offer, .chip) {
+    animation: none;
   }
 }
 

@@ -333,11 +333,15 @@ new secrets — are described above in their fixed form, not repeated here.
   provisioning profile, and Apple approval for an organization account —
   a Developer ID signature alone is not enough. The build script can embed
   a profile if you supply one, but it has not been run with a real profile
-  yet. Ad hoc builds therefore lack working Mac passkeys; floe points you
-  to another sign-in method, or to Safari, instead. Windows passkeys go
+  yet. Until then floe offers **Sign in with Safari** when a page asks for
+  a passkey. It hands Safari the address of the page and nothing else: only
+  https (or http on this computer), never a user name or password in it,
+  and only the site's front page if the address carries a code or token.
+  The sign-in stays in Safari; floe does not copy it back. A page can make
+  the offer appear once, but only you can accept it. Windows passkeys go
   through WebView2 and Windows Hello.
   <!-- Sources: docs/architecture.md:185-191,207; tools/macos-app.sh:9-13,63-96;
-       README.md:92; bundle-proof.md Not checked. -->
+       README.md:94; src/address.rs (handoff); bundle-proof.md Not checked. -->
 - **SmartScreen is off on Windows.** floe disables WebView2's
   `msSmartScreenProtection` feature, so Windows does not warn you about
   known dangerous sites the way Edge would. Settings → Security discloses
