@@ -276,7 +276,7 @@ fn legacy_path(path: &Path) -> Option<PathBuf> {
 /// `sidebar_mode` is read once, saved to `path`, and the `Drift` folder is
 /// left untouched.
 pub fn load_current(path: &Path) -> Preferences {
-    if let Ok(bytes) = crate::storage::read(path, 1024 * 1024) {
+    if let Ok(bytes) = crate::profile::read(path, 1024 * 1024) {
         if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
             return preferences_from_value(&value);
         }
@@ -305,7 +305,7 @@ pub fn load_current(path: &Path) -> Preferences {
 /// failure.
 pub fn save(path: &Path, prefs: Preferences) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(&prefs).map_err(io::Error::other)?;
-    crate::storage::write_atomic(path, &bytes)
+    crate::profile::write(path, &bytes)
 }
 
 /// Returns the per-user preferences file location.
@@ -327,6 +327,12 @@ pub fn path() -> Option<PathBuf> {
 /// Returns `None` if the required environment variable is unset.
 #[cfg(target_os = "macos")]
 pub fn path() -> Option<PathBuf> {
+    // Changing HOME also changes the login Keychain resolved by macOS.
+    // Debug integration tests isolate app files without redirecting Keychain.
+    #[cfg(debug_assertions)]
+    if let Some(root) = std::env::var_os("FLOE_TEST_PROFILE_DIR") {
+        return Some(PathBuf::from(root).join(FILE_NAME));
+    }
     std::env::var_os("HOME")
         .map(|base| join(base, &["Library", "Application Support", "floe", FILE_NAME]))
 }
@@ -470,7 +476,7 @@ mod tests {
         let dir = TestDir::new();
         let file = dir.file();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(
+        crate::profile::write(
             &file,
             br#"{
                 "version": 1,
@@ -514,7 +520,7 @@ mod tests {
         let dir = TestDir::new();
         let file = dir.file();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, br#"{"sidebar_mode": "push"}"#).unwrap();
+        crate::profile::write(&file, br#"{"sidebar_mode": "push"}"#).unwrap();
         let prefs = load_current(&file);
         assert!(!prefs.onboarded, "v0.2 file means setup not yet done");
         assert_eq!(prefs.sidebar_mode, SidebarMode::Push, "v0.2 mode kept");
@@ -553,7 +559,7 @@ mod tests {
         let dir = TestDir::new();
         let file = dir.file();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, b"this is not json {").unwrap();
+        crate::profile::write(&file, b"this is not json {").unwrap();
         assert_eq!(load_current(&file), Preferences::default());
     }
 

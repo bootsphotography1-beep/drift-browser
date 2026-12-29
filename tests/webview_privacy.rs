@@ -135,15 +135,21 @@ fn callback_parameters_do_not_reappear_in_headers_logs_or_floe_state() {
         thread::sleep(Duration::from_millis(300));
     }
     assert!(child.0.try_wait().unwrap().is_some_and(|s| s.success()));
+    let marker = fs::read(data.join("profile.key-id")).unwrap();
+    let account = uuid::Uuid::from_slice(&marker[..16]).unwrap();
+    keyring::Entry::new("org.floe.browser.local-profile.v1", &account.to_string())
+        .unwrap()
+        .delete_credential()
+        .unwrap();
     let diagnostics = fs::read_to_string(log).unwrap();
     assert!(diagnostics.contains("chrome ready") && diagnostics.contains("page load finished"));
     assert!(!diagnostics.contains("synthetic-marker"));
     assert!(data.join("session.json").is_file());
     for file in fs::read_dir(data).unwrap().flatten() {
         if file.path().extension().is_some_and(|s| s == "json") {
-            assert!(!fs::read_to_string(file.path())
-                .unwrap()
-                .contains("synthetic-marker"));
+            let data = fs::read(file.path()).unwrap();
+            assert!(data.starts_with(b"FLOE\0\x01"));
+            assert!(!String::from_utf8_lossy(&data).contains("synthetic-marker"));
         }
     }
 }

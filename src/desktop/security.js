@@ -30,15 +30,15 @@ const security = (() => {
     ["Stored", 10000, "What stays is on your device",
       "The page opens, and floe keeps what it needs to bring you back.",
       [
-        ["key-round", `In ${VAULT}`, "Your Canvas address and token, and passwords you save or import. floe asks your device to verify you before saving, filling, showing or copying passwords."],
+        ["key-round", `In ${VAULT}`, "Your Canvas address and token, and passwords you save or import. Your device verifies you before imports, fills, reveals, copies and deletions."],
         ["globe", "Sign-ins stay in their container", "Tabs share cookies and site data within a container. Sites decide how long sign-ins last. Temporary sign-ins can end when a tab unloads or floe quits."],
-        ["hard-drive", "In files on your disk", "History, open tabs, downloads, and the sites and usernames of saved logins. They stay on this device, and floe does not encrypt them."],
+        ["hard-drive", "Local profile encryption", `XChaCha20-Poly1305 protects history, tabs, pins, settings, download records and login names. ${VAULT} holds the key.`],
       ]],
   ];
   const LIMITS = [
     ["globe", "Your network can see where you go", "DNS and SNI can reveal the names of sites, and sites see your IP address. floe is not a VPN."],
     ["shield", "Some tracking still works", "Sites can track you directly. The list misses some trackers and exempts common sign-in services. Your browser may start a connection before a request is blocked."],
-    ["hard-drive", "Your history is as safe as your device", "Someone who can open your user account can read floe’s history and session files."],
+    ["hard-drive", "Protect your device account", "Anyone using your unlocked account can open floe. Downloaded files and the web engine’s cookies, caches and site data are outside profile encryption."],
     ["settings-2", "The system makes requests of its own", MAC
       ? "macOS and its web engine connect for things like certificate checks. floe does not control those."
       : "Windows and its web engine connect for things like updates. floe turns SmartScreen off, so it does not warn you about known dangerous sites."],

@@ -115,12 +115,19 @@ def wait_for(fn, timeout=10):
     raise TimeoutError(str(fn))
 
 
+def sealed(path, *absent):
+    data = path.read_bytes()
+    assert data.startswith(b"FLOE\0\x01") and len(data) >= 46
+    assert all(value.encode() not in data for value in absent)
+    return data
+
+
 class App:
     def __init__(self, exe, root, url, setup=False, port=None, keep=False, proxy=None):
         self.root = root
         settings = root / "floe"
         settings.mkdir(exist_ok=True)
-        if not keep:
+        if not keep and not (settings / "profile.key-id").exists():
             (settings / "preferences.json").write_text(
                 json.dumps({"onboarded": not setup, "sidebar_mode": "push", "glass": True})
             )
@@ -668,7 +675,7 @@ def setup(exe, url):
                 app.check(f"$('scenery').dataset.place==='{place}' && state.prefs.scene==='{place}'")
                 app.check("$('scenery').classList.contains('living') && !document.querySelector('.sky-was').width")
                 assert j("document.querySelector('#say-place').textContent") == f"I look out on{name}."
-                assert json.loads(kept.read_text())["scene"] == place
+                sealed(kept, '"scene"')
                 time.sleep(0.6)
                 part = (560, 60, 1180, 760)
                 change = sum(ImageStat.Stat(ImageChops.difference(before.crop(part), shot(app).crop(part))).mean)
@@ -1025,11 +1032,7 @@ def autocomplete(exe, url):
             app.attach()
             j = app.js
             app.check("active().title==='Local fixture' && !active().loading")
-            wait_for(
-                lambda: any(
-                    p["value"] == url for p in json.loads(history.read_text())["pages"]
-                )
-            )
+            sealed(history, term, url)
             j('send("closeAll")')
             app.check("state.tabs.length===1 && active().url==='about:blank'")
             j("focusStart()")
@@ -3440,7 +3443,9 @@ def places(exe, url):
         app = App(exe, root, url)
         j = app.js
         kept = root / "floe/background.image"
-        saved = lambda: json.loads((root / "floe/preferences.json").read_text())
+        def saved():
+            sealed(root / "floe/preferences.json", '"scene"', '"tab_icon"')
+            return j("state.prefs")
         mark = "document.querySelector('.tab.active .mark')"
         try:
             app.attach()
@@ -3567,7 +3572,9 @@ def places(exe, url):
             assert not kept.exists() and saved()["scene"] == "coast"
             upload(photo)
             app.check("state.prefs.scene==='custom' && !!state.backdrop && $('scenery').dataset.place==='custom'")
-            assert max(Image.open(kept).size) == 2560 and saved()["scene"] == "custom"
+            sealed(kept)
+            assert j("own.get().then(({img})=>Math.max(img.width,img.height))") == 2560
+            assert saved()["scene"] == "custom"
             wait_for(lambda: j("!$('message').textContent"), 1.5)  # what went wrong before is over
             app.check("document.querySelector('.scenes [data-v=custom] canvas')?.classList.contains('there')")
             time.sleep(0.5)
@@ -3645,7 +3652,8 @@ def widgets(exe, url):
             app.check("document.querySelector('.canvas-message').innerText.includes('HTTPS')")
             assert not j("document.querySelector('.canvas-form input[type=password]').value")
             assert not (root / "floe/canvas.json").exists()
-            assert "example-only" not in str(app.lines) + (root / "floe/preferences.json").read_text()
+            assert "example-only" not in str(app.lines)
+            sealed(root / "floe/preferences.json", "example-only")
             print("PASS clean New Tab, picker, setup, HTTPS and token isolation")
             clear = """(()=>{const r=document.querySelector('.home-widget').getBoundingClientRect(),
                 f=document.querySelector('.start form').getBoundingClientRect();
@@ -3660,8 +3668,9 @@ def widgets(exe, url):
                 assert j(clear)
             app.check(f"!holding && String(state.prefs.widgets.canvas)!==String({before})")
             assert not j("String(getSelection())")
-            saved = json.loads((root / "floe/preferences.json").read_text())
-            assert saved["widgets"]["canvas"] == j("state.prefs.widgets.canvas")
+            sealed(root / "floe/preferences.json", '"widgets"')
+            saved = j("state.prefs")
+            assert saved["widgets"]["canvas"] != before
             print("PASS drag, search exclusion, no text selection, saved layout", saved["widgets"])
             j("receiveCanvas({connected:true,items:[]})")
             assert "caught up" in j("document.querySelector('.widget-body').innerText")
@@ -3768,8 +3777,10 @@ def pins(exe, url):
             assert not {media, icon}.intersection(targets().values())
             assert not app.errors, app.errors[:1]
             app.close()
-            saved = json.loads((Path(folder) / "floe" / "pins.json").read_text())
-            assert [t["url"] for ws in saved for t in ws["pins"]] == [icon]
+            sealed(Path(folder) / "floe" / "pins.json", media, icon)
+            app = App(exe, Path(folder), None, keep=True)
+            app.attach()
+            app.check(f"JSON.stringify(state.tabs.filter(t=>t.pinned).map(t=>t.url))==={json.dumps(json.dumps([icon]))}")
             print("PASS right-click Unpin tab removes just that pin from disk without waking it")
         finally:
             app.cleanup()
@@ -4376,7 +4387,7 @@ def shield(exe, url):
             for enabled in ("false", "true"):
                 click(app, ".protection .line")
                 app.check(f"state.shield.enabled==={enabled}")
-                assert json.loads((root / "floe/shield.json").read_text())["enabled"] == (enabled == "true")
+                sealed(root / "floe/shield.json", '"enabled"')
             assert not app.errors, app.errors
             print("PASS global switch saves both states")
         finally:

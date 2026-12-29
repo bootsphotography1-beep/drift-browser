@@ -156,29 +156,37 @@ fn sqlite_reads_committed_wal_on_private_copy_and_cleans_up() {
     .unwrap();
     let wal = temp.path().join("History-wal");
     let original = (fs::read(&path).unwrap(), fs::read(&wal).unwrap());
-    let copy = snapshot(&path, |copy| {
-        let dest = PathBuf::from(copy.path().unwrap());
-        assert_ne!(path, dest);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&dest)?.permissions().mode() & 0o777, 0o600);
-            assert_eq!(
-                fs::metadata(dest.parent().unwrap())?.permissions().mode() & 0o777,
-                0o700
-            );
-        }
-        assert!(copy.is_readonly("main")?);
+    snapshot(&path, |copy| {
+        assert!(copy.path().is_none_or(str::is_empty));
+        assert!(copy.execute("DELETE FROM t", []).is_err());
         assert_eq!(
             copy.query_row("SELECT sum(v) FROM t", [], |r| r.get::<_, i32>(0))?,
             7
         );
-        Ok(dest)
+        Ok(())
     })
     .unwrap();
-    assert!(!copy.exists());
+
     assert_eq!(original, (fs::read(path).unwrap(), fs::read(wal).unwrap()));
     db.execute_batch("ROLLBACK").unwrap();
+    // A torn commit must not publish even one page of the final transaction.
+    let mut torn = original.1.clone();
+    torn.pop();
+    let mut image = original.0.clone();
+    wal::snapshot(&mut image, &torn).unwrap();
+    let mut previous = Connection::open_in_memory().unwrap();
+    previous
+        .deserialize_read_exact("main", &image[..], image.len(), true)
+        .unwrap();
+    assert_eq!(
+        previous
+            .query_row("SELECT count(*) FROM t", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let mut corrupt = original.1.clone();
+    corrupt[24] ^= 1;
+    assert!(wal::snapshot(&mut image, &corrupt).is_err());
 }
 
 #[test]
@@ -244,9 +252,9 @@ fn recursive_parsers_enforce_depth_limit() {
 fn copy_bounded_and_snapshot_reject_oversized_or_directory_sources() {
     let temp = fixture();
     let src = temp.path().join("src.bin");
-    let dst = temp.path().join("dst.bin");
+
     fs::write(&src, b"abcdef").unwrap();
-    assert!(copy_bounded(&src, &dst, 5).is_err());
+    assert!(read_bounded(&src, 5).is_err());
     assert!(snapshot(temp.path(), |_| Ok(())).is_err());
 }
 

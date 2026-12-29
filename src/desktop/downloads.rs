@@ -269,7 +269,7 @@ impl Desk {
     }
 }
 
-use floe::storage::write_atomic as write_private;
+use super::session::write_atomic as write_private;
 
 /// Tests must not write into anybody's real folder.
 fn chosen_folder() -> Option<PathBuf> {
@@ -831,7 +831,13 @@ mod tests {
         let path = dir.0.join("downloads.json");
         write_private(&path, b"first").unwrap();
         write_private(&path, b"second").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        assert_eq!(
+            &super::super::local_profile()
+                .unwrap()
+                .read(&path, 6)
+                .unwrap()[..],
+            b"second"
+        );
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
         #[cfg(unix)]
         {

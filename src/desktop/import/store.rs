@@ -1,10 +1,12 @@
+use super::super::local_profile;
 use super::super::passwords::Verified;
 use super::{
     is_link, read_bounded, Link, Result, Url, MAX_CREDENTIALS, MAX_CSV_BYTES, MAX_LINKS,
-    MAX_PASSWORD_BYTES, MAX_SQLITE_BYTES, MAX_URL_BYTES, MAX_USERNAME_BYTES,
+    MAX_PASSWORD_BYTES, MAX_URL_BYTES, MAX_USERNAME_BYTES,
 };
-use floe::{address, preferences};
-use rusqlite::{params, Connection, OpenFlags};
+use floe::{address, preferences, profile::database};
+use rusqlite::{params, Connection};
+use std::sync::Mutex;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -14,6 +16,11 @@ pub(in crate::desktop) struct Store {
     pub(super) path: PathBuf,
     service: String,
 }
+
+// The last imported history stays warm for incremental queries. All windows
+// share one writer per index class. A failed publish leaves the old cache intact.
+static HISTORY: Mutex<Option<(PathBuf, Connection)>> = Mutex::new(None);
+static ACCOUNTS: Mutex<()> = Mutex::new(());
 
 impl Store {
     pub fn for_profile(profile: Option<[u8; 16]>) -> Result<Self> {
@@ -29,53 +36,23 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub fn exists(&self) -> bool {
-        fs::symlink_metadata(&self.path).is_ok_and(|m| !is_link(&m) && m.is_file())
-    }
-
-    fn ensure_regular_or_missing(&self) -> Result<bool> {
-        match fs::symlink_metadata(&self.path) {
-            Ok(meta) => {
-                if is_link(&meta) || !meta.is_file() {
-                    return Err("Refusing to use non-regular or linked store file".into());
-                }
-                Ok(true)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e.into()),
-        }
+        self.path.exists() || database::logins(&self.path).exists()
     }
 
     fn open(&self) -> Result<Connection> {
-        let existed = self.ensure_regular_or_missing()?;
-        if !existed {
-            if let Some(parent) = self.path.parent() {
-                floe::storage::directory(parent)?;
-            }
-            let mut opts = fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let _ = opts.open(&self.path)?;
-        }
-        let db = Connection::open_with_flags(
-            &self.path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
-        db.execute_batch(
-            "PRAGMA trusted_schema=OFF;
-             CREATE TABLE IF NOT EXISTS history(url TEXT UNIQUE, title TEXT);
-             CREATE TABLE IF NOT EXISTS never_save(origin TEXT PRIMARY KEY);
-             CREATE TABLE IF NOT EXISTS accounts(origin TEXT, username TEXT, UNIQUE(origin,username));",
-        )?;
-        Ok(db)
+        database::load(&*local_profile()?, &database::logins(&self.path))
+    }
+
+    fn save(&self, db: &Connection) -> Result<()> {
+        database::save(&*local_profile()?, &database::logins(&self.path), db)
     }
 
     pub(super) fn save_history(&self, links: Vec<Link>) -> Result<usize> {
-        let mut db = self.open()?;
+        let mut cached = HISTORY.lock().unwrap();
+        let profile = local_profile()?;
+        let mut db = database::load(&profile, &self.path)?;
         let tx = db.transaction()?;
         let mut count = 0;
         {
@@ -85,6 +62,8 @@ impl Store {
             }
         }
         tx.commit()?;
+        database::save(&profile, &self.path, &db)?;
+        *cached = Some((self.path.clone(), db));
         Ok(count)
     }
 
@@ -96,16 +75,15 @@ impl Store {
         if query.is_empty() || query.len() > MAX_URL_BYTES {
             return Ok(Vec::new());
         }
-        let meta = fs::symlink_metadata(&self.path)?;
-        if is_link(&meta) || !meta.is_file() || meta.len() > MAX_SQLITE_BYTES {
-            return Err("Refusing to read invalid store file".into());
+        let mut cached = HISTORY.lock().unwrap();
+        if !self.path.try_exists()? {
+            return Ok(Vec::new());
         }
-        let db = Connection::open_with_flags(
-            &self.path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
-        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
-        db.busy_timeout(std::time::Duration::ZERO)?;
+        if cached.as_ref().is_none_or(|(path, _)| path != &self.path) {
+            let db = database::load(&*local_profile()?, &self.path)?;
+            *cached = Some((self.path.clone(), db));
+        }
+        let db = &cached.as_ref().unwrap().1;
         db.progress_handler(512, Some(cancelled))?;
         let mut stmt = db.prepare(
             "SELECT url,title FROM history
@@ -128,7 +106,8 @@ impl Store {
     }
 
     pub fn accounts(&self, origin: Option<&str>) -> Result<Vec<(String, String)>> {
-        if !self.exists() {
+        let _guard = ACCOUNTS.lock().unwrap();
+        if !database::logins(&self.path).try_exists()? {
             return Ok(Vec::new());
         }
         let db = self.open()?;
@@ -138,13 +117,15 @@ impl Store {
     }
 
     pub fn never_save(&self, origin: &str) -> Result<()> {
-        self.open()?
-            .execute("INSERT OR IGNORE INTO never_save VALUES (?1)", [origin])?;
-        Ok(())
+        let _guard = ACCOUNTS.lock().unwrap();
+        let db = self.open()?;
+        db.execute("INSERT OR IGNORE INTO never_save VALUES (?1)", [origin])?;
+        self.save(&db)
     }
 
     pub fn blocked(&self, origin: &str) -> Result<bool> {
-        Ok(self.exists()
+        let _guard = ACCOUNTS.lock().unwrap();
+        Ok(database::logins(&self.path).try_exists()?
             && self.open()?.query_row(
                 "SELECT EXISTS(SELECT 1 FROM never_save WHERE origin=?1)",
                 [origin],
@@ -186,6 +167,7 @@ impl Store {
         save: bool,
         change: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        let _guard = ACCOUNTS.lock().unwrap();
         let mut db = self.open()?;
         let tx = db.transaction()?;
         let sql = if save {
@@ -195,7 +177,8 @@ impl Store {
         };
         tx.execute(sql, params![origin, user])?;
         change()?;
-        Ok(tx.commit()?)
+        tx.commit()?;
+        self.save(&db)
     }
 
     pub(super) fn passwords(&self, _: &Verified, path: &Path) -> Result<(usize, bool)> {
@@ -222,6 +205,7 @@ impl Store {
                 .ok_or("Missing column")
         };
         let (site, user, secret) = (column("url")?, column("username")?, column("password")?);
+        let _guard = ACCOUNTS.lock().unwrap();
         let db = self.open()?;
         let mut count = 0;
         let mut skipped = false;
@@ -277,14 +261,17 @@ impl Store {
                 count += 1;
             }
         }
+        self.save(&db)?;
         Ok((count, skipped))
     }
 
     pub(super) fn remove(&self) -> Result<()> {
-        if !self.ensure_regular_or_missing()? {
-            return Ok(());
+        let _guard = ACCOUNTS.lock().unwrap();
+        let mut cache = HISTORY.lock().unwrap();
+        if cache.as_ref().is_some_and(|(path, _)| path == &self.path) {
+            *cache = None;
         }
-        {
+        if database::logins(&self.path).try_exists()? {
             let db = self.open()?;
             let mut stmt = db.prepare("SELECT origin,username FROM accounts")?;
             let mut rows = stmt.query([])?;
@@ -296,7 +283,12 @@ impl Store {
                 }
             }
         }
-        fs::remove_file(&self.path)?;
+        for path in [&self.path, &database::logins(&self.path)] {
+            match fs::remove_file(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                result => result?,
+            }
+        }
         for suffix in ["-wal", "-shm", "-journal"] {
             let mut sidecar = self.path.as_os_str().to_owned();
             sidecar.push(suffix);
@@ -307,6 +299,16 @@ impl Store {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+fn index_bytes(store: &Store) -> zeroize::Zeroizing<Vec<u8>> {
+    let path = database::logins(&store.path);
+    assert!(fs::read(&path).unwrap().starts_with(b"FLOE\0\x01"));
+    local_profile()
+        .unwrap()
+        .read(&path, database::LIMIT)
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -328,7 +330,7 @@ fn csv_handles_quoted_fields_skips_duplicates_and_keeps_secrets_out_of_storage()
         })
         .unwrap();
     assert_eq!(result, (1, true));
-    assert!(!String::from_utf8_lossy(&fs::read(store.path).unwrap()).contains("p,a\"ssword"));
+    assert!(!String::from_utf8_lossy(&index_bytes(&store)).contains("p,a\"ssword"));
 }
 
 #[cfg(test)]
@@ -364,7 +366,7 @@ fn csv_rejects_control_usernames_and_oversized_fields() {
             "validpass".into()
         )]
     );
-    let raw = String::from_utf8_lossy(&fs::read(store.path).unwrap()).into_owned();
+    let raw = String::from_utf8_lossy(&index_bytes(&store)).into_owned();
     assert!(!raw.contains("validpass"));
     assert!(!raw.contains("secret1"));
     assert!(!raw.contains("secret2"));
@@ -397,7 +399,7 @@ fn login_crud_rolls_back_failures_and_keeps_secrets_out_of_the_index() {
             .unwrap()
             .is_empty());
         assert!(entry.get_password().unwrap() == secret);
-        assert!(!String::from_utf8_lossy(&fs::read(&store.path).unwrap()).contains(secret));
+        assert!(!String::from_utf8_lossy(&index_bytes(&store)).contains(secret));
     }
     store.never_save(site).unwrap();
     assert!(store.blocked(site).unwrap());

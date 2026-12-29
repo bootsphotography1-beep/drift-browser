@@ -9,6 +9,8 @@ An experimental desktop browser built in Rust with [Tao](https://github.com/taur
 
 **v0.2 is a development build.** Use it for testing. The main window restores containers, pins, folders, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Files go to the system's Downloads folder. There are no extensions. See the [architecture and limits](docs/architecture.md).
 
+The first launch encrypts existing floe profile files automatically. Keep the profile folder and its Keychain or Windows Credential Manager entry together. Losing that key prevents recovery. WebKit and WebView2 manage their own site data and caches. Turn on FileVault or BitLocker for whole-device protection.
+
 ## Run
 
 Install [stable Rust](https://rustup.rs/) and the native build tools for your platform.
@@ -56,11 +58,11 @@ Start typing in the sidebar, New Tab or the command palette to find visited page
 
 On the last setup screen, pick a detected profile and choose **Import** to bring over its available bookmarks and history, or continue without importing. For individual choices, switch to the destination container and open **Settings → Import**. Select a profile, choose bookmarks or history, then choose **Import selected**.
 
-floe checks Chrome (including Beta and Canary), Chromium, Safari, Arc, Brave, Edge, Firefox, Zen, Vivaldi, Opera and Opera GX. It also checks Orion and Dia for Chromium-format profiles. Arc’s saved sidebar appears separately when available. floe reads SQLite data from temporary copies. If the source keeps changing or denies access, close it and scan again. For Safari on macOS, allow floe under **System Settings → Privacy & Security → Full Disk Access** and reopen floe, or choose an exported bookmarks HTML file.
+floe checks Chrome (including Beta and Canary), Chromium, Safari, Arc, Brave, Edge, Firefox, Zen, Vivaldi, Opera and Opera GX. It also checks Orion and Dia for Chromium-format profiles. Arc’s saved sidebar appears separately when available. floe reads SQLite data from bounded copies in memory. If the source keeps changing or denies access, close it and scan again. For Safari on macOS, allow floe under **System Settings → Privacy & Security → Full Disk Access** and reopen floe, or choose an exported bookmarks HTML file.
 
 Bookmarks become sleeping tabs in a collapsed **Imported bookmarks** folder. The command palette searches imported titles and URLs in the current container. Before import, counts show readable entries. After import, counts reflect new, distinct web addresses. Local files, scripts and URLs containing credentials are skipped.
 
-**Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and keeps the site and username index with the container’s imported history. It skips accounts already imported for that site. After device verification, use **Settings → Passwords** to search, reveal, copy or delete saved logins. Select an account in the prompt on a matching login page to fill it. Delete the unencrypted export after importing.
+**Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and encrypts each container’s site and username index separately from imported history. It skips accounts already imported for that site. After device verification, use **Settings → Passwords** to search, reveal, copy or delete saved logins. Select an account in the prompt on a matching login page to fill it. Delete the unencrypted export after importing.
 
 ### Setup and browsing
 

@@ -2,6 +2,7 @@
 uv run --with playwright python tests/password_forms.py on Windows.
 Use only synthetic credentials and intercepted documents. No OS vault access.
 """
+import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -125,7 +126,8 @@ def chrome(browser):
 
 
 with sync_playwright() as engines:
-    for engine, options in [(engines.chromium, {"channel": "msedge"}), (engines.webkit, {})]:
+    chrome_options = {"channel": "msedge"} if sys.platform == "win32" else {}
+    for engine, options in [(engines.chromium, chrome_options), (engines.webkit, {})]:
         instance = engine.launch(**options)
         check(instance)
         chrome(instance)

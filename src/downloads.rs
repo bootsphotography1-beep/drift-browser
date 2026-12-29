@@ -152,7 +152,7 @@ impl Downloads {
     }
 
     pub fn load(file: &Path) -> Self {
-        crate::storage::read(file, MAX_HISTORY_BYTES)
+        crate::profile::read(file, MAX_HISTORY_BYTES)
             .ok()
             .and_then(|bytes| Self::from_json(&bytes))
             .unwrap_or_default()
@@ -413,7 +413,7 @@ mod tests {
         list.finish(done, State::Completed, Some(9));
         let cut = list.start(&dir.0, "cut.pdf", Some(9)).id;
         let file = dir.0.join("downloads.json");
-        fs::write(&file, list.to_json().unwrap()).unwrap();
+        crate::profile::write(&file, &list.to_json().unwrap()).unwrap();
 
         let mut back = Downloads::load(&file);
         assert_eq!(back.get(done), list.get(done));

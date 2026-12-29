@@ -70,20 +70,49 @@ pub fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("Missing storage directory"))?;
-    directory(parent)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(bytes)?;
+    let tmp = stage(parent, bytes)?;
     tmp.persist(path).map_err(|e| e.error)?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
     Ok(())
+}
+
+fn stage(parent: &Path, bytes: &[u8]) -> io::Result<tempfile::NamedTempFile> {
+    directory(parent)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".floe-")
+        .tempfile_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    Ok(tmp)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interruption_after_sync_leaves_previous_envelope_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("history.json");
+        let profile = crate::profile::Profile::ephemeral().unwrap();
+        profile.write(&target, b"previous").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let source = other.path().join("history.json");
+        profile.write(&source, b"next-visit").unwrap();
+        let encrypted = fs::read(source).unwrap();
+        let pending = stage(dir.path(), &encrypted).unwrap();
+        assert_eq!(&profile.read(&target, 32).unwrap()[..], b"previous");
+        assert_eq!(fs::read(pending.path()).unwrap(), encrypted);
+        drop(pending);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        write_atomic(&target, &encrypted).unwrap();
+        assert_eq!(&profile.read(&target, 32).unwrap()[..], b"next-visit");
+    }
+
     #[test]
     fn failed_publish_cleans_up_and_bounded_reads_reject_directories() {
         let temp = tempfile::tempdir().unwrap();

@@ -2722,8 +2722,32 @@ fn new_shell(
     })
 }
 
+#[cfg(not(test))]
+use floe::profile::active as local_profile;
+
+#[cfg(test)]
+fn local_profile() -> std::io::Result<std::sync::Arc<floe::profile::Profile>> {
+    use std::sync::{Arc, OnceLock};
+    static PROFILE: OnceLock<Arc<floe::profile::Profile>> = OnceLock::new();
+    Ok(PROFILE
+        .get_or_init(|| Arc::new(floe::profile::Profile::ephemeral().unwrap()))
+        .clone())
+}
+
 pub fn run() -> Result<()> {
     trace("main");
+    let root = backdrop_folder().ok_or("No application storage")?;
+    let opened = floe::profile::Profile::unlock(&root).and_then(|p| p.activate());
+    let mut profile = Some(opened.inspect_err(|_| {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("floe couldn't open your local profile")
+            .set_description(concat!(
+                "Close other copies of floe and check access to your system credential store ",
+                "and profile folder. Keep the original profile and key together, then try again."
+            ))
+            .show();
+    })?);
     #[cfg(target_os = "macos")]
     {
         platform::migrate_webkit()?;
@@ -2748,6 +2772,11 @@ pub fn run() -> Result<()> {
     let mut next = Instant::now() + TICK;
     #[cfg_attr(target_os = "macos", allow(unused_variables))]
     events.run(move |event, target, flow| {
+        if matches!(event, TaoEvent::LoopDestroyed) {
+            shells.clear();
+            profile.take();
+            return;
+        }
         if Instant::now() >= next {
             next = Instant::now() + TICK;
             for shell in shells.values_mut() {

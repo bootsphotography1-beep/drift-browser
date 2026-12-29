@@ -25,7 +25,9 @@ pub(super) const MAX_CREDENTIALS: usize = 10_000;
 pub(super) const MAX_USERNAME_BYTES: usize = 1024;
 pub(super) const MAX_PASSWORD_BYTES: usize = 4096;
 
-use floe::storage::{linked as is_link, open_regular as open_regular_file, read as read_bounded};
+#[cfg(test)]
+use floe::storage::open_regular as open_regular_file;
+use floe::storage::{linked as is_link, read as read_bounded};
 
 fn read_bounded_to_string(path: &Path, max_bytes: u64) -> Result<String> {
     let bytes = read_bounded(path, max_bytes)?;
