@@ -32,13 +32,14 @@ const security = (() => {
       [
         ["key-round", `In ${VAULT}`, "Your Canvas address and token, and passwords you save or import. Your device verifies you before imports, fills, reveals, copies and deletions."],
         ["globe", "Sign-ins stay in their container", "Tabs share cookies and site data within a container. Sites decide how long sign-ins last. Temporary sign-ins can end when a tab unloads or floe quits."],
-        ["hard-drive", "Local profile encryption", `XChaCha20-Poly1305 protects history, tabs, pins, settings, download records and login names. ${VAULT} holds the key.`],
+        ["hard-drive", "Local profile encryption", `XChaCha20-Poly1305 protects history, tabs, pins, settings, download records and floe’s login index. ${VAULT} holds the key.`],
       ]],
   ];
   const LIMITS = [
     ["globe", "Your network can see where you go", "DNS and SNI can reveal the names of sites, and sites see your IP address. floe is not a VPN."],
     ["shield", "Some tracking still works", "Sites can track you directly. The list misses some trackers and exempts common sign-in services. Your browser may start a connection before a request is blocked."],
     ["hard-drive", "Protect your device account", "Anyone using your unlocked account can open floe. Downloaded files and the web engine’s cookies, caches and site data are outside profile encryption."],
+    ["key-round", "Device checks apply inside floe", "Other programs running under your account may be able to read saved passwords. Older system entries can show site and account names."],
     ["settings-2", "The system makes requests of its own", MAC
       ? "macOS and its web engine connect for things like certificate checks. floe does not control those."
       : "Windows and its web engine connect for things like updates. floe turns SmartScreen off, so it does not warn you about known dangerous sites."],

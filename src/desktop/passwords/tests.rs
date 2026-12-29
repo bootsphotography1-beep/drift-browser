@@ -137,3 +137,14 @@ fn save_offer_has_a_bounded_review_window_and_no_secret_in_chrome() {
     offer.since = Instant::now() - SAVE_LIFETIME;
     assert!(offer.expired());
 }
+
+#[test]
+fn container_delete_requires_fresh_approval_in_the_original_window_context() {
+    let mut r = request(Operation::DeleteContainer(12, [3; 16]));
+    assert!(r.authorize(r.id, true, 3, 4, SITE).is_some());
+    assert!(r.authorize(r.id, false, 3, 4, SITE).is_none());
+    assert!(r.authorize(r.id, true, 3, 5, SITE).is_none());
+    assert!(r.authorize(Uuid::new_v4(), true, 3, 4, SITE).is_none());
+    r.since -= LIFETIME;
+    assert!(r.authorize(r.id, true, 3, 4, SITE).is_none());
+}

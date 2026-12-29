@@ -21,6 +21,10 @@ pub mod database;
 mod tests;
 #[cfg(any(windows, target_os = "macos"))]
 mod unlock;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod vault;
+#[cfg(any(windows, target_os = "macos"))]
+pub use unlock::Recovery;
 
 const MAGIC: &[u8] = b"FLOE\0";
 const VERSION: u8 = 1;

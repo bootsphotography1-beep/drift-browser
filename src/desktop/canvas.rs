@@ -323,12 +323,14 @@ fn load(entry: &keyring::Entry) -> Result<Option<Account>, &'static str> {
     };
     let result = serde_json::from_slice(&secret).map_err(|_| STORAGE);
     secret.zeroize();
+    #[cfg(windows)]
+    floe::profile::vault::keep_local(entry).map_err(|_| STORAGE)?;
     result.map(Some)
 }
 
 fn save(entry: &keyring::Entry, account: &Account) -> Result<(), &'static str> {
     let mut secret = serde_json::to_vec(account).map_err(|_| STORAGE)?;
-    let result = entry.set_secret(&secret).map_err(|_| STORAGE);
+    let result = floe::profile::vault::store_secret(entry, &mut secret).map_err(|_| STORAGE);
     secret.zeroize();
     result
 }
@@ -346,10 +348,7 @@ fn retire_legacy(path: &Path) -> Result<bool, &'static str> {
 fn run(entry: &keyring::Entry, request: Request) -> Result<Reply, &'static str> {
     match request {
         Request::Disconnect => {
-            match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => (),
-                Err(_) => return Err(STORAGE),
-            }
+            floe::profile::vault::delete(entry).map_err(|_| STORAGE)?;
             Ok(Reply::default())
         }
         Request::Connect(account) => {

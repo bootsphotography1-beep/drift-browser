@@ -43,12 +43,31 @@ pub fn load(profile: &Profile, path: &Path) -> Result<Connection> {
     }
 }
 
-pub fn save(profile: &Profile, path: &Path, db: &Connection) -> Result<()> {
+pub fn save(profile: &Profile, path: &Path, db: &mut Connection) -> Result<()> {
     let data = db.serialize("main")?;
     if data.len() as u64 > LIMIT {
         return Err(invalid().into());
     }
     Ok(profile.write(path, &data)?)
+}
+
+pub(super) fn is_corrupt(e: &(dyn std::error::Error + 'static)) -> bool {
+    use rusqlite::ErrorCode::{ConstraintViolation, DatabaseCorrupt, NotADatabase, TooBig};
+    e.downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == io::ErrorKind::InvalidData)
+        || matches!(
+            e.downcast_ref::<rusqlite::Error>()
+                .and_then(|e| e.sqlite_error_code()),
+            Some(DatabaseCorrupt | NotADatabase | ConstraintViolation | TooBig)
+        )
+        || matches!(
+            e.downcast_ref::<rusqlite::Error>(),
+            Some(
+                rusqlite::Error::SqlInputError { .. }
+                    | rusqlite::Error::InvalidColumnType(..)
+                    | rusqlite::Error::FromSqlConversionFailure(..)
+            )
+        )
 }
 
 pub(super) fn migrate(profile: &Profile, path: &Path) -> Result<()> {
@@ -57,7 +76,8 @@ pub(super) fn migrate(profile: &Profile, path: &Path) -> Result<()> {
     for suffix in ["-journal", "-wal", "-shm"] {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);
-        match storage::open_regular(Path::new(&name), LIMIT) {
+        match storage::open_regular(Path::new(&name), u64::MAX) {
+            Ok(file) if file.metadata()?.len() > LIMIT => return Err(invalid().into()),
             Ok(_) => (),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.into()),
@@ -77,8 +97,17 @@ pub(super) fn migrate(profile: &Profile, path: &Path) -> Result<()> {
     if check != "ok" {
         return Err(invalid().into());
     }
-    let history = create(false)?;
-    let metadata = create(true)?;
+    // An unrecognized schema must never be replaced by an empty index.
+    if old.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
+            AND name NOT IN ('history','accounts','never_save') AND name NOT LIKE 'sqlite_%')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(invalid().into());
+    }
+    let mut history = create(false)?;
+    let mut metadata = create(true)?;
     // Rebuild both databases so even free pages cannot mix the two stores.
     for (table, columns, target) in [
         ("history", "url,title", &history),
@@ -105,6 +134,17 @@ pub(super) fn migrate(profile: &Profile, path: &Path) -> Result<()> {
     old.close().map_err(|(_, e)| e)?;
     // Publish metadata first. Until the final rename the source still holds
     // both tables, so an interrupted conversion is safe to run again.
-    save(profile, &logins(path), &metadata)?;
-    save(profile, path, &history)
+    let index = logins(path);
+    if index.try_exists()? {
+        // On retry only reuse the authenticated image from this conversion.
+        // A conflicting index may be the only mapping to native passwords.
+        let bytes = storage::read(&index, LIMIT + OVERHEAD)?;
+        let previous = profile.open(purpose(&index)?, &bytes)?;
+        if previous[..] != metadata.serialize("main")?[..] {
+            return Err(invalid().into());
+        }
+    } else {
+        save(profile, &index, &mut metadata)?;
+    }
+    save(profile, path, &mut history)
 }

@@ -65,12 +65,119 @@ fn interrupted_migration_can_resume_without_double_encryption() {
     p.write(&a, b"first").unwrap();
     let sealed = fs::read(&a).unwrap();
     fs::write(&b, b"second").unwrap();
-    p.migrate(root.path()).unwrap();
+    p.prepare_stores(root.path(), true, &mut |_, _| false)
+        .unwrap();
     assert_eq!(fs::read(&a).unwrap(), sealed);
     assert_eq!(&p.read(&b, 6).unwrap()[..], b"second");
     let mut broken = sealed;
     broken[HEADER] ^= 1;
     fs::write(&a, &broken).unwrap();
-    assert!(p.migrate(root.path()).is_err());
+    assert!(p
+        .prepare_stores(root.path(), true, &mut |_, _| false)
+        .is_err());
     assert_eq!(fs::read(&a).unwrap(), broken);
+}
+
+#[test]
+fn migration_never_overwrites_a_different_login_index_on_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let history = root.join("imports-personal.sqlite");
+    rusqlite::Connection::open(&history).unwrap()
+        .execute_batch("CREATE TABLE history(url TEXT UNIQUE,title TEXT); INSERT INTO history VALUES ('https://example.test','example');").unwrap();
+    let index = database::logins(&history);
+    let profile = Profile::ephemeral().unwrap();
+    let mut db = database::load(&profile, &index).unwrap();
+    db.execute(
+        "INSERT INTO accounts VALUES ('https://example.test','original')",
+        [],
+    )
+    .unwrap();
+    database::save(&profile, &index, &mut db).unwrap();
+    let before = fs::read(&index).unwrap();
+    assert!(profile
+        .prepare_stores(&root, true, &mut |_, _| false)
+        .is_err());
+    assert!(fs::read(&index).unwrap() == before);
+}
+
+#[test]
+fn malformed_legacy_schema_can_be_set_aside_without_discarding_other_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("imports-personal.sqlite");
+    rusqlite::Connection::open(&file)
+        .unwrap()
+        .execute_batch("CREATE TABLE accounts(bad TEXT);")
+        .unwrap();
+    fs::write(root.join("history.json"), b"legacy").unwrap();
+    let profile = Profile::ephemeral().unwrap();
+    profile
+        .prepare_stores(&root, true, &mut |why, _| {
+            matches!(why, Recovery::DamagedFiles(_))
+        })
+        .unwrap();
+    assert!(!file.exists());
+    assert_eq!(
+        &*profile.read(&root.join("history.json"), 20).unwrap(),
+        b"legacy"
+    );
+}
+
+#[test]
+fn interrupted_sqlite_split_reuses_its_matching_login_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let history = root.join("imports-personal.sqlite");
+    rusqlite::Connection::open(&history)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE accounts(origin TEXT, username TEXT, UNIQUE(origin,username));
+        INSERT INTO accounts VALUES ('https://example.test','original');",
+        )
+        .unwrap();
+    let profile = Profile::ephemeral().unwrap();
+    let legacy = fs::read(&history).unwrap();
+    database::migrate(&profile, &history).unwrap();
+    let index = database::logins(&history);
+    let before = fs::read(&index).unwrap();
+    // Simulate a stop after index publication, before history replacement.
+    fs::write(&history, legacy).unwrap();
+    profile
+        .prepare_stores(&root, true, &mut |_, _| false)
+        .unwrap();
+    assert!(fs::read(&index).unwrap() == before);
+    assert!(fs::read(&history).unwrap().starts_with(MAGIC));
+}
+
+#[test]
+fn oversized_legacy_database_keeps_its_sidecars_in_quarantine() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let main = root.join("imports-test.sqlite");
+    let wal = root.join("imports-test.sqlite-wal");
+    fs::write(&main, b"legacy").unwrap();
+    fs::File::create(&wal)
+        .unwrap()
+        .set_len(database::LIMIT + 1)
+        .unwrap();
+    let mut dest = PathBuf::new();
+    Profile::ephemeral()
+        .unwrap()
+        .prepare_stores(&root, true, &mut |_, folder| {
+            dest = folder.to_owned();
+            true
+        })
+        .unwrap();
+    assert!(!main.exists() && !wal.exists());
+    assert_eq!(
+        fs::metadata(dest.join("imports-test.sqlite-wal"))
+            .unwrap()
+            .len(),
+        database::LIMIT + 1
+    );
+    assert_eq!(
+        fs::read(dest.join("imports-test.sqlite")).unwrap(),
+        b"legacy"
+    );
 }

@@ -27,7 +27,7 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 csv = "1"
 keyring = { version = "3.6", features = ["windows-native", "apple-native"] }
-rusqlite = { version = "0.38", features = ["bundled", "hooks", "serialize"] }
+rusqlite = { version = "0.44", features = ["bundled", "hooks", "serialize"] }
 plist = "1"
 rfd = { version = "0.17", default-features = false }
 scraper = { version = "0.25", default-features = false }

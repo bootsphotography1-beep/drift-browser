@@ -296,11 +296,16 @@ impl Shell {
         Ok(())
     }
 
-    pub(super) fn remove_imports(&self, id: u64, profile: [u8; 16]) -> Result<()> {
+    pub(super) fn remove_imports(
+        &self,
+        id: u64,
+        profile: [u8; 16],
+        proof: Option<&Verified>,
+    ) -> Result<()> {
         if self.importer.busy == Some(id) {
             return Err("Import in progress".into());
         }
-        Store::for_profile(Some(profile))?.remove()
+        Store::for_profile(Some(profile))?.remove(proof)
     }
 }
 

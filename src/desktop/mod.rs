@@ -1546,6 +1546,42 @@ impl Shell {
         Ok(())
     }
 
+    fn delete_container(
+        &mut self,
+        id: u64,
+        profile: [u8; 16],
+        proof: Option<&passwords::Verified>,
+    ) -> Result<()> {
+        if !platform::containers(&self.chrome) {
+            return Ok(());
+        }
+        let Some(ws) = self
+            .model
+            .workspaces
+            .iter()
+            .find(|w| w.id == id && w.profile == Some(profile))
+        else {
+            return Ok(());
+        };
+        self.remove_imports(id, profile, proof)?;
+        if self.closed.as_ref().is_some_and(|(ws, _)| *ws == id) {
+            self.closed = None;
+        }
+        // Nothing may hold the profile while it is erased.
+        (self.popups).retain(|id| ws.tabs.iter().all(|t| t.id != id));
+        for tab in &ws.tabs {
+            self.desk.cancel_from(tab.id);
+            self.pages.remove(&tab.id);
+        }
+        platform::delete_store(&self.window, &self.chrome, profile, self.proxy.clone())?;
+        self.model.remove_workspace(id);
+        self.persist();
+        self.search.forget(profile);
+        self.sync()?;
+
+        Ok(())
+    }
+
     fn command(&mut self, command: Command) -> Result<()> {
         if let Command::Daylight(minute, scene) = command {
             let light = serde_json::to_string(&daylight::at(minute, scene))?;
@@ -1913,34 +1949,17 @@ impl Shell {
                 }
             }
             Command::DeleteContainer(id) => {
-                if self.closed.as_ref().is_some_and(|(ws, _)| *ws == id) {
-                    self.closed = None;
-                }
-                if platform::containers(&self.chrome) {
-                    if let Some(ws) = self
-                        .model
-                        .workspaces
-                        .iter()
-                        .find(|w| w.id == id && w.profile.is_some())
-                    {
-                        let profile = ws.profile.unwrap();
-                        self.remove_imports(id, profile)?;
-                        // Nothing may hold the profile while it is erased.
-                        (self.popups).retain(|id| ws.tabs.iter().all(|t| t.id != id));
-                        for tab in &ws.tabs {
-                            self.desk.cancel_from(tab.id);
-                            self.pages.remove(&tab.id);
-                        }
-                        platform::delete_store(
-                            &self.window,
-                            &self.chrome,
-                            profile,
-                            self.proxy.clone(),
-                        )?;
-                        self.model.remove_workspace(id);
-                        self.persist();
-                        self.search.forget(profile);
-                        self.sync()?;
+                if let Some(profile) = self
+                    .model
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == id)
+                    .and_then(|w| w.profile)
+                {
+                    if import::Store::for_profile(Some(profile))?.has_logins()? {
+                        self.verify_container_deletion(id, profile)?;
+                    } else {
+                        self.delete_container(id, profile, None)?;
                     }
                 }
             }
@@ -2734,20 +2753,12 @@ fn local_profile() -> std::io::Result<std::sync::Arc<floe::profile::Profile>> {
         .clone())
 }
 
+mod profile_recovery;
+
 pub fn run() -> Result<()> {
     trace("main");
     let root = backdrop_folder().ok_or("No application storage")?;
-    let opened = floe::profile::Profile::unlock(&root).and_then(|p| p.activate());
-    let mut profile = Some(opened.inspect_err(|_| {
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("floe couldn't open your local profile")
-            .set_description(concat!(
-                "Close other copies of floe and check access to your system credential store ",
-                "and profile folder. Keep the original profile and key together, then try again."
-            ))
-            .show();
-    })?);
+    let mut profile = Some(profile_recovery::open(&root)?);
     #[cfg(target_os = "macos")]
     {
         platform::migrate_webkit()?;
