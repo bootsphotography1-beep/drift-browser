@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
-from perf import App, Fixture, wait_for
+from perf import App, Fixture, Hand, STILL, wait_for
 
 REST = "!!state && floeCurve.resting"
 SAID = "document.getElementById('message').textContent"
@@ -320,7 +320,49 @@ def personal_can_be_cleared(exe, base):
         app.close()
 
 
-TESTS = [a_damaged_session_starts_clean, damaged_settings_start_clean,
+def saved_rows_unload_remove_and_restart(exe, base):
+    with Place(exe, base) as place:
+        url = base + "/fixture"
+        app = place.start(url)
+        app.check("active().title==='Local fixture' && !active().loading")
+        hand = Hand(app)
+        row = f"cells.get({app.js('state.active')})"
+        app.js("send({addFolder:[true,state.active]})")
+        app.check("!!naming")
+        app.js("naming.end(true)")
+        app.check("!!active().folder && active().pinned && " + STILL)
+        for section in ["folder", "saved"]:
+            if section == "saved":
+                x, y = hand.press(row + ".select")
+                hand.carry(x, y + 10)
+                hand.carry(*hand.center("savedHead"))
+                hand.drop()
+                app.check("active().saved && " + STILL)
+            hand.send("mouseMoved", *hand.center(row + ".select"))
+            app.check(f"getComputedStyle({row}.close).opacity==='1'")
+            hand.click(row + ".close")
+            app.check(f"{row}.tab.asleep && !!{row}.tab.{section} && " + STILL)
+            before = len(HEARD)
+            hand.click(row + ".select")
+            app.check(f"active().url==='{url}' && !active().asleep && !active().loading && " + STILL)
+            assert any(path == "/fixture" for _, path, _ in HEARD[before:])
+        hand.send("mouseMoved", *hand.center(row + ".select"))
+        app.check(f"getComputedStyle({row}.remove).opacity==='1'")
+        hand.click(row + ".remove")
+        app.check(f"!{row} && !!state.removed && !!$('message').firstElementChild && " + STILL)
+        hand.click("$('message').firstElementChild")
+        app.check(f"active().saved && active().url==='{url}' && !active().loading")
+        app.close()
+        for name in ["session.json", "pins.json"]:
+            data = (place.files / name).read_bytes()
+            assert data.startswith(b"FLOE\x00\x01") and url.encode() not in data
+        app = place.start()
+        app.check(f"state.tabs.some(t => t.saved && t.asleep && t.url==='{url}')")
+        assert len(app.js("state.folders")) == 1
+        app.close()
+
+
+TESTS = [saved_rows_unload_remove_and_restart, a_damaged_session_starts_clean, damaged_settings_start_clean,
          a_second_start_hands_its_link_over, personal_can_be_cleared]
 
 

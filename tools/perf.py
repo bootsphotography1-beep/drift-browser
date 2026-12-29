@@ -2342,11 +2342,12 @@ def tiling(exe, url):
             third = j("state.active")
             j(f"send({{select:{other}}})")  # back to the split it left alone
             app.check("state.panes.length===2 && " + rest)
-            click_tile = f"cells.get({third}).tile.click()"
-            assert j(f"cells.get({third}).tile.title") == "Open in Split View"
+            tile = f"menuFor({{tab:{third}}}).find(x=>x.act.dropTab||x.act.unsplit)"
+            click_tile = f"send({tile}.act)"
+            assert j(f"{tile}.say") == "Open in Split View"
             j(click_tile)
             app.check("state.panes.length===3 && " + rest)
-            assert j(f"cells.get({third}).tile.title") == "Take out of Split View"
+            assert j(f"{tile}.say") == "Take out of Split View"
             time.sleep(0.5)
             window_shot(app, "target/tiling-three")
             j(click_tile)
@@ -2934,7 +2935,7 @@ def folders(exe, url):
 
             # 2. from a tab, pinned
             said = ask(cell(a))
-            assert said[2:5] == ["Create Folder", "Pin Folder", "Move to “Reading”"], said
+            assert said[1] == "Move to Saved" and said[3:6] == ["Create Folder", "Pin Folder", "Move to “Reading”"], said
             time.sleep(0.3)
             window_shot(app, "target/folders-menu-tab")
             key(app, "Escape", 27)
@@ -3029,7 +3030,7 @@ def folders(exe, url):
             app.check("state.folders[0].open && " + STILL)
             j(f"send({{select:{b}}});send({{dropTab:{c}}})")
             app.check("state.panes.length===2 && " + STILL)
-            choose(cell(b), "Take out of “Reading”")
+            choose(cell(b), "Move to regular tabs")
             app.check(f"[{b},{c}].every(id=>state.tabs.find(t=>t.id===id).folder===null) && state.panes.length===2 && " + STILL)
             choose(cell(c), "Move to “Work”")
             app.check(f"[{b},{c}].every(id=>state.tabs.find(t=>t.id===id).folder==={kept}) && state.panes.length===2 && " + STILL)
@@ -3049,7 +3050,8 @@ def folders(exe, url):
 
             # 9. everything closed, and floe started again
             for id in (b, c, a):
-                j(f"cells.get({id}).close.click()")
+                action = "remove" if j(f"cells.get({id}).tab.pinned") else "close"
+                j(f"cells.get({id}).{action}.click()")
                 app.check(f"!state.tabs.some(t=>t.id==={id}) && " + STILL)
             app.check("state.folders.length===2")
             j("send({select:state.tabs[0].id})")

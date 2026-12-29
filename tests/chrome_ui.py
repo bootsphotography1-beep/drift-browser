@@ -215,6 +215,65 @@ def of_two_places_in_one_spot_the_first_is_taken(browser, html):
     app.close()
 
 
+def saved_rows_drag_close_remove_and_undo(browser, html):
+    folders = [folder(9001, True)]
+    tabs = [tab(1, 9001, True), tab(2, pinned=True) | {"saved": True}, tab(3), tab(4)]
+    app = Chrome(browser, html, state(tabs, folders, active=4))
+    page = app.page
+    assert app.js("geometry.get(2).w === geometry.get(3).w && !cells.get(2).grid")
+    assert app.js("geometry.get(2).y < geometry.rule.y && geometry.rule.y < geometry.get(3).y")
+    for i in (1, 2, 3):
+        page.locator(f"[data-tab='{i}']").hover()
+        assert app.js(f"cells.get({i}).n.querySelectorAll('.act:not([hidden])').length") == (1 if i == 3 else 2)
+    assert app.js("commandRows('Move to Saved').some(([,a])=>a.shelve?.[1]==='saved')")
+    assert app.js("commandRows('Folder 9001').some(([,a])=>a.shelve?.[1].folder===9001)")
+    page.locator("[data-tab='3']").focus()
+    page.keyboard.press("Shift+F10")
+    app.until("menus.on && floeCurve.resting")
+    page.keyboard.press("m")
+    page.keyboard.press("Enter")
+    app.until("calls.some(c=>c.shelve?.[1]==='saved') && !menus.on && floeCurve.resting")
+
+    def move(i, destination, y):
+        app.js("calls.length=0")
+        row = page.locator(f"[data-tab='{i}']").bounding_box()
+        x = row["x"] + 45
+        page.mouse.move(x, row["y"] + 18)
+        page.mouse.down()
+        page.mouse.move(x, row["y"] + 26)
+        app.until("!!drag?.moved")
+        target = app.js("tabList.getBoundingClientRect().top + " + y)
+        page.mouse.move(x, target, steps=8)
+        page.mouse.up()
+        command = app.js("calls.find(c=>c.arrange)?.arrange")
+        assert command and command[1:] == [i, [], destination], (destination, command)
+        moved = next(t for t in tabs if t["id"] == i)
+        moved.update(saved=destination == "saved", pinned=destination != "regular",
+                     folder=destination.get("folder") if isinstance(destination, dict) else None)
+        tabs.sort(key=lambda t: command[0].index(t["id"]))
+        app.render(state(tabs, folders, active=4))
+        assert app.js("!arranged")
+
+    move(3, "saved", "geometry.savedY + 10")
+    move(3, {"folder": 9001}, "geometry.get(9001).y + 16")
+    move(3, "regular", "geometry.height - 10")
+    move(2, "regular", "geometry.height - 10")
+    assert app.js("!geometry.rule")
+    move(2, "saved", "geometry.savedY + 10")
+    page.locator("[data-tab='2']").hover()
+    page.locator(".saved .act.close").click()
+    assert app.js("calls.some(c=>c.close===2)")
+    next(t for t in tabs if t["id"] == 2)["asleep"] = True
+    app.render(state(tabs, folders, active=4))
+    assert app.js("cells.get(2).n.classList.contains('unloaded')")
+    page.locator(".saved .act.remove").click()
+    assert app.js("calls.some(c=>c.removeSaved===2)")
+    app.render(state([t for t in tabs if t["id"] != 2], folders, active=4, removed=2))
+    page.locator("#message button").click()
+    assert app.js("calls.some(c=>c.undoRemoval===2)")
+    app.close()
+
+
 def dragging_keeps_up_with_the_pointer(browser, html):
     """Every step has to fit into a frame, however long the list is."""
     late = []
@@ -449,6 +508,7 @@ def settings_come_in_without_measuring_or_fonts(browser, html):
         ['offsetTop', HTMLElement], ['offsetHeight', HTMLElement]]) {
       const was = Object.getOwnPropertyDescriptor(on.prototype, k);
       Object.defineProperty(on.prototype, k, { ...was, get() { if (settings.contains(this)) read.push(k); return was.get.call(this) } }) }""")
+    first_section = "general" if app.js('navigator.platform.includes("Mac")') else "look"
     current = "settings.querySelector('.toc [aria-current=true]').dataset.to"
     for _ in range(2):
         app.js("read.length = 0")
@@ -456,10 +516,10 @@ def settings_come_in_without_measuring_or_fonts(browser, html):
         assert app.js("settings.isConnected") and app.js("read") == [], app.js("read")
         app.until("floeCurve.resting")
         assert app.js(asks) == []
-        assert app.js(current) == "look", app.js(current)
+        assert app.js(current) == first_section, app.js(current)
         # It starts at the top again, wherever it was left.
         app.js("settings.scrollTop = 1e5")
-        app.until(f"{current} !== 'look'")
+        app.until(f"{current} !== '{first_section}'")
         app.render(state([tab(1), tab(2, url="floe:settings")]))
         app.until("!settings.isConnected")
     app.render(state([tab(1), tab(2, url="floe:settings")], active=2))
@@ -487,7 +547,7 @@ def folding_leaves_the_words_of_a_row_alone(browser, html):
     app.close()
 
 
-TESTS = [notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,
+TESTS = [saved_rows_drag_close_remove_and_undo, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,
          a_dragged_tab_lands_where_it_always_did, of_two_places_in_one_spot_the_first_is_taken,
          dragging_keeps_up_with_the_pointer, every_row_of_a_long_menu_can_be_read,
          the_view_is_still_there_for_the_next_new_tab, the_view_is_painted_between_frames,

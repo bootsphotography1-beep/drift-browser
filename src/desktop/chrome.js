@@ -64,7 +64,7 @@ function rest() {
   if (address.value !== text) address.value = text;
 }
 
-const noted = S(
+const noted = floeCurve.make(
   0,
   (o) =>
     put($("message"), {
@@ -72,18 +72,26 @@ const noted = S(
       visibility: o > 0.002 ? "visible" : "hidden",
       transform: `translate(-50%,${((o - 1) * 4).toFixed(2)}px)`,
     }),
-  "ratio",
 );
 noted.set(0);
 // Without words, the last notice leaves early: it is no longer true.
-window.notice = (message, hold = 3200) => {
+window.notice = (message, hold = 3200, removed = null) => {
   const leave = async () => {
-    if (await noted.to(0, "menu")) $("message").textContent = "";
+    if (await noted.to(0, floeCurve.MS.quick)) $("message").textContent = "";
   };
   clearTimeout(timer);
   if (!message) return leave();
-  $("message").textContent = message;
-  noted.to(1, "menu");
+  const node = $("message");
+  node.textContent = message;
+  if (removed != null) {
+    const undo = button("Undo removal", () => {
+      notice("");
+      send({ undoRemoval: removed });
+    });
+    undo.textContent = "Undo";
+    node.append(undo);
+  }
+  noted.to(1, floeCurve.MS.quick);
   timer = setTimeout(leave, hold);
 };
 // What was typed last, so an address that cannot be opened can be put right.
@@ -218,7 +226,9 @@ function commandRows(query) {
           .filter((t) => !state.panes.includes(t.id))
           .map((t) => ["Split with " + t.title, { dropTab: t.id }])
       : []),
-    [active().pinned ? "Unpin this tab" : "Pin this tab", { pin: state.active }],
+    ...menuFor({ tab: state.active })
+      .filter(({ act }) => act.pin || act.shelve || act.removeSaved)
+      .map(({ say, act }) => [say, act]),
     ...(state.tabs.some((t) => !t.pinned) ? [["Close all unpinned tabs", "closeAll"]] : []),
     ["Create Folder", { addFolder: [false, null] }],
     ["Pin Folder", { addFolder: [true, null] }],
@@ -462,7 +472,7 @@ function option(row, i) {
       ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings", passkeys: "key-round", downloads: "download", restore:"undo-2" }[action]
       : action.dropTab || action.unsplit || action.tile ? "split" : action.addFolder ? "folder-plus" : action.go ? "external-link" : action.select ? "history" : action.workspace
         ? "layers"
-        : action.pin
+        : action.removeSaved ? "trash-2" : action.shelve ? "folder" : action.pin
           ? "pin"
           : "search";
   b.append(markFor(row, icon), text("span", label));
@@ -797,6 +807,12 @@ window.render = (next) => {
     railMode = prefs.sidebar_mode === "push" ? "wide" : "hover";
   // The host has the order that a tab was dropped in.
   if (arranged && !drag && (prev?.current !== state.current || agreed())) arranged = null;
+  if (prev?.current === state.current && prev.removed !== state.removed) {
+    if (state.removed != null) {
+      const old = prev.tabs.find(t => t.id === state.removed);
+      notice(old?.saved ? "Removed from Saved" : "Removed from pinned folder", 6000, state.removed);
+    } else if ($("message").firstElementChild) notice("");
+  } else if (switched && prev?.current !== state.current && $("message").firstElementChild) notice("");
   showContainers(!prev);
   renderTabs();
   player.show(state.sound);

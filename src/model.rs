@@ -58,6 +58,22 @@ pub type FolderId = u64;
 /// What a folder is called until it gets a name.
 pub const FOLDER: &str = "New Folder";
 
+/// A row's destination. Only the grid, Saved, and pinned folders survive close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabHome {
+    Regular,
+    Grid,
+    Saved,
+    Folder(FolderId),
+}
+
+impl From<Option<FolderId>> for TabHome {
+    fn from(folder: Option<FolderId>) -> Self {
+        folder.map_or(Self::Regular, Self::Folder)
+    }
+}
+
 /// A single tab.
 ///
 /// `title` is a placeholder derived from the URL at creation time (see
@@ -69,9 +85,18 @@ pub struct Tab {
     pub title: String,
     pub url: String,
     pub pinned: bool,
+    /// Full-width Saved row. Older standalone pins stay in the icon grid.
+    #[serde(default)]
+    pub saved: bool,
     /// The folder it lies in, one of its workspace.
     #[serde(default)]
     pub folder: Option<FolderId>,
+}
+
+impl Tab {
+    pub fn is_grid_pin(&self) -> bool {
+        self.pinned && !self.saved && self.folder.is_none()
+    }
 }
 
 /// A named place for tabs in the list. A pinned one stays in the pinned section,
@@ -96,6 +121,8 @@ pub struct Split {
 pub struct SavedPin {
     pub title: String,
     pub url: String,
+    #[serde(default)]
+    pub saved: bool,
     /// Which of the saved folders it lies in.
     #[serde(default)]
     pub folder: Option<usize>,
@@ -278,17 +305,22 @@ impl Workspace {
         tab
     }
 
-    /// Put a tab into a folder of this workspace, or into none.
-    fn put(&mut self, id: TabId, folder: Option<FolderId>) {
-        let pinned = (self.folders.iter())
-            .find(|f| Some(f.id) == folder)
-            .map(|f| f.pinned);
+    fn accepts(&self, home: TabHome) -> bool {
+        !matches!(home, TabHome::Folder(id) if !self.folders.iter().any(|f| f.id == id))
+    }
+
+    fn put(&mut self, id: TabId, home: TabHome) {
+        let (folder, pinned) = match home {
+            TabHome::Folder(id) => (
+                Some(id),
+                self.folders.iter().any(|f| f.id == id && f.pinned),
+            ),
+            _ => (None, home != TabHome::Regular),
+        };
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-            if let Some(pinned) = pinned {
-                (tab.folder, tab.pinned) = (folder, pinned);
-            } else if tab.folder.take().is_some() {
-                tab.pinned = false;
-            }
+            tab.folder = folder;
+            tab.pinned = pinned;
+            tab.saved = home == TabHome::Saved;
         }
     }
 
@@ -297,8 +329,10 @@ impl Workspace {
         let mut split = HashSet::new();
         self.folders.iter().all(|f| ids.insert(f.id))
             && self.tabs.iter().all(|t| match t.folder {
-                None => true,
-                Some(id) => (self.folders.iter()).any(|f| f.id == id && f.pinned == t.pinned),
+                None => !t.saved || t.pinned,
+                Some(id) => {
+                    !t.saved && (self.folders.iter()).any(|f| f.id == id && f.pinned == t.pinned)
+                }
             })
             && self.splits.iter().all(|s| {
                 (2..=MAX_PANES).contains(&s.panes.len())
@@ -319,6 +353,7 @@ impl Default for Browser {
             title: title_for("about:blank"),
             url: "about:blank".to_string(),
             pinned: false,
+            saved: false,
             folder: None,
         };
         let workspace = Workspace::new(1, "Personal".into(), COLORS[0].into(), None, tab);
@@ -347,6 +382,7 @@ impl Browser {
                 title: title.to_string(),
                 url: url.to_string(),
                 pinned: false,
+                saved: false,
                 folder: None,
             });
         }
@@ -458,6 +494,7 @@ impl Browser {
             title: title_for(&url),
             url,
             pinned: false,
+            saved: false,
             folder: None,
         };
         let ws = self.current_mut();
@@ -510,20 +547,40 @@ impl Browser {
         }
     }
 
-    /// Closing an individual pin leaves it in the grid and shows New Tab.
-    /// In a pinned folder the folder itself stays and its tabs can be closed.
+    /// A pin keeps its identity and destination. The host releases its page.
+    /// Closing a background row leaves the current page alone.
     /// The last tab of a workspace is replaced with a blank one.
     pub fn close(&mut self, id: TabId) {
         let Some(wi) = self.workspaces.iter().position(|w| w.has(id)) else {
             return;
         };
-        if (self.workspaces[wi].tabs.iter()).any(|t| t.id == id && t.pinned && t.folder.is_none()) {
+        if let Some(pin) = self.workspaces[wi]
+            .tabs
+            .iter()
+            .find(|t| t.id == id && t.pinned)
+        {
+            let show_start = self.workspaces[wi].active == id || pin.is_grid_pin();
             self.workspaces[wi].part(id);
-            self.focus_blank(wi);
+            if show_start {
+                self.focus_blank(wi);
+            }
             return;
         }
         self.workspaces[wi].remove(id);
         self.refill(wi);
+    }
+
+    /// Explicit removal is separate from ending a live session.
+    pub fn remove_saved(&mut self, id: TabId) -> Option<(usize, Tab)> {
+        let wi = self.workspaces.iter().position(|w| w.id == self.current)?;
+        let ws = &mut self.workspaces[wi];
+        let index = ws
+            .tabs
+            .iter()
+            .position(|t| t.id == id && t.pinned && !t.is_grid_pin())?;
+        let tab = ws.remove(id);
+        self.refill(wi);
+        Some((index, tab))
     }
 
     /// Give a workspace that lost its last tab a blank one.
@@ -539,16 +596,25 @@ impl Browser {
 
     /// Bring back a tab that was closed, into its folder if that is still there.
     pub fn reopen(&mut self, tab: Tab) -> TabId {
+        self.reopen_at(tab, self.current().tabs.len())
+    }
+
+    /// Undo removal at the previous position, even if other tabs have since closed.
+    pub fn reopen_at(&mut self, tab: Tab, index: usize) -> TabId {
         let id = self.new_tab(tab.url);
         let ws = self.current_mut();
-        let folder = tab
-            .folder
-            .filter(|id| ws.folders.iter().any(|f| f.id == *id));
+        let home = match tab.folder {
+            Some(f) if ws.accepts(TabHome::Folder(f)) => TabHome::Folder(f),
+            _ if tab.saved || (tab.pinned && tab.folder.is_some()) => TabHome::Saved,
+            _ if tab.pinned => TabHome::Grid,
+            _ => TabHome::Regular,
+        };
         if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == id) {
             t.title = tab.title;
-            t.pinned = tab.pinned && tab.folder.is_none();
         }
-        ws.put(id, folder);
+        ws.put(id, home);
+        let row = ws.tabs.pop().unwrap();
+        ws.tabs.insert(index.min(ws.tabs.len()), row);
         ws.focus(id);
         id
     }
@@ -600,6 +666,7 @@ impl Browser {
                     .filter(|t| t.pinned)
                     .map(|t| SavedPin {
                         title: t.title.clone(),
+                        saved: t.saved,
                         url: t.url.clone(),
                         folder: kept.iter().position(|f| Some(f.id) == t.folder),
                     })
@@ -623,7 +690,7 @@ impl Browser {
             .collect()
     }
 
-    /// Merge persisted pins into this browser without duplicating URLs or
+    /// Merge persisted pins into this browser without duplicating rows or
     /// creating duplicate profiles. Missing isolated containers are
     /// recreated with their original profile id, name, and valid color.
     pub fn merge_pins(&mut self, saved: &[ContainerPins]) {
@@ -676,13 +743,19 @@ impl Browser {
                 });
                 folders.push(id);
             }
+            // Match each occurrence once. Equal URLs can be different rows,
+            // even in one folder, and merging the same snapshot is idempotent.
+            let mut matched = HashSet::new();
             for pin in &entry.pins {
                 let folder = pin.folder.and_then(|i| folders.get(i)).copied();
-                if let Some(existing) = self.workspaces[wi]
-                    .tabs
-                    .iter_mut()
-                    .find(|t| t.pinned && t.url == pin.url)
-                {
+                if let Some(existing) = self.workspaces[wi].tabs.iter_mut().find(|t| {
+                    t.pinned
+                        && t.folder == folder
+                        && t.saved == pin.saved
+                        && t.url == pin.url
+                        && !matched.contains(&t.id)
+                }) {
+                    matched.insert(existing.id);
                     if !pin.title.is_empty() {
                         existing.title = pin.title.clone();
                     }
@@ -694,7 +767,9 @@ impl Browser {
                         .iter_mut()
                         .find(|t| !t.pinned && t.url == pin.url)
                     {
+                        matched.insert(existing.id);
                         existing.pinned = true;
+                        existing.saved = pin.saved;
                         existing.folder = folder;
                         if !pin.title.is_empty() {
                             existing.title = pin.title.clone();
@@ -703,6 +778,7 @@ impl Browser {
                     }
                 }
                 let id = self.fresh_tab_id();
+                matched.insert(id);
                 let title = if pin.title.is_empty() {
                     title_for(&pin.url)
                 } else {
@@ -713,6 +789,7 @@ impl Browser {
                     title,
                     url: pin.url.clone(),
                     pinned: true,
+                    saved: pin.saved,
                     folder,
                 });
             }
@@ -820,7 +897,7 @@ impl Browser {
 
     /// Put the tabs of the current workspace in a new order after `id` was moved.
     /// `tabs` must name every tab once. `split` is the new order of the split that
-    /// holds `id`, and leaving `id` out takes it from there. `folder` is where it
+    /// holds `id`, and leaving `id` out takes it from there. `home` is where it
     /// lies now. Anything else, such as a list from before a tab was opened,
     /// changes nothing and returns `false`.
     pub fn arrange(
@@ -828,14 +905,12 @@ impl Browser {
         tabs: &[TabId],
         id: TabId,
         split: &[TabId],
-        folder: Option<FolderId>,
+        home: impl Into<TabHome>,
     ) -> bool {
+        let home = home.into();
         let ws = self.current_mut();
         let now: Vec<TabId> = ws.tabs.iter().map(|t| t.id).collect();
-        if !same(tabs, &now)
-            || !ws.has(id)
-            || folder.is_some_and(|f| ws.folders.iter().all(|x| x.id != f))
-        {
+        if !same(tabs, &now) || !ws.has(id) || !ws.accepts(home) {
             return false;
         }
         let at = ws.split_of(id);
@@ -852,7 +927,7 @@ impl Browser {
         }
         ws.tabs
             .sort_by_key(|t| tabs.iter().position(|&id| id == t.id));
-        ws.put(id, folder);
+        ws.put(id, home);
         ws.settle();
         true
     }
@@ -876,13 +951,14 @@ impl Browser {
 
     /// Move a tab, and the rest of its split, into a folder or out of any.
     /// Returns `false` for a stale id.
-    pub fn shelve(&mut self, id: TabId, folder: Option<FolderId>) -> bool {
+    pub fn shelve(&mut self, id: TabId, home: impl Into<TabHome>) -> bool {
+        let home = home.into();
         let ws = self.current_mut();
-        if !ws.has(id) || folder.is_some_and(|f| ws.folders.iter().all(|x| x.id != f)) {
+        if !ws.has(id) || !ws.accepts(home) {
             return false;
         }
         for id in ws.mates(id) {
-            ws.put(id, folder);
+            ws.put(id, home);
         }
         true
     }
@@ -922,6 +998,7 @@ impl Browser {
     pub fn toggle_pin(&mut self, id: TabId) {
         if let Some(t) = self.tab_mut(id) {
             t.pinned = !t.pinned;
+            t.saved = false;
             t.folder = None;
         }
     }
@@ -1036,6 +1113,7 @@ impl Browser {
             title: title_for("about:blank"),
             url: "about:blank".to_string(),
             pinned: false,
+            saved: false,
             folder: None,
         }
     }
@@ -1418,9 +1496,12 @@ mod tests {
         assert_eq!(b.close_all_unpinned(1), 1);
         assert_eq!(tab_ids(b.current()), [t]);
         assert!(b.folder_mut(loose).is_none());
-        // Its tab can go, and the folder is still there, also for the next start.
         let gone = b.tab(t).unwrap().clone();
         b.close(t);
+        assert_eq!(b.tab(t), Some(&gone));
+        assert_ne!(b.current().active, t);
+        assert!(b.remove_saved(t).is_some());
+        assert!(b.tab(t).is_none());
         assert_eq!(b.current().folders.len(), 1);
         assert_eq!(b.current().tabs[0].url, "about:blank");
         b.folder_mut(kept).unwrap().name = "Reading".into();
@@ -1432,6 +1513,42 @@ mod tests {
         let back = b.reopen(gone);
         assert_eq!(b.tab(back).unwrap().folder, Some(kept));
         assert!(b.tab(back).unwrap().pinned);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn drag_between_saved_folder_and_regular_preserves_identity_and_undo() {
+        let mut b = Browser::default();
+        let t = b.new_tab("https://read.example/".into());
+        let other = b.new_tab("https://other.example/".into());
+        let folder = b.add_folder(true, None);
+        let order = [t, 1, other];
+        assert!(b.arrange(&order, t, &[], TabHome::Saved));
+        assert!(b.tab(t).unwrap().saved);
+        assert!(b.remove_saved(other).is_none());
+        for home in [TabHome::Saved, TabHome::Folder(folder)] {
+            assert!(b.arrange(&order, t, &[], home));
+            let kept = b.tab(t).unwrap().clone();
+            assert!(kept.pinned);
+            b.close(t);
+            assert_eq!(b.current().active, other, "background close");
+            assert_eq!(b.tab(t), Some(&kept));
+            b.select(t);
+            assert_eq!(b.tab(t).unwrap().url, "https://read.example/");
+            b.close(t);
+            assert_eq!(b.current().active, 1);
+            assert_eq!(b.tab(t), Some(&kept));
+            b.select(other);
+            assert_invariants(&b);
+        }
+        assert!(b.arrange(&order, t, &[], TabHome::Regular));
+        assert!(!b.tab(t).unwrap().pinned && b.tab(t).unwrap().folder.is_none());
+        assert!(b.shelve(t, TabHome::Saved));
+        let (index, removed) = b.remove_saved(t).unwrap();
+        assert!(b.tab(t).is_none() && b.remove_saved(t).is_none());
+        let back = b.reopen_at(removed, index);
+        assert_eq!(tab_ids(b.current()), [back, 1, other]);
+        assert!(b.tab(back).unwrap().saved);
         assert_invariants(&b);
     }
 

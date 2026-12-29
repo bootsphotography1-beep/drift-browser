@@ -23,7 +23,7 @@ function menuFor(about) {
   }
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab) return [];
-  const closes = !tab.pinned || tab.folder !== null;
+  const closes = !tab.pinned || savedRow(tab);
   if (kind === "pane") {
     const { panes, shape } = state,
       at = panes.indexOf(id),
@@ -50,14 +50,18 @@ function menuFor(about) {
   }
   const inside = state.folders.find((f) => f.id === tab.folder);
   return [
-    { say: tab.pinned ? "Unpin tab" : "Pin tab", icon: "pin", act: { pin: id } },
+    ...(!savedRow(tab) ? [{ say: tab.pinned ? "Unpin tab" : "Pin tab", icon: "pin", act: { pin: id } }] : []),
+    ...(!tab.saved ? [{ say: "Move to Saved", icon: "pin", act: { shelve: [id, "saved"] } }] : []),
+    ...(inside || tab.saved ? [{ say: "Move to regular tabs", icon: "folder-open", act: { shelve: [id, "regular"] } }] : []),
     paned(id)
       ? { say: "Take out of Split View", icon: "square", act: { unsplit: id } }
       : { say: "Open in Split View", icon: "columns-2", act: { dropTab: id } },
     ...make(id).map((x, i) => ({ ...x, apart: !i })),
-    ...state.folders.filter((f) => f !== inside).map((f) => ({ say: `Move to “${f.name}”`, icon: "folder", act: { shelve: [id, f.id] } })),
-    ...(inside ? [{ say: `Take out of “${inside.name}”`, icon: "folder-open", act: { shelve: [id, null] } }] : []),
-    ...(closes ? [{ say: "Close tab", icon: "x", act: { close: id }, apart: true }] : []),
+    ...state.folders.filter((f) => f !== inside).map((f) => ({ say: `Move to “${f.name}”`, icon: "folder", act: { shelve: [id, { folder: f.id }] } })),
+    ...(closes ? [{ say: "Close tab", icon: "x", act: { close: id }, apart: true,
+      note: savedRow(tab) ? "Keep the row and unload the page" : undefined }] : []),
+    ...(savedRow(tab) ? [{ say: tab.saved ? "Remove from Saved" : "Remove from pinned folder",
+      icon: "trash-2", act: { removeSaved: id } }] : []),
   ];
 }
 const menus = (() => {
@@ -240,6 +244,12 @@ function openMenu(about, r) {
     });
   }
 }
+sidebar.addEventListener("keydown", (e) => {
+  const row = e.target.closest(".tab");
+  if (!row || !(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) return;
+  e.preventDefault();
+  openMenu({ tab: Number(row.querySelector("[data-tab]").dataset.tab) }, row.getBoundingClientRect());
+});
 sidebar.addEventListener("contextmenu", (e) => {
   if (e.target.closest("input,#bar,#controls,#foot,#dock,.drop")) return;
   e.preventDefault();
