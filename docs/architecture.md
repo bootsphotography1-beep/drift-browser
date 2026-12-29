@@ -221,7 +221,7 @@ sh tools/macos-app.sh
 
 The script checks that the profile fits, embeds it and claims the entitlement. It has not been run with a real profile yet.
 
-On a Mac, `sh tools/macos-popups.sh` checks the native methods and refusal of unrelated RP IDs in a tab and a popup. With `passkeys` it checks the public OpenAI origin and the offer of Safari in an ad hoc build, without signing in or opening Safari. The probes answer floe's Keychain calls from memory, so they never open the login Keychain.
+On a Mac, `sh tools/macos-popups.sh` checks the native methods and refusal of unrelated RP IDs in a tab and a popup. With `passkeys` it checks the public OpenAI origin and the offer of Safari in an ad hoc build, without signing in or opening Safari. The probes answer floe's Keychain calls themselves, with a test key in their temporary home, so they never open the login Keychain.
 
 WebView2 hands WebAuthn to Windows. `tools/perf.py --passkeys-virtual` checks native functions, registration and sign-in with a virtual authenticator, the origin in both responses and rejection of unrelated RP IDs. `--passkeys` also requests and aborts a Windows Security prompt. Run the latter on an interactive desktop where you can cancel the test dialog if Windows keeps it open.
 

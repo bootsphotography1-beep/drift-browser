@@ -5,14 +5,23 @@
 #import <objc/runtime.h>
 
 // floe keeps the key of its profile in the login Keychain. A probe has a home
-// of its own without one, so it answers these calls from memory. The Keychain of
-// whoever uses this Mac is never opened.
+// of its own without one, so it answers these calls itself and keeps the test key
+// in that home, for a second start. The Keychain of whoever uses this Mac is never opened.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static NSString *secretFile(void) {
+    return [NSProcessInfo.processInfo.environment[@"HOME"] stringByAppendingPathComponent:@"probe-secrets.plist"];
+}
 static NSMutableDictionary<NSString *, NSData *> *secrets(void) {
     static NSMutableDictionary *all; static dispatch_once_t once;
-    dispatch_once(&once, ^{ all = [NSMutableDictionary new]; });
+    dispatch_once(&once, ^{ all = [NSMutableDictionary dictionaryWithContentsOfFile:secretFile()] ?: [NSMutableDictionary new]; });
     return all;
+}
+static OSStatus keep(NSString *name, NSData *secret) {
+    @synchronized (secrets()) {
+        secrets()[name] = secret;
+        return [secrets() writeToFile:secretFile() atomically:YES] ? errSecSuccess : errSecIO;
+    }
 }
 static NSString *secretName(UInt32 s, const char *service, UInt32 a, const char *account) {
     return [NSString stringWithFormat:@"%.*s/%.*s", (int)s, service, (int)a, account];
@@ -35,16 +44,13 @@ static OSStatus probeFind(CFTypeRef from, UInt32 s, const char *service, UInt32 
 }
 static OSStatus probeAdd(SecKeychainRef to, UInt32 s, const char *service, UInt32 a, const char *account,
                          UInt32 length, const void *data, SecKeychainItemRef *item) {
-    @synchronized (secrets()) { secrets()[secretName(s, service, a, account)] = [NSData dataWithBytes:data length:length]; }
-    return errSecSuccess;
+    return keep(secretName(s, service, a, account), [NSData dataWithBytes:data length:length]);
 }
 static OSStatus probeChange(SecKeychainItemRef item, const SecKeychainAttributeList *list, UInt32 length, const void *data) {
-    @synchronized (secrets()) { secrets()[[(__bridge NSString *)item copy]] = [NSData dataWithBytes:data length:length]; }
-    return errSecSuccess;
+    return keep([(__bridge NSString *)item copy], [NSData dataWithBytes:data length:length]);
 }
 static OSStatus probeDelete(SecKeychainItemRef item) {
-    @synchronized (secrets()) { [secrets() removeObjectForKey:(__bridge NSString *)item]; }
-    return errSecSuccess;
+    return keep([(__bridge NSString *)item copy], nil);
 }
 static OSStatus probeFree(SecKeychainAttributeList *list, void *data) { free(data); return errSecSuccess; }
 __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *with, *instead; } keychain[] = {
