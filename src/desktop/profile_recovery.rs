@@ -15,7 +15,11 @@ pub(super) struct PreflightLoss {
 
 impl PreflightLoss {
     fn record(files: &[std::path::PathBuf]) -> Self {
-        let has = |name: &str| files.iter().any(|p| p.file_name().is_some_and(|n| n == name));
+        let has = |name: &str| {
+            files
+                .iter()
+                .any(|p| p.file_name().is_some_and(|n| n == name))
+        };
         Self {
             session: has("session.json"),
             pins: has("pins.json"),
@@ -191,9 +195,11 @@ pub(super) fn open(
     link: Option<&Url>,
 ) -> io::Result<Option<(Arc<Profile>, PreflightLoss)>> {
     loop {
-        let error = match handoff::claim(root, link)
-            .and_then(|opened| opened.map(|(p, lost)| Ok((p.activate()?, lost))).transpose())
-        {
+        let error = match handoff::claim(root, link).and_then(|opened| {
+            opened
+                .map(|(p, lost)| Ok((p.activate()?, lost)))
+                .transpose()
+        }) {
             Ok(opened) => return Ok(opened),
             Err(e) => e,
         };
@@ -338,6 +344,9 @@ mod tests {
             .unwrap();
         assert_eq!(loaded_model, model);
         assert!(loaded_prefs.onboarded);
-        assert_eq!(fs::read(dest.join(preferences::FILE_NAME)).unwrap(), bad_prefs);
+        assert_eq!(
+            fs::read(dest.join(preferences::FILE_NAME)).unwrap(),
+            bad_prefs
+        );
     }
 }

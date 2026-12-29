@@ -109,7 +109,7 @@ A page is never shown half drawn. The native view stays hidden until there is a 
 
 ### How floe opens
 
-An address given on the command line does not wait for the interface. `Shell::launch` reuses a selected New Tab or opens a new tab in the current profile, leaving any restored split intact. It estimates the initial page bounds from the tab position and platform insets. The interface confirms the layout before reveal. Only a successful `Event::Ready` after the ad and tracker rules are on the view can load the address. Setup and session restoration without an explicit address still wait for `Init`.
+An address given on the command line, or a link that starts floe on macOS, does not wait for the interface. `Shell::launch` reuses a selected New Tab or opens a new tab in the current profile, leaving any restored split intact. It estimates the initial page bounds from the tab position and platform insets. The interface confirms the layout before reveal. Nothing loads until the ad and tracker rules are on the view. On macOS they start compiling before AppKit does, and the completion handler sends the first page off itself, because its `Event::Ready` waits for AppKit to finish launching. If the rules fail, the page is not loaded. Setup and session restoration without an explicit address still wait for `Init`.
 
 In a new profile the graphics process compiles a program for everything in a frame, one after the other and for all views, before it shows the next frame. Drawing the sidebar takes about 300 ms of that. So the order counts more than the amount:
 
@@ -118,6 +118,10 @@ In a new profile the graphics process compiles a program for everything in a fra
 - **A new tab** draws the field and the tabs first. The scenery fades in right after (`data-dawn`). Its layers are painted one per frame, so they don't hold up the tab, and they stay painted for three minutes after the last new tab is gone.
 
 A canvas that is read back at once is made with `willReadFrequently`. From the graphics card the reading waits for everything it has to do. `FLOE_DIAGNOSTICS=1` prints each step with the time of day in milliseconds.
+
+### A minimized window
+
+WebView2 is not told that its window was minimized, so pages would go on drawing. `Shell::minimize` hides the chrome and the pages on screen from the renderer and brings them back on restore. The native windows, keyboard focus and sound stay as they are, and pages see `visibilitychange`. `tools/perf.py --minimized` checks it.
 
 ## Sessions and containers
 
@@ -155,7 +159,7 @@ The list in `assets/blocklist.txt` is bundled at build time. There is no remote 
 The address shield and Settings → Security share one policy. `shield.json` contains the global switch and exact canonical paused hosts. It is an encrypted file written atomically alongside preferences. Only trusted chrome can submit a change. Rust checks the tab and native URL again before saving a pause. Changes apply to subsequent requests without replaying a form or redirect. Reload to retry a blocked load or refresh WebKit's cosmetic rules. The session tally stays in memory and includes popups. It counts only native ad or tracker denials, excluding cosmetic matches and transport enforcement.
 
 - **Windows** installs `WebResourceRequested` before loading a page or popup, for all contexts and all available request-source kinds. Suffix lookups use hash sets. Every blocked domain in the curated list has a single-label public suffix. Revisit the owner comparison before adding a multi-label suffix. `NavigationStarting` identifies the top document so an embedded frame can receive a local no-store 403 without cancelling a top-level login. A small stylesheet on tab pages respects site CSP. The shared WebView2 environment requests background networking suppression to avoid Edge configuration lookups on startup. OS services can still connect independently.
-- **macOS** compiles the rules once per policy through `WKContentRuleListStore`. Pages wait for the first compilation. Related views share the result. On changes, the current policy remains until compilation and persistence succeed. The optional private navigation-delegate action notification supplies the count. If a WebKit version omits it, the tally can undercount. Blocking uses public WebKit APIs and requires no page script.
+- **macOS** compiles the rules once per policy through `WKContentRuleListStore`. Pages wait for the first compilation, which starts before there is a window. Related views share the result. On changes, the current policy remains until compilation and persistence succeed. The optional private navigation-delegate action notification supplies the count. If a WebKit version omits it, the tally can undercount. Blocking uses public WebKit APIs and requires no page script.
 - **Limits** include first-party tracking, unlisted services, explicitly exempt sites, cached content and requests the engine does not expose. A web engine may start DNS or speculative connections before returning a local block. Turning off ad blocking never turns off the remote HTTP and WS guard.
 - Run `tools/perf.py --shield --security` on Windows with the built executable. A loopback proxy refuses external tunnels while the probe checks local 403s, counts, CSS, persisted pauses and controls. The macOS `webkit_rules` test sends the generated JSON for default, paused and disabled states to the native compiler in a temporary store.
 

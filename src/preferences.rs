@@ -281,10 +281,7 @@ pub fn load_current(path: &Path) -> Preferences {
 
 /// Loads preferences without moving damaged files.
 pub fn load(path: &Path) -> (Preferences, bool) {
-    match inspect(path) {
-        Ok(result) => result,
-        Err(_) => (Preferences::default(), false),
-    }
+    inspect(path).unwrap_or_default()
 }
 
 /// Inspect preferences without moving anything. The boolean is `true` when the
@@ -350,11 +347,7 @@ pub fn start(
         let root = path
             .parent()
             .ok_or_else(|| io::Error::other("Missing profile directory"))?;
-        crate::profile::active()?.quarantine_damaged(
-            root,
-            &[path.to_path_buf()],
-            &mut confirm,
-        )?;
+        crate::profile::active()?.quarantine_damaged(root, &[path.to_path_buf()], &mut confirm)?;
     }
     Ok((finish_start(path, prefs, damaged, known), damaged))
 }

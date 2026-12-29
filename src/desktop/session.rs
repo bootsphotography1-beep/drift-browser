@@ -99,9 +99,9 @@ fn stored<T>(
     decode: fn(&[u8]) -> Option<T>,
 ) -> io::Result<Option<T>> {
     match profile.read(path, 128 * 1024 * 1024) {
-        Ok(bytes) => decode(&bytes).map(Some).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "Corrupt session store")
-        }),
+        Ok(bytes) => decode(&bytes)
+            .map(Some)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Corrupt session store")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -475,9 +475,12 @@ fn a_damaged_pin_backup_stops_neither_startup_nor_saving() {
 
     damage(&session);
     damage(&pins);
-    let (model, lost) = load_from(&session, &pins, true, |why, _| {
-        matches!(why, floe::profile::Recovery::DamagedFiles(files) if files.len() == 2)
-    })
+    let (model, lost) = load_from(
+        &session,
+        &pins,
+        true,
+        |why, _| matches!(why, floe::profile::Recovery::DamagedFiles(files) if files.len() == 2),
+    )
     .unwrap();
     assert!(lost);
     assert_eq!(model, Browser::first_run());
