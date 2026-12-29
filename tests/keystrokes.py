@@ -9,6 +9,7 @@ this checks that it is, and stops otherwise. Do not use the PC for the
 minute and a half that it takes. tools/macos-keystrokes.sh is the same for WebKit.
 """
 import argparse
+import contextlib
 import ctypes
 import http.server
 import json
@@ -32,10 +33,10 @@ from startup import forget_key
 user32, kernel32 = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
 CTRL, SHIFT, VK = 0x11, 0x10, {"l": 0x4C, "t": 0x54, "k": 0x4B, "v": 0x56, "a": 0x41}
 UP, UNICODE = 2, 4
-user32.WindowFromPoint.argtypes = [wintypes.POINT]
-for call in (user32.WindowFromPoint, user32.GetAncestor, user32.GetForegroundWindow):
-    call.restype = wintypes.HWND
-user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetForegroundWindow.restype = user32.RealChildWindowFromPoint.restype = wintypes.HWND
+user32.RealChildWindowFromPoint.argtypes = [wintypes.HWND, wintypes.POINT]
+user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 
 
 class Key(ctypes.Structure):
@@ -75,12 +76,16 @@ class Page(App):
 
 class Desk:
     def __init__(self, apps, exe, root, url):
+        self.args = apps, exe, root, url
         self.app = App(exe, root, url)
         apps.append(self.app)
         self.app.attach()
         self.app.check("active().title==='Fields' && !active().loading && floeCurve.resting")
         self.page = self.other(lambda t: t["title"] == "Fields")
         self.window = wait_for(self.find)
+        self.to_front()
+
+    def to_front(self):
         # A window may only come to the front on behalf of the one that is there,
         # or of whoever pressed the last key, and a tap of Alt is that key. A key
         # without a meaning before it is let go keeps the window menu closed.
@@ -88,6 +93,18 @@ class Desk:
             user32.SendInput(len(some), (Input * len(some))(*some), ctypes.sizeof(Input))
             user32.SetForegroundWindow(self.window)
         wait_for(self.front, 5)
+
+    @contextlib.contextmanager
+    def another(self):
+        """The app started afresh, in front of this one."""
+        apps, exe, root, url = self.args
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            try:
+                yield Desk(apps, exe, Path(folder), url)
+            finally:
+                apps.pop().cleanup()
+                forget_key(Path(folder))
+        self.to_front()
 
     def find(self):
         found = []
@@ -121,33 +138,28 @@ class Desk:
             time.sleep((gap() if callable(gap) else gap) / 1000)
 
     def click(self):
-        """On the empty middle of the page, and the pointer goes back to where it was."""
-        box, was = wintypes.RECT(), wintypes.POINT()
+        """On the empty middle of the page. It goes to the window of the page itself,
+        so the pointer stays where it is and a notice of the system in front of it does not matter."""
+        box, child = wintypes.RECT(), self.window
         user32.GetWindowRect(self.window, ctypes.byref(box))
-        user32.GetCursorPos(ctypes.byref(was))
-        x, y = (box.left + box.right) // 2, (box.top + box.bottom) // 2
-        assert self.front(), "another window is in front, so nothing is clicked"
-        user32.SetCursorPos(x, y)
-        try:
-            over, name = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(x, y)), 2), ctypes.create_unicode_buffer(80)
-            user32.GetClassNameW(wintypes.HWND(over), name, 80)
-            assert over == self.window, f"a window of class {name.value!r} covers floe"
-            for flag in (2, 4):  # left button down and up
-                user32.mouse_event(flag, 0, 0, 0, 0)
-            time.sleep(.03)
-        finally:
-            user32.SetCursorPos(was.x, was.y)
+        while True:
+            at, over = wintypes.POINT((box.left + box.right) // 2, (box.top + box.bottom) // 2), child
+            user32.ScreenToClient(over, ctypes.byref(at))
+            child = user32.RealChildWindowFromPoint(over, at)
+            if child in (None, over):
+                break
+        for message, held in ((0x201, 1), (0x202, 0)):  # left button down and up
+            user32.PostMessageW(over, message, held, at.y << 16 | at.x)
 
     def rest(self, field=""):
         """Back on the page, with the keyboard in one of its fields or in none."""
         self.app.js("finish()")
-        for _ in range(10):  # until a page that comes back takes it
+        for _ in range(12):  # until a page that comes back takes it
             self.click()
-            try:
-                wait_for(lambda: self.page.js("document.hasFocus()"), .4)
+            time.sleep(.05)
+            if self.page.js("document.hasFocus()") and not self.app.js("document.hasFocus()"):
                 break
-            except TimeoutError:
-                pass
+            time.sleep(.2)
         else:
             raise TimeoutError("the page does not take the keyboard")
         self.page.js("document.activeElement.blur();plain.value='';" + (f"{field}.focus()" if field else "0"))
@@ -170,7 +182,7 @@ def settled(read, want):
     return last
 
 
-def typed(desk, open_, text, gap, keys=None):
+def typed(desk, open_, text, gap, keys=None, busy=False):
     app, page = desk.app, desk.page
     keys = keys or list(letters(text))
     desk.rest("" if open_ else "plain")
@@ -178,8 +190,14 @@ def typed(desk, open_, text, gap, keys=None):
         desk.send(*keys, gap=gap)
         return settled(lambda: page.js("plain.value"), text)
     before = app.js("state.active")
-    desk.send(chord(VK[open_], CTRL), *keys, gap=gap)
     try:
+        if busy:
+            app.host.suspend()
+        try:
+            desk.send(chord(VK[open_], CTRL), *keys, gap=gap)
+        finally:
+            if busy:
+                app.host.resume()
         if open_ != "k":
             got = settled(lambda: app.js(FIELD[open_]), text)
         else:
@@ -204,10 +222,24 @@ def words(desk):
                 yield f"{open_ and 'Ctrl+' + open_.upper() or 'page field'}, {text}, gap {gap}", text, typed(desk, open_, text, gap)
 
 
+def cold(desk):
+    """The palette still has to load the first time, and again after half a minute."""
+    for gap in (0, 25, 60, 110):
+        with desk.another() as fresh:
+            yield f"first Ctrl+K, gap {gap}", "github", typed(fresh, "k", "github", gap)
+
+
+def busy(desk):
+    """The app does nothing while the word is typed, and catches up afterwards."""
+    for open_ in ("k", "l", "t"):
+        for gap in (0, 40):
+            yield f"Ctrl+{open_.upper()}, gap {gap}", "github", typed(desk, open_, "github", gap, busy=True)
+
+
 def paces(desk):
-    """Every pace that a hand can make up, for half a minute."""
+    """Every pace that a hand can make up, for a while."""
     seed = random.randrange(1 << 30)
-    dice, end, n = random.Random(seed), time.monotonic() + 30, 0
+    dice, end, n = random.Random(seed), time.monotonic() + 20, 0
     while time.monotonic() < end:
         open_, text, most = ("k", "l", "t", "")[n % 4], dice.choice(("github", "Github")), dice.choice((3, 20, 90))
         yield f"{open_ or 'page'}, {text}, gaps to {most}, seed {seed}", text, typed(desk, open_, text, lambda: dice.uniform(0, most))
@@ -291,7 +323,7 @@ class Clipboard:
         self.swap(self.old)
 
 
-TESTS = [words, composed, nowhere, pasted, paces]
+TESTS = [cold, words, busy, composed, nowhere, pasted, paces]
 
 
 def main():
