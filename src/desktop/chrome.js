@@ -479,6 +479,59 @@ function option(row, i) {
   }
   return b;
 }
+/* A field that was asked for can take a moment to be there: a new tab has to be
+   drawn, and the palette is a document of its own. The host gives this one the
+   keyboard within the key press that asks (src/desktop/keyboard.rs). It takes
+   what is typed meanwhile, also from an input method, and passes it on when the
+   keyboard moves to the field. */
+const ahead = $("ahead");
+let awaited = "",
+  entered = false;
+window.expect = (kind) => {
+  if (floating || !state || state.setup) return;
+  collect(); // whatever an earlier shortcut left behind
+  awaited = kind;
+  ahead.focus({ preventScroll: true });
+};
+function collect() {
+  const typed = [ahead.value, entered];
+  ahead.value = awaited = "";
+  entered = false;
+  return typed;
+}
+ahead.onblur = () => {
+  if (awaited === "handed") return;
+  const kind = awaited,
+    typed = collect();
+  if (typed[0] && kind === "commands") send({ ahead: typed });
+};
+ahead.onkeydown = (e) => {
+  if (e.isComposing) return;
+  if (e.key === "Escape") ahead.value = "";
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  entered = true;
+};
+// Gives a field the keyboard, and tells whether something was typed for it.
+function hand(field) {
+  const early = document.activeElement === ahead;
+  if (early) awaited = "handed";
+  if (document.activeElement !== field) field.focus({ preventScroll: true });
+  if (!early) return false;
+  const typed = collect();
+  if (typed[0]) fill(field, ...typed);
+  return !!typed[0];
+}
+function fill(field, typed, enter) {
+  field.value = typed;
+  field.setSelectionRange(typed.length, typed.length);
+  suggest(field);
+  if (enter) field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+}
+/* The palette has the keyboard by now, so this belongs before what it holds. */
+window.typed = (typed, enter) => {
+  if (floating && mode === "commands") fill(address, typed + address.value, enter);
+};
 window.openBar = (kind) => {
   if (!floating && !TOP() && railMode !== "wide") {
     hovering = true;
@@ -489,8 +542,7 @@ window.openBar = (kind) => {
   const commands = mode === "commands";
   address.value = commands ? "" : locationText();
   address.placeholder = commands ? "Search tabs, commands or the web" : "Search or enter address";
-  if (document.activeElement !== address) address.focus();
-  address.select();
+  if (!hand(address)) address.select();
   if (commands) suggest(address);
 };
 address.onfocus = () => {

@@ -133,7 +133,7 @@ window.addEventListener("blur", () => {
 });
 function focusStart(){
   const field = views.find(v=>v.id===state.active)?.page?.querySelector("input");
-  if (field) field.focus({preventScroll:true});
+  if (field) hand(field);
   else openBar("url");
 }
 let sampleEpoch = 0, lastPeek = 0, sampleKey = "";

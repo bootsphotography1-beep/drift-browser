@@ -17,6 +17,7 @@ mod handoff;
 mod history;
 mod icons;
 mod import;
+mod keyboard;
 // Run by `tests/mac_pages.rs`, which has the main thread. Unused elsewhere.
 #[cfg(all(test, target_os = "macos"))]
 #[allow(dead_code)]
@@ -256,6 +257,8 @@ enum Command {
     Init,
     DarkMode(bool),
     ShowPalette,
+    /// Typed before the palette was there, and whether Enter followed.
+    Ahead(String, bool),
     Dismiss,
     New,
     Close(TabId),
@@ -793,7 +796,7 @@ struct Shell {
     palette: Option<Palette>,
     pages: HashMap<TabId, Page>,
     snapshots: HashMap<TabId, Snapshot>,
-    chrome: WebView,
+    chrome: Rc<WebView>,
     window: Window,
     proxy: Proxy,
     model: Browser,
@@ -1736,10 +1739,17 @@ impl Shell {
         // Pages opened since the last time are above it.
         platform::raise(&palette.view)?;
         palette.view.set_visible(true)?;
+        keyboard::palette(self.window.id(), focus);
         if focus {
             palette.view.focus()?;
         }
         Ok(())
+    }
+
+    /// It was asked for and opens once its document is there.
+    #[cfg(target_os = "macos")]
+    fn palette_loads(&self) -> bool {
+        self.palette.as_ref().is_some_and(|p| p.shown && !p.ready)
     }
 
     fn hide_palette(&mut self) -> Result<()> {
@@ -1748,6 +1758,7 @@ impl Shell {
         if let Some(palette) = self.palette.as_mut().filter(|p| p.shown) {
             self.search.cancel();
             palette.shown = false;
+            keyboard::palette(self.window.id(), false);
             palette.view.set_visible(false)?;
             #[cfg(target_os = "macos")]
             if let Some(material) = &self.material {
@@ -1944,12 +1955,14 @@ impl Shell {
             return Ok(());
         }
         let active = self.model.current().active;
+        let open = self.palette.as_ref().is_some_and(|p| p.shown);
         if !matches!(
             command,
             Command::Layout(_)
                 | Command::Suggest(..)
                 | Command::Password(_)
                 | Command::ShowPalette
+                | Command::Ahead(..)
                 | Command::Palette
                 | Command::DarkMode(_)
                 | Command::Glass(_)
@@ -2335,6 +2348,12 @@ impl Shell {
                 }
                 self.open_palette()?;
             }
+            Command::Ahead(text, enter) => {
+                if let Some(palette) = self.palette.as_ref().filter(|p| p.shown && p.ready) {
+                    let text = json!(text);
+                    (palette.view).evaluate_script(&format!("window.typed({text},{enter})"))?;
+                }
+            }
             Command::ShowPalette => {
                 if let Some(palette) = &mut self.palette {
                     palette.ready = true;
@@ -2346,6 +2365,9 @@ impl Shell {
                     }
                 }
             }
+            // The palette fades before it says so. By then another shortcut may
+            // have closed it, and what is being typed must not lose its field.
+            Command::Dismiss if !open => {}
             // Give the keyboard back to the page.
             Command::Dismiss => match self.pages.get(&active) {
                 Some(page) if self.on_screen(active) => page.view.focus()?,
@@ -3045,6 +3067,8 @@ fn new_shell(
         .with_bounds(window_bounds(&window))
         .build_as_child(&window)?;
     trace("chrome view created");
+    let chrome = Rc::new(chrome);
+    keyboard::register(window.id(), Rc::downgrade(&chrome));
     #[cfg(windows)]
     platform::shortcuts(&chrome, proxy.clone())?;
     // Keep any stores from a newer OS intact, but never open their tabs
@@ -3359,7 +3383,16 @@ pub fn run() -> Result<()> {
                     event => shell.handle(event),
                 };
                 #[cfg(target_os = "macos")]
-                let result = shell.handle(event);
+                let result = {
+                    let asked = matches!(event, Event::Command(Command::Palette));
+                    let waited = asked || shell.palette_loads();
+                    let result = shell.handle(event);
+                    // Open, refused or called off: the keys wait for nothing more.
+                    if waited && !shell.palette_loads() {
+                        platform::release();
+                    }
+                    result
+                };
                 if result.is_err() {
                     eprintln!("floe: action failed");
                     let _ = shell

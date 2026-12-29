@@ -202,6 +202,14 @@ button svg:not(.dab),
   user-select: text;
   height: 100%;
 }
+/* Never seen. It has to be laid out to take the keyboard. */
+#ahead {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
 #address::placeholder {
   color: var(--muted);
 }

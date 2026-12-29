@@ -4,7 +4,7 @@ use floe::filter::Policy;
 use objc2::{
     msg_send,
     runtime::{AnyObject, NSObject, NSObjectProtocol, Sel},
-    DefinedClass, MainThreadMarker,
+    DefinedClass, MainThreadMarker, Message,
 };
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags as Flags};
 use objc2_foundation::{NSError, NSString, NSURLRequest, NSURL};
@@ -418,6 +418,9 @@ pub fn shortcuts(chrome: &WebView, proxy: Proxy) -> Result<()> {
     let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
         // AppKit provides a valid event for the duration of the callback.
         let e = unsafe { event.as_ref() };
+        if held(e) || strayed(e) {
+            return std::ptr::null_mut();
+        }
         let flags = e.modifierFlags();
         // Leave text and composition events entirely to the first responder.
         if !shortcut_modifiers(flags) {
@@ -444,7 +447,10 @@ pub fn shortcuts(chrome: &WebView, proxy: Proxy) -> Result<()> {
                     (Some(_), action) if !matches!(action, super::Command::Quit) => {
                         return event.as_ptr()
                     }
-                    (_, action) => Event::Command(action),
+                    (_, action) => {
+                        super::keyboard::claim(proxy.target.get(), &action);
+                        Event::Command(action)
+                    }
                 };
                 let _ = proxy.send_event(event);
                 return std::ptr::null_mut();
@@ -552,6 +558,71 @@ fn text_and_dead_keys_bypass_the_shortcut_monitor() {
     assert!(shortcut_modifiers(Flags::Command | Flags::Shift));
 }
 
+/// Keeps key presses until the palette can take them. It is a view with a process
+/// of its own, and moving the keyboard to it in the middle of a word would leave
+/// the letters that the other process is still busy with behind.
+pub fn hold() {
+    HELD.with_borrow_mut(|held| {
+        held.get_or_insert_with(|| (std::time::Instant::now(), Vec::new()));
+    });
+}
+
+/// Gives them to whatever has the keyboard now, before any later key.
+pub fn release() {
+    let Some((_, keys)) = HELD.take() else { return };
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = objc2_app_kit::NSApplication::sharedApplication(main);
+    // They pass the monitor again, so a shortcut among them can hold the rest.
+    keys.iter().for_each(|e| app.sendEvent(e));
+}
+
+fn held(e: &NSEvent) -> bool {
+    HELD.with_borrow_mut(|held| match held {
+        // A palette that never loads must not take the keyboard with it. What was
+        // meant for it is not typed anywhere else.
+        Some((since, _)) if since.elapsed().as_secs() >= 5 => {
+            *held = None;
+            false
+        }
+        Some((_, keys)) => {
+            keys.push(e.retain());
+            true
+        }
+        None => false,
+    })
+}
+
+/// WebKit sends a key that a page had no use for through the application once
+/// more, so that the views around the page can have it. That happens a moment
+/// later. If the keyboard has moved on by then, the key would be typed a second
+/// time, into another view and behind the keys that followed it.
+fn strayed(e: &NSEvent) -> bool {
+    use objc2::ffi::{objc_getAssociatedObject, objc_setAssociatedObject};
+    static KEY: u8 = 0;
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    let window = e
+        .window(main)
+        .or_else(|| objc2_app_kit::NSApplication::sharedApplication(main).keyWindow());
+    let Some(view) = window.and_then(|w| w.firstResponder()) else {
+        return false;
+    };
+    let view = Retained::as_ptr(&view).cast_mut().cast::<AnyObject>();
+    let event = std::ptr::from_ref(e).cast_mut().cast();
+    let key = std::ptr::from_ref(&KEY).cast();
+    // The address is only compared, never followed, so nothing has to hold it.
+    unsafe {
+        let first = objc_getAssociatedObject(event, key);
+        if first.is_null() {
+            objc_setAssociatedObject(event, key, view, objc2::ffi::OBJC_ASSOCIATION_ASSIGN);
+        }
+        !first.is_null() && first.cast_mut() != view
+    }
+}
+
 /// Whether the Edit menu would take this Command key.
 fn editing(e: &NSEvent) -> bool {
     let flags = e.modifierFlags();
@@ -583,6 +654,8 @@ fn offer(e: &NSEvent) -> bool {
 }
 
 thread_local! {
+    /// Since when keys are kept, and those keys.
+    static HELD: RefCell<Option<(std::time::Instant, Vec<Retained<NSEvent>>)>> = const { RefCell::new(None) };
     /// A page is looking at an edit key.
     static OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

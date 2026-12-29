@@ -288,6 +288,7 @@ pub fn shortcuts(view: &WebView, proxy: Proxy) -> Result<()> {
                     };
                     if let Some(key) = super::shortcut(key) {
                         args.SetHandled(true)?;
+                        super::keyboard::claim(proxy.target.get(), &key);
                         let _ = proxy.send_event(Event::Command(key));
                     }
                 }
