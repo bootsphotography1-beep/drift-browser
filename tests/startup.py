@@ -84,6 +84,16 @@ class Place:
     def kept(self):
         return [f.read_bytes() for f in (self.files / "quarantine").glob("*/*")]
 
+    def __exit__(self, *error):
+        for app in self.apps:
+            if error[0] and app.ws:
+                print("  shown:", app.js("JSON.stringify([state.current,active(),state.tabs.length])"))
+            if error[0] and app.lines:
+                print("  last words:", app.lines[-6:], app.errors[-1:])
+            app.cleanup()
+        forget_key(self.root)
+        self.folder.cleanup()
+
 
 def wait_dialog(pid, timeout=15):
     """Find the native Win32 recovery MessageBoxW owned by `pid`."""
@@ -141,16 +151,6 @@ def answer_dialog(hwnd, button_id):
 IDCANCEL = 2
 IDTRYAGAIN = 10
 IDCONTINUE = 11
-
-    def __exit__(self, *error):
-        for app in self.apps:
-            if error[0] and app.ws:
-                print("  shown:", app.js("JSON.stringify([state.current,active(),state.tabs.length])"))
-            if error[0] and app.lines:
-                print("  last words:", app.lines[-6:], app.errors[-1:])
-            app.cleanup()
-        forget_key(self.root)
-        self.folder.cleanup()
 
 
 def use(app, base):
