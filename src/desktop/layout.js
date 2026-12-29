@@ -280,6 +280,18 @@ window.arriving = (id) => {
   // over into the page.
   if (v.skel?.classList.contains("soft") && +getComputedStyle(v.skel).opacity === 0) v.skel.classList.add("stay");
 };
+function tell(v, words) {
+  clearTimeout(v.late);
+  const [sheet, late] = v.skel.children;
+  late.firstChild.textContent = words;
+  late.hidden = false;
+  sheet.classList.add("dim");
+}
+// Nothing is coming, so there is nothing to wait for.
+window.unreached = (id, host) => {
+  const v = views.find((v) => v.id === id && !v.leaving);
+  if (v?.skel) tell(v, `${host} could not be reached.`);
+};
 function waitFor(v) {
   const tab = state.tabs.find((t) => t.id === v.id),
     fresh = v.kind === "web" && tab?.fresh;
@@ -297,12 +309,10 @@ function waitFor(v) {
     dropSkeleton(v);
     waitFor(v);
   };
-  v.late = setTimeout(() => {
-    const [sheet, late] = v.skel.children;
-    late.firstChild.textContent = `Still waiting for ${hostOf(state.tabs.find((t) => t.id === v.id)?.url || "")}.`;
-    late.hidden = false;
-    sheet.classList.add("dim");
-  }, LATE);
+  v.late = setTimeout(
+    () => tell(v, `Still waiting for ${hostOf(state.tabs.find((t) => t.id === v.id)?.url || "")}.`),
+    LATE,
+  );
 }
 // Match the panes to the state. Every tab keeps its own pane, so a split,
 // a close or a reorder moves the pages that stay.

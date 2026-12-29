@@ -14,6 +14,31 @@ use wry::{WebView, WebViewExtMacOS};
 
 const BROWSER_ID: &str = "org.floe.browser";
 
+/// The address of the document that can be seen. `WKWebView.URL` already names
+/// the next one while that is still on its way, and a page can keep it there.
+/// Without WebKit's own answer there is none until the page has come to rest.
+pub fn shown(view: &WebView) -> Option<String> {
+    let view = view.webview();
+    let url: Option<Retained<NSURL>> = if view.respondsToSelector(objc2::sel!(_committedURL)) {
+        unsafe { msg_send![&*view, _committedURL] }
+    } else if unsafe { view.isLoading() } {
+        None
+    } else {
+        unsafe { view.URL() }
+    };
+    Some(url?.absoluteString()?.to_string())
+}
+
+/// Whether a document is on its way or still arriving.
+pub fn busy(view: &WebView) -> bool {
+    unsafe { view.webview().isLoading() }
+}
+
+pub fn title(view: &WebView) -> Option<String> {
+    let title = unsafe { view.webview().title() }?.to_string();
+    (!title.is_empty()).then_some(title)
+}
+
 pub fn handles(scheme: &str) -> bool {
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{NSBundle, NSURL};
@@ -1059,7 +1084,9 @@ fn compile(shield: &Rc<Shield>, next: Option<Policy>) -> Result<()> {
 pub fn icon(view: &WebView, proxy: &Proxy, id: TabId) -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-    let page = view.url()?;
+    let Some(page) = shown(view) else {
+        return Ok(());
+    };
     let Some(url) = super::icons::favicon(&page) else {
         return Ok(());
     };

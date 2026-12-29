@@ -140,6 +140,203 @@ pub fn login_redirect() {
     println!("PASS WKWebView login, two redirects, save and update on the submitting origin only");
 }
 
+/// The real shell, driven by tests/navigation.py in a disposable home.
+struct Tour {
+    events: EventLoop<Message>,
+    shell: Shell,
+    failed: usize,
+}
+
+impl Tour {
+    /// Let the app run until `done`, or for so many seconds.
+    fn run(&mut self, seconds: f64, mut done: impl FnMut(&mut Shell) -> bool) -> bool {
+        use tao::platform::run_return::EventLoopExtRunReturn;
+        let end = Instant::now() + Duration::from_secs_f64(seconds);
+        let (shell, mut was) = (&mut self.shell, false);
+        // A loop may still return for the end of the one before it.
+        while !was && Instant::now() < end {
+            self.events.run_return(|event, _, flow| {
+                *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(20));
+                if let TaoEvent::UserEvent((_, event)) = event {
+                    shell.handle(event).unwrap();
+                }
+                was = was || done(shell);
+                if was || Instant::now() >= end {
+                    *flow = ControlFlow::Exit;
+                }
+            });
+        }
+        was
+    }
+
+    fn go(&mut self, url: &str) {
+        self.shell.command(Command::Go(url.into())).unwrap();
+    }
+
+    fn script(&mut self, code: &str) -> String {
+        let (tell, heard) = std::sync::mpsc::channel();
+        let id = self.shell.model.current().active;
+        let Some(page) = self.shell.pages.get(&id) else {
+            return String::new();
+        };
+        page.view
+            .evaluate_script_with_callback(code, move |s| drop(tell.send(s)))
+            .unwrap();
+        let mut answer = String::new();
+        self.run(3., |_| heard.try_recv().map(|s| answer = s).is_ok());
+        answer
+    }
+
+    /// What the tab says, next to what the page is.
+    fn expect(&mut self, name: &str, url: &str, title: &str, text: &str, loading: bool) {
+        let id = self.shell.model.current().active;
+        let says = |shell: &Shell| {
+            let tab = shell.tab_state(shell.model.tab(id).unwrap());
+            (
+                tab["url"].clone(),
+                tab["title"].clone(),
+                tab["loading"].clone(),
+            )
+        };
+        let want = (json!(url), json!(title), json!(loading));
+        self.run(6., |shell| says(shell) == want);
+        self.run(0.3, |_| false);
+        let mut real = String::new();
+        for _ in 0..4 {
+            real = self.script("document.body?.innerText || ''");
+            if real.trim_matches('"').trim() == text {
+                break;
+            }
+        }
+        let tab = says(&self.shell);
+        let ok = tab == want && real.trim_matches('"').trim() == text;
+        println!(
+            "{} {name}{}",
+            if ok { "PASS" } else { "FAIL" },
+            if ok {
+                String::new()
+            } else {
+                format!(": tab {tab:?} page {real}")
+            }
+        );
+        self.failed += usize::from(!ok);
+    }
+}
+
+pub fn navigation() {
+    keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let [site, other, dead] = &args[..] else {
+        panic!("run tests/navigation.py")
+    };
+    let events = EventLoopBuilder::<Message>::with_user_event().build();
+    NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
+        .setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    let shield = Rc::new(shield::Shield::default());
+    platform::prepare_rules(&shield).unwrap();
+    let prefs = Preferences {
+        onboarded: true,
+        ..Default::default()
+    };
+    let home = format!("{site}/a");
+    let mut shell = new_shell(
+        &events,
+        events.create_proxy(),
+        shield,
+        Browser::first_run(),
+        prefs,
+        Some(home.clone()),
+    )
+    .unwrap();
+    shell.motion = Some(true); // keep the test window off screen
+    shell.launch().unwrap();
+    let mut tour = Tour {
+        events,
+        shell,
+        failed: 0,
+    };
+    let a = |tour: &mut Tour, name: &str, loading| {
+        tour.expect(name, &home, "Page A", "PAGE A", loading);
+    };
+    let at_b = format!("{other}/b");
+    a(&mut tour, "the first page", false);
+    for (name, url) in [
+        ("a refused connection", dead.clone()),
+        ("a dropped connection", format!("{other}/drop")),
+        (
+            "a redirect to a refused connection",
+            format!("{other}/to-dead"),
+        ),
+        ("no content", format!("{other}/none")),
+        ("a download", format!("{other}/file")),
+    ] {
+        tour.go(&url);
+        tour.run(1.2, |_| false);
+        a(&mut tour, name, false);
+    }
+    // No answer yet: the old page is still there, so its address is too.
+    tour.go(&format!("{other}/hang"));
+    tour.run(1., |_| false);
+    a(&mut tour, "while the next page has not answered", true);
+    let id = tour.shell.model.current().active;
+    unsafe { tour.shell.pages[&id].view.webview().stopLoading() };
+    a(&mut tour, "a load that is called off", false);
+    tour.go(&format!("{other}/to-hang"));
+    tour.run(1., |_| false);
+    a(&mut tour, "while a redirect has not answered", true);
+    tour.go(&at_b);
+    tour.expect(
+        "a load replaced by another",
+        &at_b,
+        "Page B",
+        "PAGE B",
+        false,
+    );
+    tour.go(&home);
+    a(&mut tour, "the way back", false);
+    tour.go(&format!("{other}/to-b"));
+    tour.expect("redirects that arrive", &at_b, "Page B", "PAGE B", false);
+    tour.go(&format!("{other}/part"));
+    let part = format!("{other}/part");
+    tour.expect(
+        "a page that is only half there",
+        &part,
+        "Page P",
+        "PAGE P",
+        true,
+    );
+    unsafe { tour.shell.pages[&id].view.webview().stopLoading() };
+    tour.expect("a page that breaks off", &part, "Page P", "PAGE P", false);
+    // A website sends itself away and changes its own address meanwhile. The
+    // timers of a page that nobody sees hardly run, so this takes two steps.
+    tour.go(&home);
+    a(&mut tour, "the way back again", false);
+    tour.script(&format!("location.href='{other}/hang';1"));
+    tour.run(1., |_| false);
+    tour.script("history.pushState(0,'','/a?own');1");
+    let own = format!("{home}?own");
+    tour.expect(
+        "a page that leaves and stays",
+        &own,
+        "Page A",
+        "PAGE A",
+        false,
+    );
+    // Nothing was there before. The tab may name what it could not open.
+    tour.shell.command(Command::New).unwrap();
+    tour.go(dead);
+    tour.run(1.5, |_| false);
+    tour.expect(
+        "a new tab that reaches nothing",
+        dead,
+        "localhost",
+        "",
+        false,
+    );
+    assert_eq!(tour.failed, 0, "the address did not follow the page");
+    println!("PASS WKWebView address follows the page that is shown");
+}
+
 /// A tab as the shell makes it, in a window that nobody sees.
 struct Stage {
     // Declared first, so the view goes before its delegates and its window.

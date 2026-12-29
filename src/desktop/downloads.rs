@@ -476,10 +476,11 @@ mod native {
     };
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{
-        NSArray, NSData, NSDictionary, NSError, NSProgressReporting, NSString, NSURLResponse, NSURL,
+        ns_string, NSArray, NSData, NSDictionary, NSError, NSProgressReporting, NSString,
+        NSURLResponse, NSURL,
     };
     use objc2_web_kit::{
-        WKDownload, WKDownloadDelegate, WKNavigationAction, WKNavigationActionPolicy,
+        WKDownload, WKDownloadDelegate, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
         WKNavigationDelegate, WKNavigationResponse, WKWebView,
     };
     use std::{cell::Cell, rc::Weak};
@@ -584,6 +585,17 @@ mod native {
                 };
             }
 
+            // wry does not listen to these. Without them a tab would never hear
+            // that the page it was sent to is not coming.
+            #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+            fn never_came(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
+                self.stopped(error);
+            }
+            #[unsafe(method(webView:didFailNavigation:withError:))]
+            fn broke_off(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
+                self.stopped(error);
+            }
+
             #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
             fn from_action(&self, _: &WKWebView, _: &WKNavigationAction, download: &WKDownload) {
                 self.take(download);
@@ -594,6 +606,19 @@ mod native {
             }
         }
     );
+
+    /// The site that gave no page. None if somebody called it off, or if what
+    /// came was a download or nothing at all.
+    fn unreached(error: &NSError) -> Option<String> {
+        const CANCELED: isize = -999;
+        if error.domain().to_string() != "NSURLErrorDomain" || error.code() == CANCELED {
+            return None;
+        }
+        let url = error
+            .userInfo()
+            .objectForKey(ns_string!("NSErrorFailingURLKey"))?;
+        Some(url.downcast::<NSURL>().ok()?.host()?.to_string())
+    }
 
     /// Whether this only fills a frame inside a page, with something it may show.
     /// Without a frame it is a window of its own.
@@ -611,6 +636,13 @@ mod native {
     }
 
     impl Gate {
+        fn stopped(&self, error: &NSError) {
+            let me = self.ivars();
+            if me.from.popup.is_none() {
+                let _ = (me.proxy).send_event(Event::Stopped(me.from.tab, unreached(error)));
+            }
+        }
+
         fn take(&self, download: &WKDownload) {
             let me = self.ivars();
             let carrier = Carrier::alloc(self.mtm()).set_ivars(Load {

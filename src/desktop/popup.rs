@@ -149,7 +149,7 @@ impl Popups {
     pub fn describe(&self, id: u32, title: String) {
         if let Some(popup) = self.open.borrow_mut().iter_mut().find(|p| p.id == id) {
             popup.title = title;
-            let url = popup.native.view.url().unwrap_or_default();
+            let url = super::platform::shown(&popup.native.view).unwrap_or_default();
             popup.used |= !url.is_empty() && url != BLANK;
             popup.native.name(&caption(&url, &popup.title));
         }

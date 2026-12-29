@@ -242,7 +242,7 @@ impl Shell {
         if !p.committed || p.blank || !self.on_screen(tab) {
             return None;
         }
-        let url = p.view.url().ok()?;
+        let url = super::platform::shown(&p.view)?;
         #[cfg(target_os = "macos")]
         if url.starts_with("https:") {
             use wry::WebViewExtMacOS;
