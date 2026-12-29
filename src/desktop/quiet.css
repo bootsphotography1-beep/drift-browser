@@ -130,7 +130,21 @@ body:not(.top) .pinned .tab { height:44px }
 .tab:not(.active) .label { color:var(--secondary) }
 .tab.active, .tab.active .select { font-weight:var(--fw-on) }
 .tab.active .mark { color:var(--ink) }
-#tabs .select > svg { display:none }
+#tabs .select > svg { position:absolute; right:11px; opacity:0; pointer-events:none }
+#tabs .regular .unloaded:not(:hover,:focus-within) .select > svg { opacity:.76 }
+#tabs .regular .unloaded:not(:hover,:focus-within) .select { padding-right:32px }
+#tabs .regular .unloaded :is(.mark,.label) { filter:grayscale(1); color:var(--secondary) }
+#tabs .regular .unloaded .mark { opacity:.55 }
+#tabs .regular :is(.mark,.label,.select > svg) { transition:opacity .16s var(--s),filter .16s var(--s),color .16s var(--s) }
+#tabs .persistent { --actions:56px }
+#tabs .regular .act { border-radius:5px; transition:opacity .14s var(--s),background-color .14s var(--s),color .14s var(--s),transform .14s var(--s) }
+#tabs .regular .act svg { stroke-width:2.2 }
+#tabs .regular .remove:hover { color:var(--danger) }
+#tabs .regular .act:active { transform:scale(.94) }
+#message button { margin-left:10px; padding:2px 6px; border-radius:6px; font-weight:var(--fw-on); pointer-events:auto; transition:background-color .14s var(--s) }
+#message button:is(:hover,:focus-visible) { background:var(--hover) }
+#message:has(button) { display:flex; align-items:center; padding:5px 8px 5px 14px }
+@media (prefers-reduced-motion:reduce) { #tabs .regular .act:active { transform:none } }
 /* What can be done with a tab fades in and out. It cannot be reached while hidden. */
 #tabs .regular .tab:not(:hover,:focus-within) .act { visibility:hidden; transition:opacity .14s var(--s),visibility 0s .14s }
 #tabs .regular .tab:not(:hover,:focus-within) .select { padding-right:10px }

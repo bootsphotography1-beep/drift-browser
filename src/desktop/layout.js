@@ -849,19 +849,22 @@ function creep() {
 }
 // The list keeps its new order until the host has it as well.
 let settling;
-const flat = ({ grid, shelves, rest }) => [...grid, ...shelves.flatMap((s) => s.ids), ...rest];
+const flat = ({ grid, shelves, saved, rest }) => [...grid, ...shelves.flatMap((s) => s.ids), ...saved, ...rest];
+const sameHome = (t, how) => t?.folder === how.folder && !!t.saved === !!how.saved;
 // Whether the host has the list as it was let go.
 const agreed = () =>
   String(state.tabs.map((t) => t.id)) === String(arranged.tabs) &&
-  state.tabs.find((t) => t.id === arranged.id)?.folder === arranged.folder;
+  sameHome(state.tabs.find((t) => t.id === arranged.id), arranged);
 function keepOrder(id) {
   const now = listed(state, null),
     block = now.blocks.find((b) => b.includes(id)) || [],
-    folder = state.tabs.find((t) => t.id === id)?.folder;
-  if (!arranged || (String(arranged.tabs) === String(flat(now)) && String(arranged.split) === String(block) && arranged.folder === folder))
+    tab = state.tabs.find((t) => t.id === id);
+  if (!arranged || (String(arranged.tabs) === String(flat(now)) && String(arranged.split) === String(block) && sameHome(tab, arranged)))
     return void (arranged = null);
   const mine = arranged;
-  send({ arrange: [mine.tabs, id, mine.split, mine.folder] });
+  const home = mine.folder !== null ? { folder: mine.folder } : mine.saved ? "saved" :
+    tabHome(tab) === "grid" ? "grid" : "regular";
+  send({ arrange: [mine.tabs, id, mine.split, home] });
   clearTimeout(settling);
   settling = setTimeout(() => {
     if (arranged !== mine || drag) return;
