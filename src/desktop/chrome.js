@@ -56,6 +56,14 @@ const panes = $("panes"),
 const active = () => state.tabs.find((t) => t.id === state.active);
 const locationText = () => (active().url.startsWith("about:blank") ? "" : active().url);
 
+/* A page on its way has no address yet, and the one before it is still there. */
+function rest() {
+  const going = !!active().going;
+  address.placeholder = going ? "Opening…" : "Search or enter address";
+  const text = going ? "" : locationText();
+  if (address.value !== text) address.value = text;
+}
+
 const noted = S(
   0,
   (o) =>
@@ -153,8 +161,7 @@ function finish(action) {
 function dismiss() {
   mode = "";
   closeSuggestions();
-  address.placeholder = "Search or enter address";
-  address.value = locationText();
+  rest();
   address.blur();
   if (!floating && started && railMode === "hover" && !hovering) updateWidth();
 }
@@ -704,7 +711,7 @@ window.pageChanged = (workspace, tab, shield) => {
   state.shield = shield;
   security.update(shield);
   if (tab.id === state.active) {
-    if (!mode && !editor && address.value !== locationText()) address.value = locationText();
+    if (!mode && !editor) rest();
     $("passkeys").hidden = !state.mac || state.setup || !showPasskeyHelp(tab.url);
     if ("early" in root.dataset && !tab.fresh) appear();
   }
@@ -777,7 +784,7 @@ window.render = (next) => {
   const switched = prev?.active !== state.active || prev?.current !== state.current;
   if (switched && prev) window.lockPasswords(true);
   if (switched) dismiss();
-  else if (!mode && !editor && address.value !== locationText()) address.value = locationText();
+  else if (!mode && !editor) rest();
   // A split keeps its dividers for as long as it lives, also out of sight.
   const kin = prev?.current === state.current && prev.panes.some((id) => state.panes.includes(id));
   if (!kin || prev.panes.length !== state.panes.length) {

@@ -229,6 +229,14 @@ before publishing the marker — it never generates a replacement key.
 <!-- Sources: crypto-proof.md follow-up "Windows key readback" (commit 2696d6e);
      src/profile/unlock.rs:233-241. -->
 
+## What the address bar shows
+
+The address always belongs to the page you can see. While another page is on
+its way, the bar says "Opening…". If that page cannot be reached, the old page
+keeps its own address, and a website cannot put another site's address above
+its own content by starting a load that never ends. Versions before
+2026-12-29 did not do this in every case, so update if you built floe earlier.
+
 ## Telemetry and floe's own network traffic
 
 This section is deliberately narrower than "floe sends nothing at all."
@@ -371,7 +379,7 @@ Planned, not done. Nothing in this table is a promise that it has happened.
 | Reproducible builds anyone can verify against source | Planned — not done. Audits checked that crate archives match the lockfile; that is not build reproducibility. <!-- Sources: audit A reproducibility section; no reproducible-build procedure in repo at 77809bc. --> |
 | Signed distribution builds (notarized Mac builds, signed Windows builds) with published hashes | Planned — not done. Local ad hoc signing exists; notarization and Authenticode do not (see limitations above). <!-- Sources: tools/macos-app.sh:87-95; audit A findings P1-02, P2-06. --> |
 | Independent security / cryptographic audit | Planned — not done. No independent review has taken place (see above). <!-- Sources: encryption proof.md:81; crypto-proof.md Not checked. --> |
-| Open development (public repository, public issues handled safely) | Planned — not done. The private reporting route is now documented in [SECURITY.md](../SECURITY.md). Still to decide before any public release: the internal `proof.md` log, a personal email address in reachable history, and third-party licence/logo notices. <!-- Sources: audit C open-source trust blockers 3-7; Cargo.toml:6. --> |
+| Open development (public repository, public issues handled safely) | The repository is public under the [MIT license](../LICENSE), with [third-party notices](../THIRD-PARTY-NOTICES.md). Report security problems privately, as [SECURITY.md](../SECURITY.md) describes. |
 | Scheduled `cargo audit` in CI | Planned — not done. Scans so far were manual point-in-time runs (see above). <!-- Sources: audit A finding P2-08; audit C blocker 4; repo search at 77809bc. --> |
 
 ## How to check these claims

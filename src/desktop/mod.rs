@@ -450,6 +450,12 @@ enum Event {
     Page(TabId, Observation),
     Title(TabId, String),
     Loaded(TabId, bool),
+    /// WebView2 begins to load, some time after it was asked to.
+    #[cfg(windows)]
+    Begun(TabId),
+    /// A page is no longer on its way anywhere, whether or not it got there.
+    /// Names the site that could not be reached.
+    Stopped(TabId, Option<String>),
     /// The page's address when it was asked, and its icon if it has one.
     Icon(TabId, String, Option<Vec<u8>>),
     #[cfg(windows)]
@@ -614,6 +620,12 @@ struct Page {
     /// send it somewhere later. What was written cannot be loaded again.
     blank: bool,
     loading: bool,
+    /// It was sent somewhere and still shows what was there before. Its tab
+    /// keeps the address of that until the next document takes its place.
+    going: bool,
+    /// Until this has begun, WebView2 only speaks of the load that it replaces.
+    #[cfg(windows)]
+    asked: bool,
     dirty: bool,
     playing: bool,
     scroll: u32,
@@ -648,11 +660,19 @@ impl Page {
             blank: false,
             committed: false,
             loading: true,
+            going: false,
+            #[cfg(windows)]
+            asked: false,
             dirty: false,
             playing: false,
             scroll: 0,
             restore: None,
         })
+    }
+
+    /// There is something to see that came from a page.
+    fn occupied(&self) -> bool {
+        self.committed || self.drawn
     }
 
     /// Nothing is on its way to a page without an address. It is shown as it is.
@@ -832,7 +852,7 @@ impl Shell {
         if !page.committed || page.loading {
             return false;
         }
-        let Ok(url) = page.view.url() else {
+        let Some(url) = platform::shown(&page.view) else {
             return false;
         };
         if url == tab.url || !Url::parse(&url).is_ok_and(|u| address::permitted(&u)) {
@@ -1364,6 +1384,7 @@ impl Shell {
                     || p.blank
                     || !p.ready
                     || p.loading
+                    || p.going
                     // Dropping either end loses the opener and any pending
                     // state in sessionStorage. Never replay a live callback.
                     || (!p.detached && p.opener.is_some_and(|parent| self.pages.contains_key(&parent)))
@@ -1483,7 +1504,8 @@ impl Shell {
             "id": t.id, "title": t.title, "url": url, "pinned": t.pinned,
             "folder": t.folder,
             "icon": self.icons.key(t.id, &t.url),
-            "loading": page.is_some_and(|p| p.loading),
+            "loading": page.is_some_and(|p| p.loading || p.going),
+            "going": page.is_some_and(|p| p.going),
             "fresh": page.is_some_and(|p| !p.settled),
             "asleep": page.is_none() && web
         })
@@ -2122,7 +2144,10 @@ impl Shell {
                     let mut policy = shield.policy.borrow().clone();
                     if policy.enabled
                         && !shield.filter.exempt(&host)
-                        && floe::filter::site(&page.view.url()?).as_deref() == Some(&host)
+                        && platform::shown(&page.view)
+                            .and_then(|url| floe::filter::site(&url))
+                            .as_deref()
+                            == Some(&host)
                     {
                         if paused {
                             policy.paused.insert(host);
@@ -2336,6 +2361,12 @@ impl Shell {
                     match command {
                         Command::Back => p.view.go_back()?,
                         Command::Forward => p.view.go_forward()?,
+                        // There is no document yet that could be loaded again.
+                        _ if !p.occupied() && p.ready => {
+                            if let Some(tab) = self.model.tab(active) {
+                                p.view.load_url(&tab.url)?;
+                            }
+                        }
                         _ => p.view.reload()?,
                     }
                 }
@@ -2368,12 +2399,21 @@ impl Shell {
                 } else {
                     active
                 };
-                if let Some(tab) = self.model.tab_mut(active) {
+                let page = self.pages.get_mut(&active);
+                // A page that can be seen keeps its name until the next one is
+                // there. It may never come, and the engine need not say so.
+                let stays = page.as_ref().is_some_and(|p| p.ready && p.occupied());
+                if let Some(tab) = self.model.tab_mut(active).filter(|_| !stays) {
                     tab.title = url.host_str().unwrap_or_default().into();
                     tab.url = url.to_string();
                 }
-                if let Some(p) = self.pages.get_mut(&active) {
+                if let Some(p) = page {
                     p.restore = None;
+                    p.going = stays;
+                    #[cfg(windows)]
+                    {
+                        p.asked = p.ready;
+                    }
                     if p.ready {
                         p.view.load_url(url.as_str())?;
                     }
@@ -2664,7 +2704,10 @@ impl Shell {
             Event::Ready(id, _)
             | Event::Page(id, _)
             | Event::Title(id, _)
-            | Event::Loaded(id, _) => id,
+            | Event::Loaded(id, _)
+            | Event::Stopped(id, _) => id,
+            #[cfg(windows)]
+            Event::Begun(id) => id,
         };
         if matches!(
             event,
@@ -2779,17 +2822,62 @@ impl Shell {
                     self.render_page(id)?;
                 }
             }
+            #[cfg(windows)]
+            Event::Begun(_) => page.asked = false,
+            Event::Stopped(_, unreached) if page.ready => {
+                #[cfg(windows)]
+                if page.asked {
+                    return Ok(());
+                }
+                // It left for somewhere else in the meantime.
+                if platform::busy(&page.view) {
+                    return Ok(());
+                }
+                // Most of the time it has arrived, and that is known already.
+                if unreached.is_none() && !page.going && !page.loading {
+                    return Ok(());
+                }
+                page.going = false;
+                page.loading = false;
+                let empty = !page.occupied();
+                self.refresh_url(id);
+                self.persist();
+                if listed {
+                    self.render_page(id)?;
+                }
+                if let Some(host) = unreached {
+                    let host = serde_json::to_string(&host)?;
+                    if empty {
+                        self.chrome
+                            .evaluate_script(&format!("window.unreached({id},{host})"))?;
+                    } else if focused {
+                        self.chrome.evaluate_script(&format!(
+                            "window.notice({host}+' could not be reached.')"
+                        ))?;
+                    }
+                }
+            }
             Event::Loaded(_, finished) if page.ready => {
                 // WebKit gives a page that was written into the address of the one
                 // that wrote it. Only a document of its own has begun to load.
                 if page.blank && finished {
                     return Ok(());
                 }
-                let url = page.view.url()?;
-                if !Url::parse(&url).is_ok_and(|u| address::permitted(&u)) {
+                let Some(url) = platform::shown(&page.view)
+                    .and_then(|url| Url::parse(&url).ok())
+                    .filter(address::permitted)
+                else {
                     return Ok(());
+                };
+                if finished {
+                    // The engine is silent if two pages have the same title.
+                    if let Some(title) = platform::title(&page.view) {
+                        tab.title = title.chars().take(180).collect();
+                    }
+                } else if std::mem::take(&mut page.going) {
+                    tab.title = url.host_str().unwrap_or_default().into();
                 }
-                tab.url = url;
+                tab.url = url.into();
                 page.blank = false;
                 page.committed = true;
                 page.loading = !finished;

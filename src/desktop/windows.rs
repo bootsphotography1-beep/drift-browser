@@ -5,8 +5,8 @@ use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ClearBrowsingDataCompletedHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, FrameCreatedEventHandler,
     GetFaviconCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
-    Microsoft::Web::WebView2::Win32::*, NavigationStartingEventHandler, SourceChangedEventHandler,
-    WebResourceRequestedEventHandler,
+    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::{
     core::{w, Interface, BOOL, HSTRING, PWSTR},
@@ -302,12 +302,44 @@ pub fn shortcuts(view: &WebView, proxy: Proxy) -> Result<()> {
 pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
     shortcuts(view, proxy.clone())?;
     block(view, proxy.clone())?;
+    let tab = id;
     // currententrychange fires before WebView2 updates Source.
     let location = proxy.clone();
     unsafe {
         view.webview().add_SourceChanged(
             &SourceChangedEventHandler::create(Box::new(move |_, _| {
                 let _ = location.send_event(Event::Page(id, super::Observation::Location));
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+    }
+    // A navigation that gives way to another also completes. Only the last one
+    // says that the page stays where it is.
+    let last = Rc::new(std::cell::Cell::new(0));
+    let (begun, started, stopped) = (last.clone(), proxy.clone(), proxy.clone());
+    unsafe {
+        view.webview().add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut id = 0;
+                    args.NavigationId(&mut id)?;
+                    begun.set(id);
+                    let _ = started.send_event(Event::Begun(tab));
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+        view.webview().add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut id = 0;
+                    args.NavigationId(&mut id)?;
+                    if id == last.get() {
+                        let _ = stopped.send_event(Event::Stopped(tab, None));
+                    }
+                }
                 Ok(())
             })),
             &mut 0,
@@ -328,6 +360,23 @@ pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
     }
     proxy.send_event(Event::Ready(id, true)).ok();
     Ok(())
+}
+
+/// The address of the document that can be seen. WebView2 changes `Source` when
+/// it takes the place of the one before. That may be a page about an error.
+pub fn shown(view: &WebView) -> Option<String> {
+    top_url(Some(view.webview()))
+}
+
+/// `Stopped` only comes for the last navigation, so nothing else is on its way.
+pub fn busy(_: &WebView) -> bool {
+    false
+}
+
+pub fn title(view: &WebView) -> Option<String> {
+    let mut title = PWSTR::null();
+    unsafe { view.webview().DocumentTitle(&mut title).ok()? };
+    Some(take_pwstr(title)).filter(|title| !title.is_empty())
 }
 
 fn top_url(view: Option<ICoreWebView2>) -> Option<String> {
@@ -449,7 +498,7 @@ pub fn block(view: &WebView, proxy: Proxy) -> Result<()> {
 /// One small stylesheet per document. A site CSP can decline it. Never
 /// publish the list of paused sites, observe the DOM or run a polling loop.
 pub fn cosmetics(view: &WebView, proxy: &Proxy) -> Result<()> {
-    let Some(host) = site(&view.url()?) else {
+    let Some(host) = shown(view).and_then(|url| site(&url)) else {
         return Ok(());
     };
     let shield = &proxy.shield;

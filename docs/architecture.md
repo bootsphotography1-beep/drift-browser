@@ -31,6 +31,14 @@ On upgrade each file is replaced in place using a synced temporary file in the s
 
 This protects copied profile files. It does not prevent deletion, replay of older valid files or access by someone who can use the unlocked account. File sizes, timestamps and opaque container IDs remain visible. WebView2 and WebKit manage site storage, cookies, caches and their own browsing records. Downloaded files, other browsers, CSV exports, legacy Drift preferences, OS snapshots, swap and prior disk blocks are outside this layer. Use full-disk encryption for those risks. Atomic replacement cannot guarantee forensic erasure on SSDs or backups.
 
+### The address of a page
+
+The address in the bar, the tab and the session is always that of the document that can be seen. A typed address does not replace it until the engine has committed the new document. Until then the bar says "Opening…" and the tab shows that it loads. If the load fails, is called off, turns into a download or brings no content, nothing has to be put back. A tab that has shown no page yet may name the address it was sent to.
+
+`platform::shown` is the one place that reads the address, also for saved logins, popup titles, icons and the shield. On macOS it asks for the committed address, because `WKWebView.URL` already names the next page while that is on its way. A page could otherwise start a load that never ends and have its own document shown under that address. WebView2 changes `Source` with the document, and shows its own error page under the address that failed. `Event::Stopped` only ends the loading state and names a site that could not be reached.
+
+`python3 tests/navigation.py` on macOS, or after `cargo build` `uv run --with websocket-client --with psutil python tests/navigation.py` on Windows, checks failed, dropped, redirected, replaced, canceled and unanswered loads in the real app.
+
 ### Local autocomplete
 
 The sidebar, New Tab and command palette share a listbox. The host checks the active workspace and tab for each request. The field discards replies from previous edits or sessions. Results match titles and URLs by exact text, prefix, substring or ordered abbreviation. Frequency and recency break ties. An open page can be selected directly from its history row.
