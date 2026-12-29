@@ -202,10 +202,21 @@ fn recovery_lost_key_requires_consent_and_preserves_marker_and_ciphertext() {
     assert_eq!(fs::read(&file).unwrap(), bytes);
     assert_eq!(fs::read(root.join(ID)).unwrap(), marker);
 
-    let fresh = Profile::unlock_with_recovery(&root, |why, _| {
-        matches!(why, floe::profile::Recovery::MissingKey)
-    })
-    .unwrap();
+    let mut prompts = 0;
+    let mut attempt = |approve| {
+        Profile::unlock_with_recovery(&root, |why, dest| {
+            prompts += 1;
+            assert!(matches!(why, floe::profile::Recovery::MissingKey));
+            assert!(!dest.exists());
+            assert_eq!(fs::read(&file).unwrap(), bytes);
+            assert_eq!(fs::read(root.join(ID)).unwrap(), marker);
+            approve
+        })
+    };
+    assert!(attempt(false).is_err());
+    assert!(!root.join("quarantine").exists());
+    let fresh = attempt(true).unwrap();
+    assert_eq!(prompts, 2);
     let _cleanup = Cleanup(entry(&root));
     let backup = archive(&root);
     assert_eq!(fs::read(backup.join(ID)).unwrap(), marker);
@@ -240,11 +251,25 @@ fn recovery_only_quarantines_damaged_envelopes_once() {
     let prefs = root.join("preferences.json");
     fs::write(&prefs, b"{}").unwrap();
     assert!(Profile::unlock(&root).is_err());
-    let p = Profile::unlock_with_recovery(
-        &root,
-        |why, _| matches!(why, floe::profile::Recovery::DamagedFiles(files) if files.len() == 2),
-    )
-    .unwrap();
+    let marker = fs::read(root.join(ID)).unwrap();
+    let mut prompts = 0;
+    let mut attempt = |approve| {
+        Profile::unlock_with_recovery(&root, |why, dest| {
+            prompts += 1;
+            assert!(matches!(why, floe::profile::Recovery::DamagedFiles(files)
+                if files.len() == 2 && files.contains(&session) && files.contains(&prefs)));
+            assert!(!dest.exists());
+            assert_eq!(fs::read(&session).unwrap(), damaged);
+            assert_eq!(fs::read(&prefs).unwrap(), b"{}");
+            assert_eq!(fs::read(&pins).unwrap(), intact);
+            assert_eq!(fs::read(root.join(ID)).unwrap(), marker);
+            approve
+        })
+    };
+    assert!(attempt(false).is_err());
+    assert!(!root.join("quarantine").exists());
+    let p = attempt(true).unwrap();
+    assert_eq!(prompts, 2);
     assert!(!session.exists() && !prefs.exists());
     let backup = archive(&root);
     assert_eq!(fs::read(backup.join("session.json")).unwrap(), damaged);

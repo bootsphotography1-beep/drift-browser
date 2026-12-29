@@ -14,7 +14,7 @@ The first launch encrypts existing floe profile files automatically. **Do not op
 ### If the local profile won't open
 
 - Quit other copies of floe. If your credential store is locked or access was denied, unlock it and retry. A locally signed Mac build may ask for access again after an update.
-- If a file is damaged, floe offers to move it aside and use the other files. With a missing key or damaged key file, you can quit or start a new encrypted profile. Starting fresh cannot decrypt old files or sign you out of websites.
+- If floe cannot open a file or find its key, choose **Try Again** to recheck the originals in place, or quit to restore a backup. Only **Set Aside** on Mac or **Continue** on Windows moves files. For individual files, floe opens the rest of your profile. For a missing key or damaged key file, it sets aside the old profile and starts a new encrypted one. Starting fresh cannot decrypt old files or sign you out of websites.
 - Before restoring, quit floe and preserve the entire folder, including `profile.key-id` and `quarantine`. Look in `~/Library/Application Support/floe` on Mac or `%LOCALAPPDATA%\floe` on Windows. Quarantine keeps the original bytes, so older files may contain readable data. Keep them private. Restore matching files and system credentials together. OS backup and device transfer have not been verified. A permanently lost key cannot be recreated.
 - After an interrupted password change or import, unlock **Settings → Passwords** in that container to finish pending changes. Reimport the CSV to add missing entries. The original CSV is unencrypted.
 

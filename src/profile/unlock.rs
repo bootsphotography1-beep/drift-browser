@@ -4,6 +4,9 @@ use keyring::Entry;
 use std::io::Read;
 use uuid::Uuid;
 
+#[cfg(any(windows, test))]
+mod readback;
+
 const ID: &str = "profile.key-id";
 const SERVICE: &str = "org.floe.browser.local-profile.v1";
 const MIB: u64 = 1024 * 1024;
@@ -228,6 +231,9 @@ impl Profile {
                 let mut profile = Self::ephemeral()?;
                 store_secret(&credential, &mut profile.master)?;
                 let publish = || {
+                    #[cfg(windows)]
+                    readback::verify(&credential, &profile.master, std::thread::sleep)?;
+                    #[cfg(target_os = "macos")]
                     if fetch(&credential)? != profile.master {
                         return Err(invalid());
                     }
