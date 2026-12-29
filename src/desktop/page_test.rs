@@ -16,6 +16,130 @@ use wry::{WebViewBuilderExtDarwin, WebViewExtMacOS};
 
 const SITE: &str = "https://example.test/";
 
+/// Launched by tests/password_redirect.py in a disposable home. Run the
+/// real page, message handlers and palette, without opening a native vault.
+pub fn login_redirect() {
+    use tao::platform::run_return::EventLoopExtRunReturn;
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert!(home.join("redirect-test").is_file());
+    assert_eq!(backdrop_folder().unwrap(), home.join("profile"));
+    keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+    let source = std::env::args().nth(2).unwrap();
+    let callback = std::env::args().nth(3).unwrap();
+    let mut events = EventLoopBuilder::<Message>::with_user_event().build();
+    NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
+        .setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    let shield = Rc::new(shield::Shield::default());
+    platform::prepare_rules(&shield).unwrap();
+    let prefs = Preferences {
+        onboarded: true,
+        ..Default::default()
+    };
+    let mut shell = new_shell(
+        &events,
+        events.create_proxy(),
+        shield,
+        Browser::first_run(),
+        prefs,
+        Some(format!("{source}/login")),
+    )
+    .unwrap();
+    shell.motion = Some(true); // keep the test window off screen
+    shell.launch().unwrap();
+    let id = shell.model.current().active;
+    let end = Instant::now() + Duration::from_secs(20);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut submitted = false;
+    let mut checking = false;
+    let mut updating = false;
+    let mut passed = false;
+    let mut loaded = None;
+    events.run_return(|event, _, flow| {
+        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(25));
+        if let TaoEvent::UserEvent((_, event)) = event {
+            if let Event::Loaded(tab, finished) = &event {
+                if *tab == id {
+                    loaded = finished.then(|| shell.pages[&id].view.url().unwrap());
+                }
+            }
+            shell.handle(event).unwrap();
+        }
+        if Instant::now() > end {
+            *flow = ControlFlow::Exit;
+            return;
+        }
+        let Some(page) = shell.pages.get(&id) else {
+            return;
+        };
+        if page.loading || !shell.on_screen(id) {
+            return;
+        }
+        let Some(url) = loaded.as_deref() else { return };
+        if !submitted && url == format!("{source}/login") {
+            submitted = true;
+            let value = if updating { "fixture-updated" } else { "fixture-password" };
+            page.view
+                .evaluate_script(&format!(r#"
+                document.querySelector('[type=password]').focus();
+                document.execCommand('insertText', false, '{value}');
+                document.forms[0].requestSubmit();
+            "#))
+                .unwrap();
+        }
+        if !url.starts_with(&format!("{callback}/done?")) {
+            return;
+        }
+        let Some(palette) = shell.palette.as_ref().filter(|p| p.ready && p.shown) else {
+            return;
+        };
+        if !checking {
+            checking = true;
+            let tx = tx.clone();
+            palette
+                .view
+                .evaluate_script_with_callback(
+                    "[document.querySelector('.login-offer bdi')?.textContent,document.querySelector('#login-title')?.textContent]",
+                    move |site| {
+                        let _ = tx.send(site);
+                    },
+                )
+                .unwrap();
+        }
+        if let Ok(fields) = rx.try_recv() {
+            let title = if updating { "Update password?" } else { "Save password?" };
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&fields).unwrap(), json!([source, title]));
+            let offer = shell.vault.prompt().unwrap();
+            assert_eq!(offer["user"], "alice");
+            assert_eq!(offer["save"], true);
+            assert!(!offer.to_string().contains("fixture-"));
+            shell
+                .password_action(passwords::Action::Save(
+                    offer["token"].as_str().unwrap().into(),
+                    "alice".into(),
+                ))
+                .unwrap();
+            let store = import::Store::for_profile(shell.model.current().profile).unwrap();
+            assert_eq!(store.accounts(None).unwrap(), [(source.clone(), "alice".into())]);
+            assert!(store.accounts(Some(&callback)).unwrap().is_empty());
+            if !updating {
+                updating = true;
+                submitted = false;
+                checking = false;
+                loaded = None;
+                shell.command(Command::Go(format!("{source}/login"))).unwrap();
+                return;
+            }
+            passed = true;
+            *flow = ControlFlow::Exit;
+        }
+    });
+    assert!(
+        passed,
+        "no actionable save offer after redirect (submitted={submitted}, checking={checking}, updating={updating})"
+    );
+    println!("PASS WKWebView login, two redirects, save and update on the submitting origin only");
+}
+
 /// A tab as the shell makes it, in a window that nobody sees.
 struct Stage {
     // Declared first, so the view goes before its delegates and its window.
@@ -156,6 +280,27 @@ fn frames_made_by_the_page_are_shown(events: &EventLoop<Message>) {
     stage.until("seen.length === 4");
     let seen = stage.ask("seen.sort().join()");
     assert_eq!(seen, r#""blob,data,sandbox,srcdoc""#);
+}
+
+fn webkit_owns_passkeys_and_rejects_unrelated_relying_parties(events: &EventLoop<Message>) {
+    let stage = Stage::new(events, None);
+    stage.load(
+        r#"<script>
+        const native = f => Function.prototype.toString.call(f).includes("[native code]");
+        window.available = isSecureContext && typeof PublicKeyCredential === "function" &&
+            native(navigator.credentials.create) && native(navigator.credentials.get);
+        navigator.credentials.get({ publicKey: {
+            challenge: new Uint8Array(32), rpId: "unrelated.invalid", timeout: 2000
+        }}).then(() => window.result = "unexpected", error => window.result = error.name);
+    </script>"#,
+    );
+    assert!(stage.until("typeof window.result === 'string'"));
+    assert_eq!(stage.ask("available"), "true");
+    // An unprovisioned build can be refused before WebKit checks the RP ID.
+    assert!(matches!(
+        stage.ask("result").as_str(),
+        r#""SecurityError""# | r#""NotAllowedError""#
+    ));
 }
 
 /// A page of its own still has to come from the web. The address bar would show
@@ -346,6 +491,7 @@ pub fn run() {
     }
     tests!(
         frames_made_by_the_page_are_shown,
+        webkit_owns_passkeys_and_rejects_unrelated_relying_parties,
         only_frames_may_show_what_a_page_made,
         a_page_hears_the_answer_to_its_questions,
         a_question_waits_until_its_page_is_seen,

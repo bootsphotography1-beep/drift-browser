@@ -84,13 +84,23 @@ pub(super) fn form(source: &str, body: &str, channel: &str) -> Option<Form> {
     })
 }
 
-#[derive(Deserialize, Debug)]
+fn secret<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Secret, D::Error> {
+    String::deserialize(input).map(Secret::new)
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Action {
     Unlock,
     Lock,
     Reveal(String, usize),
     Copy(String, usize),
+    Edit(
+        String,
+        usize,
+        String,
+        #[serde(deserialize_with = "secret")] Secret,
+    ),
     Delete(String, usize),
     Save(String, String),
     Never(String),
@@ -107,6 +117,17 @@ struct Offer {
 }
 
 impl Offer {
+    // Only a previously accepted submission can cross a redirect. Its site
+    // stays immutable. A fill offer always belongs to one document.
+    fn remains(&self, tab: TabId, space: u64, url: Option<&str>, navigating: bool) -> bool {
+        self.tab == tab
+            && self.space == space
+            && !self.expired()
+            && url.and_then(origin).is_some_and(|site| {
+                self.form.kind == Kind::Save || (!navigating && site == self.form.site)
+            })
+    }
+
     fn expired(&self) -> bool {
         let limit = if self.form.kind == Kind::Save {
             SAVE_LIFETIME
@@ -130,6 +151,7 @@ enum Operation {
     Import,
     Reveal(String, usize),
     Copy,
+    Edit(String, Secret),
     Delete,
     DeleteContainer(u64, [u8; 16]),
     Fill(String),
@@ -241,11 +263,12 @@ impl Shell {
             tab != active || space != current || since.elapsed() >= LIFETIME
         };
         if self.vault.offer.as_ref().is_some_and(|o| {
-            o.tab != active
-                || o.space != current
-                || o.expired()
-                || (navigation == Some(o.tab) && o.form.kind == Kind::Focus)
-                || self.vault_url(o.tab).and_then(|u| origin(&u)).as_ref() != Some(&o.form.site)
+            !o.remains(
+                active,
+                current,
+                self.vault_url(o.tab).as_deref(),
+                navigation == Some(o.tab),
+            )
         }) {
             let _ = self.hide_palette();
         }
@@ -330,7 +353,10 @@ impl Shell {
         if url == SETTINGS {
             let (op, account) = match &action {
                 Action::Unlock => (Operation::Unlock, Account::default()),
-                Action::Reveal(token, i) | Action::Copy(token, i) | Action::Delete(token, i) => {
+                Action::Reveal(token, i)
+                | Action::Copy(token, i)
+                | Action::Delete(token, i)
+                | Action::Edit(token, i, ..) => {
                     let Some(row) = self
                         .vault
                         .list
@@ -343,6 +369,17 @@ impl Shell {
                     let op = match action {
                         Action::Reveal(..) => Operation::Reveal(token.clone(), *i),
                         Action::Copy(..) => Operation::Copy,
+                        Action::Edit(_, _, name, password) => {
+                            if !valid_user(&name)
+                                || name == *password
+                                || password.contains('\0')
+                                || password.len() > import::MAX_PASSWORD_BYTES
+                                || (name == row.1 && password.is_empty())
+                            {
+                                return Ok(());
+                            }
+                            Operation::Edit(name, password)
+                        }
                         _ => Operation::Delete,
                     };
                     (op, row.clone())
@@ -414,6 +451,7 @@ impl Shell {
             Operation::Import => "Import passwords".into(),
             Operation::Fill(_) => format!("Fill a password on {}", account.0),
             Operation::Copy => format!("Copy a password for {}", account.0),
+            Operation::Edit(..) => format!("Edit a saved login for {}", account.0),
             Operation::DeleteContainer(..) => {
                 "Delete this container and its saved passwords".into()
             }
@@ -476,6 +514,18 @@ impl Shell {
             Operation::Delete => {
                 store.delete_login(&proof, site, user)?;
                 self.show_logins(&store)?;
+            }
+            Operation::Edit(name, password) => {
+                if store
+                    .edit_login(&proof, site, user, &name, &password)
+                    .is_err()
+                {
+                    self.chrome.evaluate_script(
+                        "window.notice('Could not confirm the edit. Unlock Passwords again and check the username.')",
+                    )?;
+                } else {
+                    self.show_logins(&store)?;
+                }
             }
             Operation::Copy => {
                 native::copy(&store.read_login(&proof, site, user)?)?;

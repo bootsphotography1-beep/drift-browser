@@ -231,6 +231,50 @@ impl Journal<'_> {
         Ok(())
     }
 
+    pub fn edit(
+        &mut self,
+        proof: &Verified,
+        origin: &str,
+        user: &str,
+        name: &str,
+        password: &str,
+    ) -> Result<()> {
+        let old = self.current(origin, user)?.ok_or("Unknown login")?;
+        if user == name {
+            if password.is_empty() {
+                return Err("Missing password".into());
+            }
+            return self.save(origin, user, password);
+        }
+        if self.current(origin, name)?.is_some() {
+            return Err("Username already saved".into());
+        }
+        let existing;
+        let password = if password.is_empty() {
+            existing = self.store.vault.read(proof, &old)?.ok_or("Missing login")?;
+            existing.as_str()
+        } else {
+            password
+        };
+        if password == name {
+            return Err("Invalid username".into());
+        }
+        let new = Login::fresh(origin, name);
+        // Until the rename is published, recovery should discard the new
+        // native item. Switch both rows and the cleanup intent in one image.
+        self.retire(&new)?;
+        self.publish()?;
+        self.store.vault.write(&new, password)?;
+        self.clear(&new)?;
+        self.retire(&old)?;
+        self.db.execute(
+            "UPDATE accounts SET username=?3,credential=?4 WHERE origin=?1 AND username=?2",
+            params![origin, user, name, new.id],
+        )?;
+        self.publish()?;
+        self.finish(vec![old])
+    }
+
     pub fn stage(&mut self, entries: &[(Login, Zeroizing<String>)]) -> Result<()> {
         for (login, _) in entries {
             // Never overwrite an unfinished intent for the same account.

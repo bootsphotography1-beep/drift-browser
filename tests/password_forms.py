@@ -51,6 +51,17 @@ def check(browser):
     page.locator("[type=password]").fill("fake")
     page.locator("button").click()
     assert page.evaluate("messages.length") == 0
+    # The site can redraw or change the destination in response to the
+    # username input event. Recheck before putting the password in the DOM.
+    page.goto(SITE)
+    page.locator("input").first.click()
+    page.evaluate("""() => {
+        document.querySelector('input').oninput = () => {
+            document.forms[0].action = 'https://child.test/';
+        };
+        window[messages[0][1]]("alice", "fixture-new");
+    }""")
+    assert page.locator("[type=password]").input_value() == ""
     page.goto("http://localhost/")
     page.evaluate("""document.body.innerHTML =
       '<div role=form><input type=email><input type=password autocomplete=current-password>' +
@@ -117,9 +128,40 @@ def chrome(browser):
     assert page.evaluate("calls.some(c => c.password?.reveal?.[0] === 'session')")
     page.evaluate("revealLogin('session',0,'visible')")
     assert page.locator(".login-list output").inner_text() == "visible"
+    page.evaluate("window.dispatchEvent(new Event('blur'))")
+    assert page.locator(".login-list output").inner_text() != "visible"
+    page.evaluate("revealLogin('session',0,'visible')")
+    page.get_by_role("button", name="Edit", exact=True).click()
+    assert page.locator(".login-list output").inner_text() != "visible"
+    replacement = page.get_by_label("New password", exact=True)
+    assert replacement.input_value() == "" and replacement.get_attribute("type") == "password"
+    save = page.get_by_role("button", name="Save changes")
+    assert save.is_disabled()
+    page.get_by_label("Username", exact=True).fill("renamed")
+    replacement.fill("fixture-new")
+    save.click()
+    assert page.evaluate("calls.at(-1).password.edit") == ["session", 0, "renamed", "fixture-new"]
+    assert not replacement.count()
+    page.get_by_role("button", name="Edit", exact=True).click()
+    replacement.fill("fixture-abandoned")
+    page.get_by_role("button", name="Cancel", exact=True).click()
+    assert not replacement.count()
+    page.get_by_role("button", name="Delete", exact=True).click()
+    assert not page.evaluate("calls.some(c => c.password?.delete)")
+    # Clicking Edit must cancel a pending deletion without moving the
+    # button out from under the pointer between mouse down and mouse up.
+    page.get_by_role("button", name="Edit", exact=True).click()
+    replacement.fill("fixture-abandoned")
+    page.evaluate("window.dispatchEvent(new Event('blur'))")
+    assert not replacement.count()
+    page.get_by_role("button", name="Delete", exact=True).click()
+    page.get_by_role("button", name="Confirm delete", exact=True).click()
+    assert page.evaluate("calls.at(-1).password.delete") == ["session", 0]
     page.locator(".login-manager input").fill("none")
     assert page.locator(".login-list output").count() == 0
     page.evaluate("lockPasswords()")
+    page.evaluate("revealLogin('session',0,'stale')")
+    assert not page.locator(".login-list output").count()
     assert not page.locator(".login-manager input").is_visible()
     assert not errors, errors
     page.close()

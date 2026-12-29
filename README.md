@@ -69,7 +69,9 @@ floe checks Chrome (including Beta and Canary), Chromium, Safari, Arc, Brave, Ed
 
 Bookmarks become sleeping tabs in a collapsed **Imported bookmarks** folder. The command palette searches imported titles and URLs in the current container. Before import, counts show readable entries. After import, counts reflect new, distinct web addresses. Local files, scripts and URLs containing credentials are skipped.
 
-**Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and encrypts each container’s site and username index separately from imported history. It skips existing entries with a saved password. New vault entries use random identifiers. Older labels may still show sites and usernames. Other programs with access to your system credentials may be able to read saved passwords. After device verification, use **Settings → Passwords** to search, reveal, copy or delete saved logins. Select an account in the prompt on a matching login page to fill it. Delete the unencrypted export after importing.
+**Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and encrypts each container’s site and username index separately from imported history. It skips existing entries with a saved password. New vault entries use random identifiers. Older labels may still show sites and usernames. Other programs with access to your system credentials may be able to read saved passwords. Delete the unencrypted export after importing.
+
+**Settings → Passwords** lets you search, reveal, copy, edit or delete saved logins after device verification. When editing a username, leave the new password blank to keep the current one. The site stays fixed. Select an account on a matching login page to fill it. If signing in redirects you to another site, check the address in the save or update prompt. It shows the site where you submitted the password.
 
 ### Setup and browsing
 

@@ -68,6 +68,7 @@ fn no_action_survives_denial_stale_confirmation_or_wrong_context() {
         Operation::Unlock,
         Operation::Import,
         Operation::Copy,
+        Operation::Edit("alice".into(), Secret::new("fixture-new".into())),
         Operation::Delete,
         Operation::Reveal("list".into(), 0),
         Operation::Fill("field".into()),
@@ -131,11 +132,28 @@ fn save_offer_has_a_bounded_review_window_and_no_secret_in_chrome() {
     assert!(!prompt.to_string().contains("synthetic-password"));
     let offer = vault.offer.as_mut().unwrap();
     assert!(!offer.expired());
+    for page in [
+        "https://idp.example.org",
+        "https://callback.example.org:8443",
+    ] {
+        assert!(offer.remains(3, 4, Some(page), true));
+        assert!(offer.remains(3, 4, Some(page), false));
+        assert_eq!(offer.form.site, SITE);
+    }
+    assert!(!offer.remains(3, 5, Some(SITE), false));
+    assert!(!offer.remains(4, 4, Some(SITE), false));
+    assert!(!offer.remains(3, 4, None, false));
+    assert!(!offer.remains(3, 4, Some(SETTINGS), false));
     offer.form.kind = Kind::Focus;
     assert!(offer.expired());
+    offer.since = Instant::now();
+    assert!(offer.remains(3, 4, Some(SITE), false));
+    assert!(!offer.remains(3, 4, Some(SITE), true));
+    assert!(!offer.remains(3, 4, Some("https://idp.example.org"), false));
     offer.form.kind = Kind::Save;
     offer.since = Instant::now() - SAVE_LIFETIME;
     assert!(offer.expired());
+    assert!(!offer.remains(3, 4, Some(SITE), false));
 }
 
 #[test]
