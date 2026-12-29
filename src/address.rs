@@ -85,6 +85,21 @@ pub fn sensitive(url: &Url) -> bool {
         })
 }
 
+/// What Safari gets when somebody finishes signing in there: the page itself, or
+/// the front page of its site if the address carries a code, a token or the like.
+/// Safari keeps a history, and can share it with other devices.
+pub fn handoff(url: &Url) -> Option<Url> {
+    if !permitted(url) {
+        return None;
+    }
+    // `?return_to=/oauth?state=…` hides one address inside another.
+    let nested = |value: &str| url.join(value).is_ok_and(|inner| sensitive(&inner));
+    if sensitive(url) || url.query_pairs().any(|(_, value)| nested(&value)) {
+        return url.join("/").ok();
+    }
+    Some(url.clone())
+}
+
 /// Only explicit submission sends search terms off the device.
 pub fn resolve(input: &str, engine: Search) -> Option<Url> {
     resolve_input(input, engine).map(|(url, _)| url)
@@ -265,6 +280,53 @@ mod tests {
         assert!(!sensitive(
             &resolve("site.test/?q=penguin#heading").unwrap()
         ));
+    }
+
+    #[test]
+    fn only_web_pages_are_handed_to_safari() {
+        for text in [
+            "javascript:alert(1)",
+            "data:text/html,test",
+            "file:///etc/hosts",
+            "about:blank",
+            "about:srcdoc",
+            "floe:settings",
+            "blob:https://example.org/id",
+            "ftp://example.org/",
+            "itms-apps://example.org/",
+            "x-apple.systempreferences:com.apple.Passwords",
+            "http://example.org/",
+            "https://user@example.org/",
+            "https://user:secret@example.org/",
+        ] {
+            assert!(handoff(&Url::parse(text).unwrap()).is_none(), "{text}");
+        }
+        for text in [
+            "https://github.com/sessions/two-factor/webauthn",
+            "https://github.com/login?return_to=%2Fsettings%2Fsecurity",
+            "https://example.org/#/login",
+            "http://localhost:8000/login",
+        ] {
+            assert_eq!(handoff(&Url::parse(text).unwrap()).unwrap().as_str(), text);
+        }
+    }
+
+    #[test]
+    fn codes_and_tokens_stay_out_of_safari() {
+        for text in [
+            "https://site.test/login/callback?code=private",
+            "https://site.test/login?%73tate=private",
+            "https://site.test/login#access_token=private",
+            "https://site.test/#/finish?id_token=private",
+            "https://site.test/login?return_to=%2Foauth%3Fstate%3Dprivate",
+            "https://site.test/login?next=https%3A%2F%2Fother.test%2F%3Ftoken%3Dprivate",
+        ] {
+            assert_eq!(
+                handoff(&Url::parse(text).unwrap()).unwrap().as_str(),
+                "https://site.test/",
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -287,7 +287,7 @@ static void pose(void) {
     });
 }
 static void editing(WKWebView *chrome) {
-    check(chrome, @"showPasskeyHelp('https://auth.openai.com/') && showPasskeyHelp('https://example.org/passkey') && !showPasskeyHelp('https://example.org/?next=login') && !showPasskeyHelp('http://auth.openai.com/') && commandRows('passkey').some(row=>row[1]==='passkeys')");
+    check(chrome, @"passkeyUI.hint('https://auth.openai.com/') && passkeyUI.hint('https://example.org/passkey') && !passkeyUI.hint('https://example.org/?next=login') && !passkeyUI.hint('http://auth.openai.com/') && commandRows('passkey').some(row=>row[1]==='passkeys')===/^https?:/.test(active().url)");
     onMain(^{
         board = [NSPasteboard pasteboardWithUniqueName];
         Class boards = object_getClass(NSPasteboard.class);
@@ -423,16 +423,18 @@ static void passkeys(WKWebView *chrome) {
     check(page, @"Array.isArray(window.probeCaps)");
     printf("PASS native WebAuthn on auth.openai.com, platform %d, conditional %d\n",
         [js(page, @"probeCaps[0]===true") boolValue], [js(page, @"probeCaps[1]===true") boolValue]);
-    check(chrome, @"!$('passkeys').hidden");
+    check(chrome, @"!$('passkeys').hidden && !passkeyUI.on");
     js(chrome, @"$('passkeys').click();0");
-    until(@"passkey help sheet", ^BOOL { return mainWindow.attachedSheet != nil; });
-    onMain(^{
-        NSWindow *sheet = mainWindow.attachedSheet;
-        expect(@"the default action keeps the session here", [sheet.defaultButtonCell.title isEqual:@"Stay in floe"]);
-        [sheet.defaultButtonCell performClick:nil];
-    });
-    until(@"help closes", ^BOOL { return mainWindow.attachedSheet == nil; });
-    printf("PASS passkey help opens and stays in floe\n");
+    check(chrome, @"active().passkey==='offered' && passkeyUI.on && commandRows('passkey').some(row=>row[1]==='passkeys') && passkey.innerText.includes('Sign in with Safari')");
+    expect(@"no window of its own", mainWindow.attachedSheet == nil);
+    js(chrome, @"passkey.querySelector('.later').click();0");
+    check(chrome, @"active().passkey==='dismissed' && passkey.hidden && !$('passkeys').hidden");
+    // The page asks by itself. Nothing is chosen and Safari is not opened.
+    js(chrome, @"send('reload');0");
+    check(chrome, @"active().passkey==='none' && !active().loading");
+    js(page, @"navigator.credentials.get({publicKey:{challenge:new Uint8Array(32),timeout:1000}}).catch(()=>{});0");
+    check(chrome, @"active().passkey==='offered' && passkeyUI.on");
+    printf("PASS the offer of Safari grows from the address bar, for a click and for the page\n");
 }
 
 static void live(WKWebView *chrome) {

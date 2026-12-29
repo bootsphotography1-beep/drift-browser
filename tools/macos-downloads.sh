@@ -7,7 +7,7 @@ cargo build --locked
 probe=$(mktemp -d)
 server=
 trap 'kill $server 2>/dev/null || true; wait 2>/dev/null; rm -rf "$probe"' EXIT
-clang -dynamiclib -fobjc-arc -framework AppKit -framework WebKit \
+clang -dynamiclib -fobjc-arc -framework AppKit -framework WebKit -framework Security \
     tools/macos-downloads.m -o "$probe/downloads.dylib"
 python3 tools/fixtures/files.py "$probe/port" &
 server=$!
