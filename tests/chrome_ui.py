@@ -4,6 +4,7 @@ After cargo build or cargo check, and once
 uv run --with playwright playwright install webkit, run
 uv run --with playwright python tests/chrome_ui.py [name ...]
 """
+import base64
 import json
 import os
 import random
@@ -253,9 +254,246 @@ def dragging_keeps_up_with_the_pointer(browser, html):
     assert not late, late
 
 
+def every_row_of_a_long_menu_can_be_read(browser, html):
+    """Rows come in one after another, but all of them are there once it is open."""
+    folders = [folder(9000 + i) for i in range(24)]
+    app = Chrome(browser, html, state([tab(i) for i in range(1, 6)], folders))
+    seen = "[...menus.n.querySelectorAll('.o')].map(n => +getComputedStyle(n).opacity)"
+    for y, why in ((60, "down"), (780, "up")):
+        app.js("y => menus.open({ tab: 2 }, { x: 40, y, w: 24, h: 24 }, { x: 8, y: 8, w: 240, h: 784 })", y)
+        app.js("menus.p.set(.62)")
+        coming = app.js(seen)
+        first, last = (coming[-1], coming[0]) if why == "up" else (coming[0], coming[-1])
+        assert first > last, (why, "they still come one after another", first, last)
+        app.until("floeCurve.resting")
+        app.js("menus.p.set(1)")
+        rows = app.js(seen)
+        assert len(rows) > 24 and min(rows) == 1, (why, rows)
+        app.js("menus.close()")
+        app.until("floeCurve.resting")
+    # A short one opens as it always did.
+    app.js("menus.open('list', { x: 40, y: 60, w: 24, h: 24 }, { x: 8, y: 8, w: 240, h: 784 })")
+    app.js("menus.p.set(.6)")
+    rows = app.js(seen)
+    assert 1 < len(rows) <= 8
+    for i, o in enumerate(rows):
+        assert abs(o - min(1, max(0, 0.6 * 2.4 - 0.9 - i * 0.07))) < 0.01, (i, rows)
+    app.js("menus.close()")
+    app.close()
+
+
+LIGHT = {"minute": 600, "scene": "sakura", "phase": "morning", "orb": {"x": 0.6, "y": 0.2, "moon": False},
+         "sky": ["#5b8fd0", "#7aa6da", "#8fb7e4", "#c9dcf0", "#f3e6e2"], "haze": "#e8eef6", "deep": "#25324a", "water": "#7fa5c9",
+         "sun": "#fff2d0", "disc": ["#ffffff", "#fff2d0", "#ffe0a0"], "glow": "#ffe9c0",
+         "cloud": ["#ffffff", "#e9eef7", "#c9d5e8"], "bark": "#4a3a3a",
+         "bloom": ["#ffd9e6", "#ffc4d8", "#f7a8c4", "#e88fb0", "#ffe9f0"], "shade": "#31405e", "lands": ["day", "day"],
+         "blend": 0, "glowing": 0.5, "clouds": 0.8, "shading": 0.1, "daylight": 1, "stars": 0, "fireflies": 0,
+         "petals": 1, "birds": 0}
+
+
+def with_a_view(browser, html, first):
+    """Answers for the scenery what the host answers, and counts what is painted."""
+    app = Chrome(browser, html, state([tab(1), tab(2)]))
+    pictures = {f"sakura/{n}": base64.b64encode((ROOT / f"assets/sky/sakura/{n}.webp").read_bytes()).decode()
+                for n in ("day", "left", "right")}
+    app.js("""([light, pictures]) => {
+      window.painted = []; window.frame = 0;
+      (function f() { frame++; requestAnimationFrame(f) })();
+      const big = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width');
+      Object.defineProperty(HTMLCanvasElement.prototype, 'width', { ...big, set(v) {
+        if (v && this.closest?.('.sky-view')) painted.push([this.className, frame]);
+        big.set.call(this, v) } });
+      ipc.postMessage = s => { const c = JSON.parse(s.slice(7)); calls.push(c);
+        if (c.daylight) setTimeout(() => receiveDaylight({ ...light, minute: c.daylight[0], scene: c.daylight[1] }));
+        if (c.sky) setTimeout(() => receiveSky(c.sky, pictures[c.sky])) } }""", [LIGHT, pictures])
+    app.render(first)
+    return app
+
+
+BAKED = "document.querySelector('.sky-view').classList.contains('baked')"
+PAGE, NEW = state([tab(1), tab(2)]), state([tab(1), tab(3, url="about:blank")], active=3)
+
+
+def the_view_is_still_there_for_the_next_new_tab(browser, html):
+    app = with_a_view(browser, html, NEW)
+    app.until(BAKED)
+    layers = app.js("painted.length")
+    assert layers >= 7, app.js("painted")
+    asked = app.js("calls.filter(c => c.sky).length")
+    # Away for longer than it takes to fade, and back.
+    app.render(PAGE)
+    app.page.wait_for_timeout(700)
+    app.render(NEW)
+    app.page.wait_for_timeout(300)
+    assert app.js(BAKED)
+    assert app.js("painted.length") == layers, "painted all over again"
+    assert app.js("calls.filter(c => c.sky).length") == asked
+    # It is given back after a while in which nobody opens one.
+    app.js("sky.keep = 60")
+    app.render(PAGE)
+    app.until("[...$('scenery').querySelectorAll('canvas')].every(c => !c.width && !c.height)")
+    assert not app.js("$('scenery').dataset.phase")
+    app.render(NEW)
+    app.until(BAKED)
+    app.close()
+
+
+def the_view_is_painted_between_frames(browser, html):
+    """All of it at once would hold up the tab that is just coming in."""
+    app = with_a_view(browser, html, NEW)
+    app.until(BAKED)
+    frames = app.js("painted.map(p => p[1])")
+    most = max(frames.count(f) for f in frames)
+    assert most <= 2, app.js("painted")
+    app.close()
+
+
+def the_view_is_painted_once_after_a_resize(browser, html):
+    app = with_a_view(browser, html, NEW)
+    app.until(BAKED)
+    app.page.wait_for_timeout(100)
+    app.js("painted.length = 0")
+    for i in range(12):
+        app.page.set_viewport_size({"width": 1100 - 30 * i, "height": 800 - 12 * i})
+        app.page.wait_for_timeout(16)
+        # It covers the window all the way.
+        box = app.js("(r => [r.x, r.y, r.right - innerWidth, r.bottom - innerHeight])(document.querySelector('.sky-view').getBoundingClientRect())")
+        assert box[0] <= 0.5 and box[1] <= 0.5 and box[2] >= -0.5 and box[3] >= -0.5, box
+    assert app.js("painted.length") == 0, app.js("painted")
+    app.until(BAKED + " && painted.some(p => p[0] === 'sky-fog')")
+    app.page.wait_for_timeout(300)
+    names = app.js("painted.map(p => p[0])")
+    assert names.count("sky-land") == 1, names
+    assert app.js("(a => [a.width, a.height])($('air'))") == app.js("[$('scenery').offsetWidth, $('scenery').offsetHeight]")
+    app.close()
+
+
+def folding_only_moves_what_can_be_seen(browser, html):
+    """The cost of a frame may not grow with a list that is mostly out of sight."""
+    count = 600
+    tabs = [tab(i, 9001) for i in range(1, count + 1)] + [tab(i) for i in range(count + 1, count + 9)]
+    app = Chrome(browser, html, state(tabs, [folder(9001)]))
+    app.js("""window.touched = new Set(); window.most = window.between = 0;
+      const was = window.requestAnimationFrame; new MutationObserver(all => { for (const m of all) if (m.target.matches('.tab')) touched.add(m.target) })
+        .observe(tabList, { subtree: true, attributes: true, attributeFilter: ['style'] });
+      (function f() { most = Math.max(most, touched.size); touched.clear();
+        const v = folds.get(9001)?.value; if (v > 0 && v < 1) between++; was(f) })()""")
+    where = "[...cells].map(([id, c]) => [id, c.n.style.transform, c.n.style.visibility, c.n.style.opacity, c.n.style.clipPath])"
+    for down in (0, 5000):
+        app.js("y => { $('scroll').scrollTop = y }", down)
+        app.page.wait_for_timeout(80)
+        for step in ("shut", "open"):
+            app.js("most = between = 0")
+            # A click folds it at once, and then the host says so too.
+            app.js("heads.get(9001).fold.onclick()")
+            app.js("s => window.render(s)", state(tabs, [folder(9001, open=step == "open")]))
+            app.until("between")
+            app.until("floeCurve.resting")
+            assert app.js("most") <= 150, (step, down, app.js("most"))
+            app.until("!stale.size")
+            # Where everything ends up is what drawing all of it gives.
+            got = app.js(where)
+            app.js("sight.high = 0; tabDirty = true; drawNow(); sight.high = $('scroll').clientHeight")
+            assert got == app.js(where), (step, down)
+    # What scrolling brings into view in the middle of it is where it belongs.
+    app.js("$('scroll').scrollTop = 0")
+    app.render(state(tabs, [folder(9001, open=False)]))
+    app.until("!stale.size")
+    app.js("s => window.render(s)", state(tabs, [folder(9001)]))
+    app.page.wait_for_timeout(120)
+    off = app.js("""new Promise(done => { $('scroll').scrollTop = 3000; requestAnimationFrame(() => requestAnimationFrame(() => {
+      const box = $('scroll').getBoundingClientRect(), home = tabList.getBoundingClientRect();
+      done([...cells].filter(([id, c]) => { const g = geometry.get(id), y = home.y + g.y;
+        return y > box.y && y < box.bottom && Math.abs(c.n.getBoundingClientRect().y - y) > 1 }).map(([id]) => id)) })) })""")
+    assert not off, off
+    app.close()
+
+
+def a_page_says_how_it_follows_the_window(browser, html):
+    """The host moves pages together with the window. It has to end up where the
+    chrome puts them a moment later."""
+    ids = [1, 2, 3, 4]
+    for shape, many in (("left", 1), ("left", 2), ("left", 3), ("left", 4)):
+        tabs = [tab(i) for i in ids]
+        own = ids[:many]
+        app = Chrome(browser, html, state(tabs, splits=[own] if many > 1 else [], shape=shape))
+        app.js("splitX.set(320); splitY.set(610)")
+        last = "calls.filter(c => c.layout?.length).at(-1).layout"
+        def rest():
+            app.js("window.placed()")
+            app.page.wait_for_timeout(60)
+            app.js("window.placed()")
+            app.page.wait_for_timeout(30)
+            return app.js(last)
+        before = rest()
+        assert len(before) == many
+        for size in ((860, 640), (1300, 900)):
+            app.page.set_viewport_size({"width": size[0], "height": size[1]})
+            after = {p["id"]: p for p in rest()}
+            for p in before:
+                w, h, l, t, r, b = p["span"]
+                assert [w, h] == [1100, 800]
+                dx, dy = size[0] - w, size[1] - h
+                want = after[p["id"]]
+                got = [p["x"] + l * dx, p["y"] + t * dy, p["x"] + p["width"] + r * dx, p["y"] + p["height"] + b * dy]
+                real = [want["x"], want["y"], want["x"] + want["width"], want["y"] + want["height"]]
+                assert all(abs(a - c) <= 1.5 for a, c in zip(got, real)), (many, size, got, real)
+            assert [after[i]["span"][:2] for i in after] == [list(size)] * many
+        app.close()
+
+
+def settings_come_in_without_measuring_or_fonts(browser, html):
+    app = Chrome(browser, html, state([tab(1), tab(2, url="floe:settings")]))
+    asks = "calls.filter(c => c.font).map(c => c.font)"
+    app.js("""window.read = []; for (const [k, on] of [['scrollHeight', Element], ['clientHeight', Element], ['scrollWidth', Element],
+        ['offsetTop', HTMLElement], ['offsetHeight', HTMLElement]]) {
+      const was = Object.getOwnPropertyDescriptor(on.prototype, k);
+      Object.defineProperty(on.prototype, k, { ...was, get() { if (settings.contains(this)) read.push(k); return was.get.call(this) } }) }""")
+    current = "settings.querySelector('.toc [aria-current=true]').dataset.to"
+    for _ in range(2):
+        app.js("read.length = 0")
+        app.js("s => window.render(s)", state([tab(1), tab(2, url="floe:settings")], active=2))
+        assert app.js("settings.isConnected") and app.js("read") == [], app.js("read")
+        app.until("floeCurve.resting")
+        assert app.js(asks) == []
+        assert app.js(current) == "look", app.js(current)
+        # It starts at the top again, wherever it was left.
+        app.js("settings.scrollTop = 1e5")
+        app.until(f"{current} !== 'look'")
+        app.render(state([tab(1), tab(2, url="floe:settings")]))
+        app.until("!settings.isConnected")
+    app.render(state([tab(1), tab(2, url="floe:settings")], active=2))
+    # The keyboard gets there as well as the pointer.
+    app.js("settings.querySelector('[data-row=font] .line').focus()")
+    assert app.js(asks) == ["work", "book", "pencil"]
+    app.page.locator("[data-row=font] .line").hover()
+    assert len(app.js(asks)) == 3
+    app.close()
+
+
+def folding_leaves_the_words_of_a_row_alone(browser, html):
+    tabs = [tab(i, 9001) for i in range(1, 60)] + [tab(60), tab(61)]
+    app = Chrome(browser, html, state(tabs, [folder(9001)], active=60))
+    app.js("""window.told = 0; new MutationObserver(all => { told += all.filter(m => m.target.closest('.tab')).length })
+      .observe(tabList, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['title', 'aria-current', 'aria-label', 'aria-busy', 'class'] })""")
+    app.render(state(tabs, [folder(9001, open=False)], active=60))
+    assert app.js("told") == 0
+    # And what is new is still said.
+    tabs[0] = tabs[0] | {"title": "Another name"}
+    app.render(state(tabs, [folder(9001) | {"name": "Else"}], active=61))
+    assert app.js("cells.get(1).label.textContent") == "Another name"
+    assert app.js("cells.get(2).select.getAttribute('aria-description')") == "In folder Else"
+    assert app.js("[60, 61].map(id => cells.get(id).select.getAttribute('aria-current'))") == ["false", "true"]
+    app.close()
+
+
 TESTS = [notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,
          a_dragged_tab_lands_where_it_always_did, of_two_places_in_one_spot_the_first_is_taken,
-         dragging_keeps_up_with_the_pointer]
+         dragging_keeps_up_with_the_pointer, every_row_of_a_long_menu_can_be_read,
+         the_view_is_still_there_for_the_next_new_tab, the_view_is_painted_between_frames,
+         the_view_is_painted_once_after_a_resize, folding_only_moves_what_can_be_seen,
+         a_page_says_how_it_follows_the_window, settings_come_in_without_measuring_or_fonts,
+         folding_leaves_the_words_of_a_row_alone]
 
 
 def run(name):

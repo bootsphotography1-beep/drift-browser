@@ -402,9 +402,9 @@ def verify(app):
     ]
     assert all(abs(a - b) <= 0.1 for a, b in zip(actual, expected)), (actual, expected)
     assert app.js(
-        "Object.keys(LUCIDE).length===45 && !$('scenery').dataset.phase"
+        "Object.keys(LUCIDE).length===45 && !scenic"
     )
-    print("PASS sidebar 24 dimensions, 45 icons and scenery cleared", actual)
+    print("PASS sidebar 24 dimensions, 45 icons and no scenery", actual)
 
 
 def stress(app, url, rounds, soak):
@@ -1214,7 +1214,7 @@ def ui(exe, url):
                 + """;document.querySelector(".start form").requestSubmit()"""
             )
             app.check(
-                "active().title==='Local fixture' && !scenic && !$('scenery').dataset.phase"
+                "active().title==='Local fixture' && !scenic"
             )
             app.check("fadeLog.includes(.48)")
             j('$("toggle").click()')
@@ -1305,7 +1305,7 @@ def craft(exe, url):
               return [l.length,x(n=>n.children[0].getBoundingClientRect().x),x(n=>n.children[1].getBoundingClientRect().x),
                 x(n=>n.children[2].getBoundingClientRect().right),x(n=>n.offsetHeight)]})()"""
             rows = j(columns)
-            assert rows[0] == 14 and all(len(v) == 1 for v in rows[1:]), rows
+            assert rows[0] == 15 and all(len(v) == 1 for v in rows[1:]), rows
             title = """(()=>{const h=settings.querySelector('h1').getBoundingClientRect(),p=settings.getBoundingClientRect();
               return h.top-p.top>=20 && document.elementFromPoint(h.x+20,h.y+h.height/2)===settings.querySelector('h1')})()"""
             assert j(title)
@@ -3396,8 +3396,10 @@ def scenery(exe, url):
             app.check("$('scenery').classList.contains('living')")
             print("PASS a still picture with reduced motion")
 
-            j(f"send({{go:{json.dumps(url)}}})")
+            # It stays painted for the next new tab, and is given back after a while.
+            j(f"sky.keep=2000;send({{go:{json.dumps(url)}}})")
             app.check("active().title==='Local fixture' && !scenic")
+            assert j("!!$('scenery').dataset.phase && document.querySelector('.sky-land').width>0")
             app.check(
                 "!$('scenery').dataset.phase && !$('scenery').classList.contains('living') && "
                 "[...$('scenery').querySelectorAll('canvas')].every(c=>!c.width&&!c.height)"
@@ -3410,6 +3412,8 @@ def scenery(exe, url):
             assert j("frames_") == 0
             j("send('new')")
             app.check("scenic && $('scenery').dataset.phase==='night'")
+            # It moves while the layers are still being painted. Count one second.
+            j("frames_=0")
             time.sleep(1)
             drawn = j("frames_")
             assert 15 < drawn < 45, drawn

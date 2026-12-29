@@ -366,6 +366,8 @@ body:not(.top) #scroll {
   border-radius: 8px;
   height: 36px;
   min-width: 0;
+  /* A row that is out of sight costs nothing while a long list moves. */
+  content-visibility: auto;
   transition: background-color 140ms var(--ease-s);
 }
 .tab.active {

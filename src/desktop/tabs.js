@@ -371,6 +371,11 @@ function makeCell(id) {
 }
 const LATE = 12000; // a page that takes longer is not about to arrive
 function fillCell(c, tab, active = state.active, ws = state) {
+  // Folding a folder says nothing new about a thousand tabs.
+  const known = [tab.title, tab.url, tab.icon, tab.loading, tab.asleep, tab.pinned, tab.id === active,
+    paned(tab.id, ws), ws.folders.find((f) => f.id === tab.folder)?.name, iconNow()].join("\n");
+  if (c.known === known) return void (c.tab = tab);
+  c.known = known;
   const host = hostOf(tab.url),
     title = tab.url === "about:blank" ? "New tab" : tab.title || host,
     on = tab.id === active,
@@ -588,6 +593,7 @@ function rearrange(next) {
     from = next && state.tabs.find((t) => t.id === next.id)?.folder;
   for (const [id, c] of cells) {
     c.n.classList.toggle("paned", blockOf.has(id));
+    c.known = null;
     c.grid = tiles.has(id);
   }
   for (const [id, c] of movers()) if (was.has(id) && geometry.has(id)) glideFrom(c, was.get(id), geometry.get(id), "menu");
@@ -774,6 +780,37 @@ function placeNear(id, x, y, left) {
   return best?.how;
 }
 
+/* Most of a long list is out of sight. While it moves, only the rows that are or
+   were near the part that shows are drawn. The others wait in `stale` until all is
+   at rest, and then some of them are drawn in every frame. */
+const NEAR = 240, // how far beyond the edge a row is still drawn
+  SLICE = 80,
+  stale = new Set(),
+  sight = { top: 0, high: 0 }; // kept, because asking for it lays out the page
+let catching = false,
+  catcher = 0;
+function catchUp() {
+  catcher = 0;
+  if (stale.size && floeCurve.resting) {
+    catching = tabDirty = true;
+    drawNow();
+    catching = false;
+  }
+  if (stale.size && !catcher) catcher = requestAnimationFrame(catchUp);
+}
+$("scroll").addEventListener("scroll", (e) => {
+  sight.top = e.target.scrollTop;
+  if (!stale.size) return;
+  tabDirty = true;
+  drawNow();
+}, { passive: true });
+new ResizeObserver(([{ contentRect }]) => {
+  sight.high = contentRect.height;
+  if (!stale.size) return;
+  tabDirty = true;
+  drawLater();
+}).observe($("scroll"));
+
 let listKey = "",
   listSpace,
   geometry;
@@ -826,6 +863,7 @@ function renderTabs() {
     if (keep.has(id)) continue;
     if (naming?.id === id) naming.end(false);
     (c.folder ? heads : cells).delete(id);
+    stale.delete(c);
     folds.delete(id);
     clearTimeout(c.late);
     if (swap) c.n.remove();
@@ -991,9 +1029,22 @@ function drawTabs(p, wide, side) {
     put(h.hint, { opacity: g.empty ? f : 0, visibility: g.empty && f ? "visible" : "hidden" });
   };
   for (const [id, h] of heads) if (geometry.has(id)) paintHead(h, geometry.get(id));
+  // A row that was drawn in sight has to leave it as well.
+  const from = sight.top - NEAR - 38,
+    to = sight.top + sight.high + NEAR,
+    near = (y) => y > from && y < to;
+  let spare = SLICE;
   for (const [id, c] of cells) {
-    const g = geometry.get(id),
-      r = g && paintCell(c, g);
+    const g = geometry.get(id);
+    if (!g) continue;
+    const y = g.y + c.y.value;
+    if (!top && sight.high && c.drawnAt !== undefined && id !== state.active && !near(y) && !near(c.drawnAt)) {
+      if (!catching) stale.add(c);
+      if (!catching || !stale.has(c) || spare-- <= 0) continue;
+    }
+    stale.delete(c);
+    c.drawnAt = y;
+    const r = paintCell(c, g);
     if (r && id === state.active) {
       lit.at = { x: r.x + lit.x.value, y: r.y + lit.y.value, w: r.w + lit.w.value };
       const tall = Math.max(0,(!top && c.grid ? 44 : 36)+lit.bottom.value-lit.y.value),
@@ -1006,6 +1057,7 @@ function drawTabs(p, wide, side) {
       });
     }
   }
+  if (stale.size && !catcher) catcher = requestAnimationFrame(catchUp);
   if (!cells.has(state.active)) put(lit.n, { opacity: 0 });
   for (const c of goners) (c.folder ? paintHead : paintCell)(c, c.last);
   for (const card of cards) {

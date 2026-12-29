@@ -294,13 +294,17 @@ settings.addEventListener("keydown", (e) => {
 /* The marker follows the page. The line it looks at moves from the top of the
    window to the bottom, so the last short section gets its turn too. */
 let chosenPart = -1e4;
-function here(id) {
+function markPart(id) {
   const tabs = [...settings.querySelectorAll(".toc button:not([hidden])")],
-    i = Math.max(0, tabs.findIndex((b) => b.dataset.to === id));
+    i = Math.max(0, tabs.findIndex((b) => b.dataset.to === id)),
+    list = settings.querySelector(".toc");
   tabs.forEach((b, k) => b.setAttribute("aria-current", k === i));
-  const list = settings.querySelector(".toc"),
-    tab = tabs[i];
   list.style.setProperty("--i", i);
+  return [list, tabs[i]];
+}
+const atTop = () => markPart(settings.querySelector("section:not([hidden])")?.dataset.section);
+function here(id) {
+  const [list, tab] = markPart(id);
   // In a narrow window the list is a strip that may be longer than the page.
   if (list.scrollWidth > list.clientWidth) list.scrollLeft = tab.offsetLeft - (list.clientWidth - tab.offsetWidth) / 2;
 }
@@ -316,6 +320,13 @@ settings.addEventListener("focusin", (e) => {
   if (part && settings.scrollHeight <= settings.clientHeight + 1) here(part.dataset.section);
 });
 here(SECTIONS[0][0]);
+
+// Only the choices of a font are set in it. They come when somebody goes near.
+{
+  const row = settings.querySelector("[data-row=font]"),
+    ask = () => ["work", "book", "pencil"].forEach(needFont);
+  for (const near of ["pointerenter", "focusin"]) row.addEventListener(near, ask, { once: true });
+}
 
 /* ---------- current values ---------- */
 // A new value comes into focus where the old one was.

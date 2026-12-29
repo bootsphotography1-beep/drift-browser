@@ -97,8 +97,11 @@ const menus = (() => {
     });
     // The rows nearest to where it began come first.
     const up = from.y > tall / 2;
+    // Each row starts a little later than the one before. A long menu shares the
+    // same time between more of them, or its last rows would never get there.
+    const lag = Math.min(0.07, 0.5 / Math.max(1, rows.length - 1));
     rows.forEach((r, i) => {
-      const o = clamp(t * 2.4 - 0.9 - (up ? rows.length - 1 - i : i) * 0.07);
+      const o = clamp(t * 2.4 - 0.9 - (up ? rows.length - 1 - i : i) * lag);
       put(r, { opacity: o, transform: o < 1 ? `translateY(${((1 - o) * (up ? 6 : -6)).toFixed(2)}px)` : "" });
     });
     put(ls.firstChild, { opacity: act < 0 ? 0 : clamp(t * 2 - 1) });
