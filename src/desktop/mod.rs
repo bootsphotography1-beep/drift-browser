@@ -10,6 +10,9 @@ mod windows;
 use windows as platform;
 
 mod canvas;
+#[cfg(any(test, target_os = "macos"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod demo;
 #[cfg(target_os = "macos")]
 mod dialogs;
 mod downloads;
@@ -282,6 +285,11 @@ enum Command {
     Split,
     Workspace(u64),
     AddWorkspace(String, Option<String>),
+    /// The containers picked in the tour, by name and color. None is opened.
+    SeedContainers(Vec<(String, String)>),
+    /// Show how a sign-in with Safari goes, on a page that floe keeps for it.
+    #[cfg(target_os = "macos")]
+    SignInDemo,
     Go(String),
     Suggest(u64, u64, TabId, bool, String),
     Back,
@@ -351,6 +359,36 @@ enum Command {
     Slab([f64; 6]),
     Font(Font),
     Media(TabId, Media),
+}
+
+impl Command {
+    /// Whether the chrome may ask for this while the tour covers the window.
+    fn in_setup(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if matches!(self, Self::SignInDemo) {
+            return true;
+        }
+        matches!(
+            self,
+            Self::Layout(_)
+                | Self::DetectBrowsers
+                | Self::Import(_, import::Source::Browser { .. })
+                | Self::Init
+                | Self::DarkMode(_)
+                | Self::Go(_)
+                | Self::Preferences(_)
+                | Self::Choose(..)
+                | Self::SeedContainers(_)
+                | Self::Glass(_)
+                | Self::Edge(_)
+                | Self::Font(_)
+                | Self::Move
+                | Self::Resize(_)
+                | Self::Minimize
+                | Self::Maximize
+                | Self::CloseWindow
+        )
+    }
 }
 
 /// A picture of one's own as the background. Pages never send these.
@@ -473,6 +511,9 @@ enum Event {
     /// How far the way back from Safari with this number has come.
     #[cfg(target_os = "macos")]
     Trip(u64, trip::Step),
+    /// The window of Safari that the tour showed has closed.
+    #[cfg(target_os = "macos")]
+    DemoShut,
     /// Where the offer over this page may hang.
     #[cfg(target_os = "macos")]
     Anchor(TabId, offer::Hint),
@@ -887,6 +928,9 @@ struct Shell {
     /// Where the last sign-in from Safari went.
     #[cfg(target_os = "macos")]
     brought: Option<trip::Brought>,
+    /// The sign-in that the tour shows, and the page in it.
+    #[cfg(target_os = "macos")]
+    demo: Option<(sheet::Sheet, demo::Door)>,
     /// The paper of floe is a dark one.
     #[cfg(target_os = "macos")]
     dark: bool,
@@ -2096,27 +2140,7 @@ impl Shell {
             }
             return Ok(());
         }
-        if self.setup
-            && !matches!(
-                command,
-                Command::Layout(_)
-                    | Command::DetectBrowsers
-                    | Command::Import(_, import::Source::Browser { .. })
-                    | Command::Init
-                    | Command::DarkMode(_)
-                    | Command::Go(_)
-                    | Command::Preferences(_)
-                    | Command::Choose(..)
-                    | Command::Glass(_)
-                    | Command::Edge(_)
-                    | Command::Font(_)
-                    | Command::Move
-                    | Command::Resize(_)
-                    | Command::Minimize
-                    | Command::Maximize
-                    | Command::CloseWindow
-            )
-        {
+        if self.setup && !command.in_setup() {
             return Ok(());
         }
         let active = self.model.current().active;
@@ -2366,6 +2390,10 @@ impl Shell {
                 self.adopt(prefs)?;
                 if self.setup && prefs.onboarded {
                     self.setup = false;
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.demo = None;
+                    }
                     if self.model.tab(active).is_some_and(|t| t.url == SETTINGS) {
                         self.model.new_tab(BLANK.into());
                     }
@@ -2740,6 +2768,24 @@ impl Shell {
                     self.sync()?;
                 }
             }
+            Command::SeedContainers(wanted) => {
+                if platform::containers(&self.chrome) && self.model.seed(wanted) {
+                    self.sync()?;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Command::SignInDemo => {
+                if self.setup {
+                    let proxy = self.proxy.clone();
+                    self.demo = demo::open().ok().and_then(|(url, door)| {
+                        let shut = move || proxy.send(Event::DemoShut);
+                        Some((sheet::open(&self.window, &url, shut)?, door))
+                    });
+                    let now = if self.demo.is_some() { "open" } else { "none" };
+                    self.chrome
+                        .evaluate_script(&format!("window.signInDemo('{now}')"))?;
+                }
+            }
         }
         Ok(())
     }
@@ -2926,6 +2972,12 @@ impl Shell {
             Event::PasskeyAgain(id) => return self.wanted_again(id),
             #[cfg(target_os = "macos")]
             Event::Anchor(id, hint) => return self.anchor(id, hint),
+            #[cfg(target_os = "macos")]
+            Event::DemoShut => {
+                self.demo = None;
+                self.chrome.evaluate_script("window.signInDemo('shut')")?;
+                return Ok(());
+            }
             #[cfg(target_os = "macos")]
             Event::Offer(id, choice) => {
                 return match choice {
@@ -3342,6 +3394,8 @@ fn new_shell(
         trip: None,
         #[cfg(target_os = "macos")]
         brought: None,
+        #[cfg(target_os = "macos")]
+        demo: None,
         #[cfg(target_os = "macos")]
         dark: false,
         menu: None,
@@ -3790,6 +3844,23 @@ mod tests {
     }
 
     #[test]
+    fn the_tour_may_send_what_it_needs_and_no_more() {
+        let read = |sent: &str| serde_json::from_str::<Command>(sent).unwrap();
+        for sent in [
+            r#""init""#,
+            r#""detectBrowsers""#,
+            r#"{"seedContainers":[["Work","rust"]]}"#,
+            #[cfg(target_os = "macos")]
+            r#""signInDemo""#,
+        ] {
+            assert!(read(sent).in_setup(), "{sent}");
+        }
+        for sent in [r#""new""#, r#"{"close":1}"#, r#"{"workspace":1}"#] {
+            assert!(!read(sent).in_setup(), "{sent}");
+        }
+    }
+
+    #[test]
     fn web_content_cannot_request_commands() {
         for input in [
             r#""new""#,
@@ -3801,6 +3872,7 @@ mod tests {
             r#"{"shelve":[1,{"folder":3}]}"#,
             r#"{"removeSaved":1}"#,
             r#"{"undoRemoval":1}"#,
+            r#"{"seedContainers":[["Work","rust"]]}"#,
             r#"{"containerMenu":{"x":4,"y":9,"width":44,"height":18,"about":{"pane":1}}}"#,
             r#"{"media":[1,"toggle"]}"#,
         ] {
@@ -3815,6 +3887,8 @@ mod tests {
         for (sent, known) in [
             (r#"{"passkeys":true}"#, true),
             (r#"{"passkeys":false}"#, true),
+            (r#""signInDemo""#, true),
+            (r#"{"signInDemo":"https://example.org/"}"#, false),
             // Nothing in a web view can accept or close the offer.
             (r#"{"safari":4}"#, false),
             (r#"{"dismissPasskeys":4}"#, false),

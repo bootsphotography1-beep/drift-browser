@@ -273,7 +273,7 @@
     radial-gradient(circle at calc(var(--wx) + var(--wipe) * 0.416) calc(var(--wy) + var(--wipe) * -0.491), #000 calc(var(--wipe) * 0.38 - 26px), transparent calc(var(--wipe) * 0.38 + 12px)); mask-composite: add }
 
 @media (hover: hover) and (pointer: fine) {
-  .line:hover .value, .toc button:hover, .choice:hover, .set .tile:hover, .places :is(.add, .acts button):hover, .set .inks .opt:hover, #letter .opt:hover, .boxform .acts .cancel:hover { color: var(--ink) }
+  .line:hover .value, .toc button:hover, .choice:hover, .set .tile:hover, .places :is(.add, .acts button):hover, .set .inks .opt:hover, .boxform .acts .cancel:hover { color: var(--ink) }
   .line:hover .ic { color: var(--ink) }
   .opt:not([aria-checked=true]):hover .sw { transform: scale(.96) }
   .hues button:hover .dab { transform: none }

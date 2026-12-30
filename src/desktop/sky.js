@@ -563,7 +563,7 @@ const sky = (() => {
     const dt = Math.min(0.08, (now - last) / 1000) * pace.value;
     last = now;
     clock += dt;
-    if (!film.shut) draw(dt);
+    if (!tour.covers) draw(dt);
     next();
   }
   function run() {
@@ -710,17 +710,6 @@ const sky = (() => {
     },
     // Resolves when the country can be seen.
     ready,
-    // The same evening in small, for the windows drawn in the setup.
-    async postcard() {
-      await ready();
-      const w = 800,
-        h = Math.round((w * HIGH) / WIDE),
-        card = document.createElement("canvas");
-      card.width = w;
-      card.height = h;
-      picture(card.getContext("2d"), 0, 0, w, h);
-      return card.toDataURL("image/jpeg", 0.86);
-    },
     set calm(yes) {
       if (calm === yes) return;
       calm = yes;

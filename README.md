@@ -79,7 +79,7 @@ Start typing in the sidebar, New Tab or the command palette to find visited page
 
 ### Bring data into a container
 
-On the last setup screen, pick a detected profile and choose **Import** to bring over its available bookmarks and history, or continue without importing. For individual choices, switch to the destination container and open **Settings → Import**. Select a profile, choose bookmarks or history, then choose **Import selected**.
+In the tour, pick a detected profile and choose **Import** to bring over its available bookmarks and history, or start fresh. For individual choices, switch to the destination container and open **Settings → Import**. Select a profile, choose bookmarks or history, then choose **Import selected**.
 
 floe checks Chrome (including Beta and Canary), Chromium, Safari, Arc, Brave, Edge, Firefox, Zen, Vivaldi, Opera and Opera GX. It also checks Orion and Dia for Chromium-format profiles. Arc’s saved sidebar appears separately when available. floe reads SQLite data from bounded copies in memory. If the source keeps changing or denies access, close it and scan again. For Safari on macOS, allow floe under **System Settings → Privacy & Security → Full Disk Access** and reopen floe, or choose an exported bookmarks HTML file.
 
@@ -89,11 +89,13 @@ Bookmarks become sleeping tabs in a collapsed **Imported bookmarks** folder. The
 
 **Settings → Passwords** lets you search, reveal, copy, edit or delete saved logins after device verification. When editing a username, leave the new password blank to keep the current one. The site stays fixed. Select an account on a matching login page to fill it. If signing in redirects you to another site, check the address in the save or update prompt. It shows the site where you submitted the password.
 
-### Setup and browsing
+### The tour and browsing
 
-Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a short film leads into setup. In the film, a brush writes floe, the word gives way to 流氷, and the camera flies through it to a landscape that follows the time of day. Skip it at any time, or watch it again from **Replay setup** in Settings.
+Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a tour of five short steps leads into the browser. Take it again from **Replay the tour** in Settings.
 
-Setup asks for one of the four places below, one of six Japanese inks, Side or Top tabs and how clear the glass is. The scenery beside the card shows each choice at once, and one question fades out before the next fades in. The last page is a search field that opens whatever you type. Everything else is in Settings: light, dark or system appearance, the font (the system's own, Work Sans, Literata or Klee One), frosted glass or solid paper, how clear the glass is, and the search engine (Google, Bing, DuckDuckGo or Brave). With side tabs, the sidebar can float over the page, which keeps the viewport still, or make room for itself. The answer to “Heard about floe” is optional and stays on this device.
+One brushstroke runs through the whole tour, and each step is a part of the same painting. It starts heavy and wet. Three other lines join it where you can bring bookmarks and history from another browser. It parts into the colors of your containers, and the line of the container in front thickens as you swipe the small window. It turns dry and warm where you pick light, dark or system appearance, and the painting goes from dawn to sunset with it. At the end it closes around the sun, once you have tried the sign-in demo: Windows Hello on Windows, Safari's own sign-in window on a Mac. The demo says that it is one, signs nothing in and never asks for a face, a finger or a PIN. Nothing is imported or created unless you pick it, and **Skip the tour** leaves at once.
+
+Everything else is in Settings: the four places below, six Japanese inks, Side or Top tabs, the font (the system's own, Work Sans, Literata or Klee One), frosted glass or solid paper, how clear the glass is, and the search engine (Google, Bing, DuckDuckGo or Brave). With side tabs, the sidebar can float over the page, which keeps the viewport still, or make room for itself. The answer to “Heard about floe” is optional and stays on this device.
 
 A new tab looks out on one of four places that follow the time of day: Sakura, Bamboo Mist, Alpine Snow or Coastal Tide. The scenery leans a little with the pointer, and rests when the window is hidden or loses the focus, or when the system asks for reduced motion. Choose a place in Settings, or add a picture of your own, which stays on this device. The mark in front of “New tab” follows the place, and can be set by itself or hidden.
 
@@ -115,7 +117,7 @@ Passkeys use Windows Hello on Windows. On macOS they need [Apple's browser entit
 
 The [official source](assets/floe-logo-source.png) supplies the brush mark, wave and lettering. The app icons follow the system appearance. The repository includes the generated files. To regenerate the original PNGs and native icons after an artwork change, install Pillow and NumPy in a Python environment and run `python3 tools/brand.py`.
 
-Tabs, menus, the address bar and Settings use the system's typeface: SF Pro on macOS, Segoe UI on Windows. floe does not ship SF Pro, whose license does not allow that. The offline interface includes Latin subsets of Junicode (the setup pages), a Shippori Mincho subset for the kanji, and Latin subsets of Work Sans, Literata and Klee One for the Font setting. The icons of the three starter sites in `assets/sites/` belong to their owners. The [font folder](assets/fonts/) contains their SIL Open Font Licenses.
+Tabs, menus, the address bar and Settings use the system's typeface: SF Pro on macOS, Segoe UI on Windows. floe does not ship SF Pro, whose license does not allow that. The offline interface includes Latin subsets of Junicode (the tour and headings), a Shippori Mincho subset for the kanji, and Latin subsets of Work Sans, Literata and Klee One for the Font setting. The icons of the three starter sites in `assets/sites/` belong to their owners. The [font folder](assets/fonts/) contains their SIL Open Font Licenses.
 
 ## License
 

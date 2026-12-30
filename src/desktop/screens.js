@@ -31,22 +31,13 @@ const inkTiles = () =>
     ),
   );
 const ENGINES = { google: "Google", bing: "Bing", duckduckgo: "DuckDuckGo", brave: "Brave" };
-// The film hands off directly to the interactive letter.
-let run = 0;
-async function setup(on) {
-  const generation = ++run;
-  document.body.classList.toggle("setting-up",on);
-  $("bar").inert = sidebar.inert = on;
-  if (!on) {
-    hideLetter();
-    film.close();
-    return;
-  }
+// The tour lies over the whole window, so nothing under it can be reached.
+function setup(on) {
+  document.body.classList.toggle("setting-up", on);
+  $("bar").inert = sidebar.inert = panes.inert = on;
+  if (!on) return tour.hide();
   clearViews();
-  if (reduced()) film.still();
-  else await film.play();
-  if (generation !== run || !state.setup) return;
-  showLetter();
+  tour.show();
 }
 function claritySlider() {
   return `<div class="clarity"><input type="range" min="0" max="100" aria-label="Glass clarity">
@@ -97,14 +88,14 @@ function updateChoices() {
     search: prefs.search,
     heard: prefs.heard_from,
   };
-  for (const view of [settings, letterUI.node]) {
+  for (const view of [settings, tour.node]) {
     const slider = view?.querySelector(".clarity input");
     if (slider) {
       slider.value = clarity;
       slider.disabled = !glass;
       slider.setAttribute("aria-valuetext", clarityLabel(clarity));
     }
-    for (const g of view?.querySelectorAll("[role=radiogroup]:not(.hues)") || []) {
+    for (const g of view?.querySelectorAll("[role=radiogroup]:not(.hues,.from)") || []) {
       const all = [...g.children],
         on = all.findIndex((r) => selected[r.dataset.k] === r.dataset.v);
       all.forEach((r, i) => {
@@ -114,7 +105,6 @@ function updateChoices() {
       g.style.setProperty("--i", on);
     }
   }
-  letterUI.sync();
   widgets.sync();
   showValues(selected);
 }
@@ -157,23 +147,21 @@ function wireChoices(view) {
     surfaces = null;
     previewClarity = null;
   }
-  slider.oninput = () => {
-    surfaces ??= state.setup
-      ? view.querySelectorAll(".sheet > .ice")
-      : document.querySelectorAll(".mat, #surface, .pane.sheet, .set .row, .start .ice, .slab .ice, .lit, .card, #field, #dock .slide");
+  if (slider) slider.oninput = () => {
+    surfaces ??= document.querySelectorAll(".mat, #surface, .pane.sheet, .set .row, .start .ice, .slab .ice, .lit, .card, #field, #dock .slide");
     previewClarity = slider.valueAsNumber;
     slider.setAttribute("aria-valuetext", clarityLabel(previewClarity));
     for (const surface of surfaces) paintClarity(previewClarity, surface);
   };
   // A drag returning to its initial value fires no change event.
-  slider.addEventListener("pointerup", () => {
+  slider?.addEventListener("pointerup", () => {
     if (slider.valueAsNumber === prefs.clarity) endPreview();
   });
-  slider.onpointercancel = () => {
+  if (slider) slider.onpointercancel = () => {
     endPreview();
     updateChoices();
   };
-  slider.onchange = () => {
+  if (slider) slider.onchange = () => {
     endPreview();
     choose("clarity", slider.valueAsNumber);
   };
@@ -209,23 +197,12 @@ function startPage(id) {
   if (!state.setup) widgets.mount(page, form);
   return page;
 }
-/* A new tab brings in its slab. After the setup the slab is already there, and
-   only glides from the middle of the window to the middle of the page. */
-let handoff = null;
+// A new tab brings in its slab.
 function arrive(page, quietly) {
   const form = page.querySelector("form"),
-    inside = [...form.children].slice(1),
-    from = handoff,
-    easing = floeCurve.CSS;
-  handoff = null;
+    inside = [...form.children].slice(1);
   if (reduced()) return page.animate({ opacity: [0, 1] }, FADE);
-  if (from) return queueMicrotask(() => { // the pane gets its place later in this turn
-    const to = form.getBoundingClientRect(),
-      x = from.x + from.width / 2 - to.x - to.width / 2,
-      y = from.y + from.height / 2 - to.y - to.height / 2;
-    form.animate([{ transform: `translate(${x}px,${y}px) scale(${from.width / to.width},1)` }, { transform: "none" }], { duration: 820, easing, fill: "backwards" });
-  });
-  const time = { duration: quietly ? 760 : 420, delay: quietly ? 120 : 50, easing, fill: "backwards" };
+  const time = { duration: quietly ? 760 : 420, delay: quietly ? 120 : 50, easing: floeCurve.CSS, fill: "backwards" };
   form.animate([{ "--on": 0, transform: "translateY(10px) scale(.955,.9)" }, { "--on": 1, transform: "none" }], time);
   for (const n of inside) n.animate({ opacity: [0, 0, 1] }, time);
 }

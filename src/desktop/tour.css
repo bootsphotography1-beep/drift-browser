@@ -1,0 +1,800 @@
+/* The tour. The words stand on bare paper at the side and the painting has the
+   rest of the window. Everything in the column keeps its place from the first step
+   to the last: the heading, a list of up to four rows, and the way back and on.
+
+   Corners are concentric. A row has 16 px, and what lies 10 px inside it has 6. */
+#tour {
+  --w: min(400px, calc(100vw - 40px));
+  --x: clamp(20px, 6vw, 96px);
+  --row: clamp(46px, calc((100vh - 268px) / 4), 64px);
+  --list: calc(4 * var(--row));
+  --h: calc(var(--list) + 188px);
+  --y: max(44px, calc(50vh - var(--h) / 2));
+  --line: color-mix(in srgb, var(--ink) 14%, transparent);
+  --slab: color-mix(in srgb, var(--ink) 7%, transparent);
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: clip;
+  outline: 0;
+  background: var(--canvas);
+  color: var(--ink);
+}
+/* The words change with the paper under them, and at the same pace. */
+#tour,
+.setting-up #controls {
+  transition: --canvas 1.5s var(--s), --raised 1.5s var(--s), --ink 1.5s var(--s), --muted 1.5s var(--s), --accent 1.5s var(--s), --wordmark 1.5s var(--s), --control 1.5s var(--s), --shadow 1.5s var(--s), --hover 1.5s var(--s);
+}
+#tour .dab path,
+#tour .sun {
+  transition: fill 1.5s var(--s);
+}
+#tour > canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+#tour.leaving {
+  background: none;
+}
+/* Where the painting cannot be made, a plain stroke lies on plain paper. */
+#tour.plain > canvas,
+#tour:not(.plain) .streak {
+  display: none;
+}
+#tour .streak {
+  position: absolute;
+  left: calc(var(--x) + var(--w) + 24px);
+  right: 0;
+  bottom: 30%;
+  width: calc(100vw - var(--x) - var(--w) - 24px);
+  height: 34px;
+  fill: var(--ink);
+}
+#tour .hold {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 44px;
+}
+
+/* ---------- the column ---------- */
+#tour .col {
+  position: absolute;
+  inset: var(--y) auto auto var(--x);
+  display: block;
+  width: var(--w);
+  height: var(--h);
+  padding: 0;
+  overflow: visible;
+}
+#tour .pg {
+  position: absolute;
+  inset: 0 0 auto;
+}
+#tour h1 {
+  height: 104px;
+  margin: 0;
+  font-size: 38px;
+  line-height: 42px;
+  white-space: nowrap;
+  color: var(--ink);
+}
+#tour h1 span {
+  display: block;
+}
+#tour h1 .two {
+  color: var(--muted);
+}
+#tour .pick {
+  position: relative;
+  height: var(--list);
+}
+#tour .about {
+  max-width: 34ch;
+  font: var(--fw) 16px/25px var(--fu);
+  color: var(--muted);
+}
+#tour .about + .about {
+  margin-top: 6px;
+}
+
+/* ---------- rows ---------- */
+#tour .rows {
+  --n: 3;
+  --i: -1;
+  position: relative;
+  display: grid;
+  grid-auto-rows: var(--row);
+  max-height: 100%;
+  margin: 0 -10px;
+  padding: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  list-style: none;
+}
+/* One wash of ink lies under the answer, and glides to the next one. */
+#tour .rows:not(.sides)::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--row);
+  border-radius: 16px;
+  background: var(--slab);
+  transform: translateY(calc(max(var(--i), 0) * 100%));
+  transition: transform 0.42s var(--s);
+}
+#tour .opt {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 16px 0 12px;
+  border-radius: 16px;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+}
+#tour .rows .opt:active {
+  transform: none;
+}
+#tour .pic {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+}
+#tour .pic svg {
+  width: 18px;
+  height: 18px;
+}
+#tour .pic .dab {
+  width: 22px;
+  height: 22px;
+}
+#tour .says {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+#tour .says > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#tour .says b {
+  font: var(--fw-on) 15px/20px var(--fu);
+}
+#tour .says small {
+  font: var(--fw) 13px/18px var(--fu);
+  color: var(--muted);
+}
+#tour .opt > .ck {
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+}
+#tour .opt:disabled {
+  opacity: 0.5;
+}
+/* A side that is not wanted is only outlined, like a drop that is still to fall. */
+#tour .sides .dab {
+  overflow: visible;
+}
+#tour .sides .dab path {
+  transform-origin: 12px 12px;
+  transition: fill 1.5s var(--s), transform 0.32s var(--s), opacity 0.32s var(--s);
+}
+#tour .sides [aria-checked="false"] .dab path {
+  transform: scale(0.42);
+  opacity: 0.55;
+}
+#tour .sides [aria-disabled] {
+  cursor: default;
+}
+#tour .sides [aria-disabled] > .ck {
+  color: var(--muted);
+}
+
+/* The sun over the horizon, under it, and half way. */
+#tour .sun {
+  position: relative;
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: linear-gradient(#cfe0ee, #f8dcc6);
+}
+#tour .sun::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 6px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #f28468;
+}
+#tour .sun::after {
+  content: "";
+  position: absolute;
+  inset: 20px 0 0;
+  background: #6f86a8;
+}
+#tour .sun.dark {
+  background: linear-gradient(#33264f, #b8465a);
+}
+#tour .sun.dark::before {
+  top: 13px;
+  background: #ffb04c;
+}
+#tour .sun.dark::after {
+  background: #1b1430;
+}
+#tour .sun.system {
+  background: linear-gradient(100deg, #dbe3ea 50%, #5b2f58 50%);
+}
+#tour .sun.system::before {
+  top: 9px;
+  background: linear-gradient(100deg, #f28468 50%, #ffb04c 50%);
+}
+#tour .sun.system::after {
+  background: linear-gradient(100deg, #6f86a8 50%, #1b1430 50%);
+}
+
+/* The way of a sign-in, one step after another. */
+#tour .ways .no {
+  font: 400 22px/28px var(--fd), serif;
+  color: var(--muted);
+}
+#tour .ways :is(.on, .been) .no {
+  color: var(--ink);
+}
+#tour .ways .been .ck path {
+  stroke-dashoffset: 0;
+}
+#tour .try {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: var(--row);
+}
+#tour .play {
+  position: relative;
+  flex: none;
+  height: 36px;
+  margin-left: -10px;
+  padding: 0 14px;
+  border-radius: 12px;
+  color: var(--ink);
+  font-size: 14px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+#tour .heard {
+  position: relative;
+  min-width: 0;
+  font: var(--fw) 13px/18px var(--fu);
+  color: var(--muted);
+}
+#tour .from + .heard {
+  margin-top: 8px;
+}
+
+/* ---------- the way back and on ---------- */
+#tour footer {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  height: 44px;
+}
+#tour .back {
+  position: relative;
+  justify-self: start;
+  height: 44px;
+  margin-left: -10px;
+  padding: 0 10px;
+  border-radius: 14px;
+  white-space: nowrap;
+}
+#tour .next {
+  position: relative;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px 0 18px;
+  border-radius: 14px;
+  background: var(--ink);
+  box-shadow: none;
+  color: var(--canvas);
+  white-space: nowrap;
+}
+#tour .next kbd {
+  margin: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  opacity: 0.72;
+}
+#tour .next[aria-disabled="true"] {
+  opacity: 0.6;
+}
+/* A short stroke for every step. */
+#tour .steps {
+  display: flex;
+  gap: 4px;
+}
+#tour .steps svg {
+  width: 15px;
+  height: 7px;
+}
+#tour .steps path {
+  fill: var(--ink);
+  opacity: 0.2;
+  transition: opacity 0.6s var(--s) 0.3s;
+}
+#tour .steps .on path {
+  opacity: 0.9;
+}
+
+/* ---------- on the painting ---------- */
+#tour .stand {
+  position: absolute;
+  inset: 0 0 0 calc(var(--x) + var(--w));
+  display: grid;
+  place-content: start center;
+  justify-items: center;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity 0.2s var(--s), transform 0.2s var(--s), visibility 0s 0.2s;
+}
+/* One window hangs over the lines that it moves. The other leaves the sun free,
+   for the ring that closes around it. */
+#tour .stand[data-for="containers"] {
+  padding-top: 15vh;
+}
+#tour .stand[data-for="signin"] {
+  padding-top: 60vh;
+}
+#tour .stand.on {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  /* It comes when the view has nearly stopped. */
+  transition: opacity 0.6s var(--s) 0.9s, transform 0.6s var(--s) 0.9s;
+}
+#tour .mini {
+  --in: 6px;
+  position: relative;
+  width: min(430px, calc(100vw - var(--x) - var(--w) - 64px));
+  height: min(270px, 38vh);
+  padding: var(--in);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--canvas) 95%, transparent);
+  box-shadow: 0 0 0 1px var(--line), 0 24px 48px -24px var(--shadow), 0 2px 6px var(--shadow);
+  pointer-events: auto;
+}
+#tour .stand[data-for="containers"] .mini {
+  display: grid;
+  grid-template-rows: 36px minmax(0, 1fr);
+  overflow: hidden;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#tour .mini.held {
+  cursor: grabbing;
+}
+#tour .names {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+}
+#tour .names button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px 0 8px;
+  border-radius: 12px;
+  font: var(--fw-on) 13px/18px var(--fu);
+  color: var(--muted);
+  transition: background-color 0.3s var(--s), color 0.3s var(--s);
+}
+#tour .names span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#tour .names .dab {
+  width: 11px;
+  height: 11px;
+}
+#tour .names [aria-selected="true"] {
+  background: var(--slab);
+  color: var(--ink);
+}
+#tour .lane {
+  display: flex;
+  min-width: 0;
+  margin: 0 calc(-1 * var(--in));
+  will-change: transform;
+}
+#tour .space {
+  flex: 0 0 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
+  gap: var(--in);
+  min-width: 0;
+  padding: 2px var(--in) 0;
+  border: 0;
+}
+#tour .tabs {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+}
+#tour .tabs > span {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 34px;
+  min-width: 0;
+  padding: 0 10px;
+  border-radius: 12px;
+  font: var(--fw) 13px/18px var(--fu);
+}
+#tour .tabs > span:first-child {
+  background: color-mix(in srgb, var(--box) 14%, transparent);
+  font-weight: var(--fw-on);
+}
+#tour .tabs i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--box);
+  opacity: 0.8;
+}
+#tour .tabs em {
+  overflow: hidden;
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#tour .sheet_ {
+  min-width: 0;
+  padding: 18px;
+  border-radius: 12px;
+  background: var(--raised);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--box) 22%, transparent);
+  overflow: hidden;
+}
+#tour .sheet_ b {
+  display: block;
+  margin-bottom: 14px;
+  font: 400 21px/24px var(--fd), serif;
+}
+#tour .sheet_ i {
+  display: block;
+  height: 6px;
+  margin-top: 9px;
+  border-radius: 3px;
+  background: var(--box);
+  opacity: 0.2;
+}
+#tour .sheet_ i:last-child {
+  width: 62%;
+}
+#tour .hint {
+  margin-top: 14px;
+  padding: 3px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--canvas) 80%, transparent);
+  font: var(--fw) 13px/18px var(--fu);
+  color: var(--ink);
+}
+
+/* ---------- the sign-in ---------- */
+#tour .visit {
+  display: grid;
+  grid-template-rows: 28px minmax(0, 1fr);
+  width: min(340px, calc(100vw - var(--x) - var(--w) - 64px));
+  height: min(236px, 36vh);
+}
+#tour .crumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 4px;
+  font: var(--fw) 12px/18px var(--fu);
+  color: var(--muted);
+}
+#tour .crumb i {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  background: var(--control);
+}
+#tour :is(.door, .inside) {
+  grid-area: 2 / 1;
+  display: grid;
+  place-content: center;
+  justify-items: stretch;
+  gap: 10px;
+  padding: 0 40px;
+  border-radius: 12px;
+  background: var(--raised);
+  transition: opacity 0.36s var(--s), visibility 0.36s var(--s);
+}
+#tour .hello {
+  margin-bottom: 6px;
+  font: 400 24px/28px var(--fd), serif;
+  text-align: center;
+}
+#tour .box {
+  padding: 8px 12px;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  font: var(--fw) 13px/18px var(--fu);
+  color: var(--muted);
+}
+#tour .press {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--canvas);
+  font: var(--fw-on) 13px/18px var(--fu);
+  text-align: center;
+  white-space: nowrap;
+  cursor: default;
+}
+#tour .inside {
+  justify-items: center;
+  opacity: 0;
+  visibility: hidden;
+}
+#tour .inside svg {
+  width: 44px;
+  height: 44px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#tour .inside path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+#tour .inside b {
+  font: 400 24px/28px var(--fd), serif;
+}
+#tour .visit.done .door {
+  opacity: 0;
+  visibility: hidden;
+}
+#tour .visit.done .inside {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0.16s;
+}
+#tour .visit.done .inside path {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 0.6s var(--s) 0.3s;
+}
+#tour .dim {
+  position: fixed;
+  inset: 0;
+  background: #0b1220;
+  opacity: 0;
+  transition: opacity 0.26s var(--s);
+}
+#tour .dim.on {
+  opacity: 0.36;
+  pointer-events: auto;
+}
+/* It has the build of a dialog of the system and none of its marks. It never shows
+   a face, a finger or a PIN, and says first of all what it is. */
+#tour .sheet {
+  position: absolute;
+  left: 50%;
+  top: 60%;
+  translate: 0;
+  transform: translate(-50%, -50%);
+  width: min(348px, calc(100vw - 32px));
+  padding: 24px;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line), 0 32px 64px -16px #0007;
+  pointer-events: auto;
+}
+#tour .sheet > svg {
+  width: 26px;
+  height: 26px;
+  margin-bottom: 14px;
+  color: var(--accent);
+}
+#tour .sheet > b {
+  display: block;
+  font: 600 18px/24px var(--fu);
+}
+#tour .sheet > p {
+  margin: 8px 0 22px;
+  font: var(--fw) 14px/20px var(--fu);
+  color: var(--muted);
+}
+#tour .demo {
+  position: absolute;
+  top: 24px;
+  right: 24px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--canvas);
+  font: 600 12px/18px var(--fu);
+}
+#tour .acts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+#tour .acts button {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  font: var(--fw-on) 14px/20px var(--fu);
+}
+#tour .acts .yes {
+  order: -1;
+  background: var(--ink);
+  color: var(--canvas);
+}
+#tour .sheet.mac {
+  padding: 20px;
+  border-radius: 24px;
+}
+#tour .sheet.mac .demo {
+  top: 20px;
+  right: 20px;
+}
+#tour .sheet.mac .acts button {
+  border-radius: 10px;
+}
+#tour .sheet.mac .yes {
+  order: 0;
+}
+
+/* The page puts the keyboard on the answer in use, which already shows it. A ring
+   appears once the keyboard moves. */
+#tour:not(.keys) :focus-visible {
+  outline: 0;
+}
+#tour.keys :is(.rows, .names) :focus-visible {
+  outline-offset: -2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  #tour .opt:is(button):not([aria-checked="true"], [aria-disabled]):hover {
+    background: color-mix(in srgb, var(--ink) 4%, transparent);
+  }
+  #tour .names button:not([aria-selected="true"]):hover,
+  #tour .play:hover {
+    background: color-mix(in srgb, var(--ink) 5%, transparent);
+    color: var(--ink);
+  }
+  #tour :is(.next, .yes):hover {
+    background: color-mix(in srgb, var(--ink) 88%, var(--canvas));
+  }
+}
+
+/* A narrow window has no room beside the words, so the painting is above them. */
+@media (max-width: 900px) {
+  #tour {
+    --x: calc(50vw - var(--w) / 2);
+    --y: max(40px, calc(100vh - var(--h) - 24px));
+  }
+  #tour .streak {
+    left: 0;
+    width: 100vw;
+    top: calc(var(--y) / 2);
+  }
+  #tour .stand[data-for] {
+    place-content: center;
+    inset: 0 0 auto;
+    height: var(--y);
+    padding: 24px 0 0;
+  }
+  #tour .mini,
+  #tour .visit {
+    width: min(360px, calc(100vw - 48px));
+    height: min(230px, calc(var(--y) - 64px));
+  }
+  #tour .hint,
+  #tour .next kbd {
+    display: none;
+  }
+  #tour .door {
+    gap: 7px;
+  }
+  /* The sheet is as important as before, and has the whole window. */
+  #tour .sheet {
+    position: fixed;
+    top: 50%;
+  }
+}
+/* Too low for a small window above the words. The words are enough. */
+@media (max-width: 900px) and (max-height: 640px) {
+  #tour .mini {
+    display: none;
+  }
+}
+@media (max-height: 460px) {
+  #tour {
+    --h: calc(100vh - 56px);
+    --y: 40px;
+    --list: calc(100vh - 176px);
+    --row: max(36px, calc((100vh - 176px) / 4));
+  }
+  #tour h1 {
+    height: 64px;
+    font-size: 24px;
+    line-height: 28px;
+  }
+  #tour .pick {
+    overflow: hidden auto;
+  }
+  #tour .says small {
+    display: none;
+  }
+  /* There is no place beside the words or above them, so it is only a tint. */
+  #tour:not(.leaving) > canvas {
+    opacity: 0.2;
+  }
+}
+@media (min-width: 901px) and (max-height: 460px) {
+  #tour:not(.leaving) > canvas {
+    opacity: 1;
+  }
+}
+@media (max-width: 380px) {
+  #tour h1 {
+    font-size: 31px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #tour,
+  .setting-up #controls,
+  #tour *,
+  #tour .rows::before {
+    transition: none !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  #tour :is(.mini, .hint) {
+    background: var(--canvas);
+  }
+}
+@media (forced-colors: active) {
+  #tour .rows:not(.sides)::before {
+    background: Highlight;
+    opacity: 0.25;
+  }
+  #tour :is(.next, .yes, .play, .sheet, .mini) {
+    border: 1px solid ButtonText;
+  }
+}

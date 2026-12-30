@@ -205,14 +205,6 @@ svg {
   transition-duration: var(--spring-ink-ms);
   transition-timing-function: var(--spring-ink);
 }
-:root.inking:has(body.setting-up) {
-  transition-duration: 0ms;
-}
-/* onboarding */
-.stage {
-  container-type: size;
-  overflow: hidden;
-}
 .col {
   position: absolute;
   inset: 0;
@@ -222,8 +214,7 @@ svg {
   overflow: hidden auto;
   scrollbar-width: none;
 }
-h1,
-.disp {
+h1 {
   font-family: var(--fd), ui-serif, "New York", Georgia, serif;
   font-weight: 400;
   letter-spacing: var(--ft);
@@ -245,9 +236,6 @@ p {
   text-wrap: pretty;
   line-height: 24px;
   font-weight: var(--fw);
-}
-.opts {
-  margin: 28px 0 30px;
 }
 .inks {
   display: grid;
@@ -290,11 +278,6 @@ p {
 [aria-selected="true"] > .ck path {
   stroke-dashoffset: 0;
 }
-.foot {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
 .btn {
   height: 44px;
   padding: 0 24px;
@@ -315,9 +298,6 @@ p {
   color: var(--muted);
   font-size: 15px;
   font-weight: var(--fw-on);
-}
-.center {
-  text-align: center;
 }
 kbd {
   font: var(--fw-on) 12px/18px var(--fu);

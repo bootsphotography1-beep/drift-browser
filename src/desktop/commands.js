@@ -88,7 +88,7 @@ function commandReference(part) {
     ["Move tabs to top or side", "@Palette", "", "panels-top-left"], ["Use solid paper or frosted glass", "@Palette", "", "blend"],
     ["Change ink", "@Palette", Object.values(THEMES).map(t => t.name + " " + t.gloss).join(" "), "droplet"],
     ["Open Settings", "Mod ,", "preferences", "settings"],
-    ["Replay setup", "@Palette", "onboarding", "rotate-ccw"], ["Import from another browser", "@Settings", "", "globe"],
+    ["Replay the tour", "@Palette", "onboarding setup", "rotate-ccw"], ["Import from another browser", "@Settings", "", "globe"],
     ["Quit floe", "Mod Q", "exit", "close"],
   ]);
   group("Downloads & media", "download", [
@@ -106,7 +106,6 @@ function commandReference(part) {
     ["Move between Settings rows", "↑ ↓"], ["Change selected option", arrows, "arrow keys"],
     ["Move widget by its grip", arrows], ["Move widget farther", "Shift " + arrows],
     ["Add or remove widgets", "@New tab"], ["Connect or disconnect Canvas", "@New tab"],
-    ["Skip opening film", "Esc / Enter / Space"],
   ]);
   group("Editing", "type", [
     ["Undo", "Mod Z"], ["Redo", mod === "⌘" ? "Mod Shift Z" : "Mod Y"],

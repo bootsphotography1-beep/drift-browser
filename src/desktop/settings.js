@@ -110,7 +110,7 @@ settings
   .querySelector("[data-section=setup]")
   .append(
     el(
-      `<div class="row" id="replay">${lineOf(glyph("rotate-ccw").outerHTML, "Replay setup", "", false)}</div>`,
+      `<div class="row" id="replay">${lineOf(glyph("rotate-ccw").outerHTML, "Replay the tour", "", false)}</div>`,
     ),
   );
 if (macBrowser) {
@@ -147,7 +147,7 @@ const clearRow = el(rowOf("clear", lineOf(glyph("trash-2").outerHTML, "Clear bro
 settings.querySelector("[data-section=browsing]").append(clearRow);
 wireChoices(settings);
 const replayBtn = settings.querySelector("#replay button");
-replayBtn.setAttribute("aria-label", "Replay setup, keeps your choices");
+replayBtn.setAttribute("aria-label", "Replay the tour, keeps your choices");
 replayBtn.onclick = () => send("replay");
 
 /* ---------- the background ---------- */
@@ -178,15 +178,12 @@ function showPlaces() {
   }
 }
 function frame(k, img) {
-  // The setup asks for the same small views.
-  for (const view of [backdrops, letterUI.node]) {
-    const n = view?.querySelector(`[data-v=${k}] canvas`);
-    if (!n) continue;
-    n.width = 320;
-    n.height = 200;
-    own.cover(n.getContext("2d"), img, 0, 0, 320, 200);
-    n.classList.add("there");
-  }
+  const n = backdrops.querySelector(`[data-v=${k}] canvas`);
+  if (!n) return;
+  n.width = 320;
+  n.height = 200;
+  own.cover(n.getContext("2d"), img, 0, 0, 320, 200);
+  n.classList.add("there");
 }
 async function receiveSmall(name, data) {
   const img = new Image();

@@ -595,58 +595,227 @@ def the_key_belongs_to_its_tab(browser, html):
     app.close()
 
 
-def begin_setup(app):
-    app.until("film.playing || !!letterUI.node")
-    app.js("film.cut()")
-    app.until("letterUI.node && letterUI.open", 15)
+BROWSERS = [{"label": "<b>One</b>", "bookmarks": True, "history": True, "bookmark_count": 1, "history_count": 2300},
+            {"label": "Locked", "bookmarks": False, "history": False, "bookmark_count": 0, "history_count": 0}]
+WHERE = "(s => { const r = tour.node.querySelector(s).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round) })"
+FRESH = [[1, "Personal", "indigo", 1]]
+
+
+def begin_tour(browser, html, first=None, quick=True, **size):
+    app = Chrome(browser, html, **size)
+    if quick:
+        app.js("floeCurve.rate = 20")
+    if browser.browser_type.name == "webkit":
+        # It paints in software here. One test looks at the painting itself.
+        app.js("strokeArt.make = () => null; 0")
+    app.js("s => window.render(s)", first or state(setup=True, spaces=FRESH))
+    app.until("tour.resting")
+    return app
+
+
+def turn(app, to):
+    app.js("i => tour.turn(i)", to)
+    app.until(f"tour.at === {to} && tour.resting")
+
+
+def sent(app, name):
+    return app.js("n => calls.filter(c => c[n] !== undefined).map(c => c[n])", name)
+
+
+def the_frame_of_the_tour_never_moves(browser, html):
+    """One heading and one choice, always at the same place, and inside the window."""
+    for width, height in ((1220, 800), (920, 600), (800, 700), (460, 820), (420, 320), (1920, 1080)):
+        app = begin_tour(browser, html, width=width, height=height)
+        assert app.js("[...tour.node.querySelectorAll('.pg')].map(p => p.dataset.page)") == ["welcome", "import", "containers", "light", "signin"]
+        assert "Safari" not in app.js("tour.node.textContent")
+        app.js("p => window.browserProfiles(p)", BROWSERS)
+        places = set()
+        for page in range(5):
+            if page:
+                turn(app, page)
+            seen = app.js("[...tour.node.querySelectorAll('.pg')].filter(p => getComputedStyle(p).visibility === 'visible' && !p.inert).map(p => p.dataset.page)")
+            assert seen == [app.js("tour.page")], seen
+            name = f"[data-page={seen[0]}]"
+            heading, back, steps = (app.js(WHERE + f"('{n}')") for n in (name + " h1", ".back", ".steps"))
+            places.add((*heading[:2], back[0], back[1], steps[1]))
+            assert app.js("tour.node.querySelector('.steps').getAttribute('aria-label')") == f"Step {page + 1} of 5"
+            for part in (f"{name} h1", ".back", ".next"):
+                x, y, w, h = app.js(WHERE + f"('{part}')")
+                assert x >= 0 and y >= 0 and x + w <= width and y + h <= height, (width, height, part, x, y, w, h)
+            # What is picked never lies under the buttons.
+            pick = app.js(WHERE + f"('{name} .pick')")
+            assert pick[1] + pick[3] <= back[1], (width, height, name, pick, back)
+            wide = app.js(f"[...tour.node.querySelectorAll('{name} :is(h1 span,.says b)')].map(n => {{const r = document.createRange(); r.selectNodeContents(n); const b = r.getBoundingClientRect(); return b.right}})")
+            assert max(wide) <= width, (width, wide)
+        assert len(places) == 1, places
+        app.close()
+
+
+def the_tour_is_left_with_what_was_picked(browser, html):
+    app = begin_tour(browser, html)
+    assert app.js("$('panes').inert && sidebar.inert && $('bar').inert")
+    app.js("p => window.browserProfiles(p)", BROWSERS)
+    # Enter goes on, from wherever the page put the keyboard.
+    app.page.keyboard.press("Enter")
+    app.until("tour.page === 'import' && tour.resting")
+    rows = app.js("[...tour.node.querySelectorAll('.from .opt')].map(r => [r.querySelector('b').textContent, r.getAttribute('aria-checked'), r.disabled])")
+    assert rows == [["Start fresh", "true", False], ["<b>One</b>", "false", False], ["Locked", "false", True]], rows
+    assert sent(app, "import") == [], "nothing comes along unasked"
+    app.page.keyboard.press("ArrowDown")
+    app.until("tour.node.querySelector('.next').innerText.startsWith('Import')")
+    app.page.keyboard.press("Enter")
+    assert sent(app, "import") == [[1, {"browser": {"index": 0, "bookmarks": True, "history": True}}]]
+    assert app.js("tour.page") == "import", "it waits"
+    app.js("window.importFinished({bookmarks:1,history:2300,passwords:null,warnings:[]}, 1)")
+    app.until("tour.node.querySelector('[data-page=import] .heard').textContent.startsWith('Imported 1 bookmark')")
+    app.page.keyboard.press("Enter")
+    app.until("tour.page === 'containers' && tour.resting")
+    # A lost choice of the keyboard is not a choice: only a press changes one.
+    boxes = "[...tour.node.querySelectorAll('.sides .opt')].map(b => [b.querySelector('b').textContent, b.getAttribute('aria-checked')])"
+    assert app.js(boxes) == [["Personal", "true"], ["Work", "true"], ["School", "false"]]
+    app.page.keyboard.press("Space")
+    assert app.js(boxes)[0] == ["Personal", "true"], "what is there stays"
+    app.page.keyboard.press("ArrowDown")
+    app.page.keyboard.press("Space")
+    app.page.keyboard.press("ArrowDown")
+    app.page.keyboard.press("Space")
+    assert app.js(boxes) == [["Personal", "true"], ["Work", "false"], ["School", "true"]]
+    assert app.js("[...tour.node.querySelectorAll('.names [role=tab]')].map(b => b.innerText.trim())") == ["Personal", "School"]
+    app.page.keyboard.press("Enter")
+    app.until("tour.page === 'light' && tour.resting")
+    app.page.keyboard.press("ArrowDown")
+    app.until("isNight()")
+    assert sent(app, "choose")[-1][0]["appearance"] == "dark"
+    turn(app, 4)
+    assert sent(app, "preferences") == sent(app, "seedContainers") == []
+    app.js("tour.node.querySelector('.next').click()")
+    assert sent(app, "seedContainers") == [[["School", "moss"]]]
+    assert sent(app, "preferences")[0]["onboarded"] is True
+    app.js("s => window.render(s)", state(prefs={"appearance": "dark"}))
+    app.until("!document.querySelector('#tour')")
+    assert app.js("!$('panes').inert && !sidebar.inert && document.activeElement.matches('.start input')")
+    app.close()
+    # Whoever skips it gets nothing but the browser.
+    app = begin_tour(browser, html)
+    app.js("tour.node.querySelector('.back').click()")
+    assert sent(app, "seedContainers") == [] and sent(app, "preferences")[0]["onboarded"] is True
+    app.close()
+    # The second time, what exists is shown and nothing is ticked for them.
+    app = begin_tour(browser, html, state(setup=True, spaces=[[1, "Personal", "indigo", 2], [2, "work", "teal", 1]]))
+    turn(app, 2)
+    assert app.js(boxes) == [["Personal", "true"], ["work", "true"], ["School", "false"]]
+    app.close()
+
+
+def the_tour_keeps_the_keyboard(browser, html):
+    app = begin_tour(browser, html)
+    turn(app, 4)
+    assert app.js("tour.node.matches('[role=dialog][aria-modal=true]')")
+    stops = []
+    for _ in range(4):
+        app.page.keyboard.press("Tab")
+        stops.append(app.js("document.activeElement.className.split(' ').pop()"))
+    assert stops == ["back", "next", "play", "back"], stops
+    assert app.js("getComputedStyle(document.activeElement).outlineStyle") == "solid", "the keyboard can be seen"
+    app.js("tour.node.querySelector('.play').focus()")
+    app.page.keyboard.press("Enter")
+    app.until("tour.demo === 'sheet' && document.activeElement.matches('.yes')")
+    sheet = app.js("tour.node.querySelector('.sheet').innerText")
+    assert "Demo" in sheet and "Windows Hello" in sheet and "nothing is signed in" in sheet, sheet
+    for _ in range(3):
+        app.page.keyboard.press("Tab")
+        assert app.js("!!document.activeElement.closest('.sheet')")
+    app.page.keyboard.press("Escape")
+    app.until("tour.demo === '' && document.activeElement.matches('.play') && tour.node.querySelector('.sheet').hidden")
+    app.page.keyboard.press("Enter")
+    app.until("document.activeElement.matches('.yes')")
+    app.page.keyboard.press("Enter")
+    app.until("tour.demo === 'done' && document.activeElement.matches('.next')")
+    assert app.js("tour.page") == "signin", "the same press does not leave the tour"
+    assert sent(app, "signInDemo") == [] and "signInDemo" not in app.js("calls")
+    app.close()
+
+
+def the_tour_of_a_mac_opens_the_window_of_safari(browser, html):
+    app = begin_tour(browser, html, mac(setup=True))
+    turn(app, app.js("tour.node.querySelectorAll('.pg').length - 1"))
+    words = app.js("tour.node.querySelector('[data-page=signin]').innerText")
+    assert "Safari" in words and "Windows" not in app.js("tour.node.textContent"), words
+    play = "tour.node.querySelector('.play').click()"
+    app.js(play)
+    app.js(play)
+    assert app.js("calls.filter(c => c === 'signInDemo').length") == 1, "asked once"
+    app.js("window.signInDemo('open')")
+    assert app.js("tour.demo") == "safari" and app.js("tour.node.querySelector('.sheet').hidden"), "nothing is drawn over it"
+    app.js("window.signInDemo('shut')")
+    app.until("tour.demo === 'done'")
+    # Another browser would get the window. Then floe draws a demo and says so.
+    app.js(play)
+    app.js("window.signInDemo('none')")
+    app.until("tour.demo === 'sheet'")
+    assert "Demo" in app.js("tour.node.querySelector('.sheet').innerText")
+    app.close()
+    # A build with Apple's entitlement has the passkeys of the Mac itself.
+    app = begin_tour(browser, html, mac(setup=True, access="authorized"))
+    text = app.js("tour.node.textContent")
+    assert "Your Mac asks" in text and "Safari" not in text and "Touch ID" not in text
+    app.close()
+
+
+def the_stroke_is_painted_and_follows_the_answers(browser, html):
+    app = Chrome(browser, html, width=700, height=440)
+    app.js("""const make = strokeArt.make; window.seen = {};
+        strokeArt.make = (c) => { const art = make(c), paint = art.paint; art.paint = (v) => (Object.assign(seen, v), paint(v)); return art }; 0""")
+    app.js("floeCurve.rate = 20")
+    app.js("s => window.render(s)", state(setup=True, spaces=FRESH))
+    app.until("tour.resting", 20)
+    assert app.js("!tour.node.matches('.plain') && seen.dusk === 0 && seen.bloom === 1")
+    at = [app.js("seen.cam")]
+    for page in range(1, 5):
+        app.js("i => tour.turn(i)", page)
+        app.until(f"tour.at === {page} && tour.resting", 20)
+        at.append(app.js("seen.cam"))
+    assert at == sorted(set(at)), at
+    app.js("tour.turn(3); 0")
+    app.until("tour.at === 3 && tour.resting", 20)
+    app.js("tour.node.querySelector('[data-v=dark]').click()")
+    app.until("seen.dusk === 1", 20)
+    app.close()
+
+
+def the_tour_is_calm_and_does_without_a_painting(browser, html):
+    app = Chrome(browser, html)
+    app.page.emulate_media(reduced_motion="reduce")
+    app.render(state(setup=True, spaces=FRESH))
+    app.until("tour.node && tour.resting")
+    for page in range(1, 5):
+        app.js("i => tour.turn(i)", page)
+        moved = app.js("tour.node.getAnimations({subtree:true}).filter(a => a.effect.getKeyframes().some(k => k.transform || k.translate)).length")
+        assert moved == 0 and app.js("floeCurve.resting")
+        app.until("tour.resting", 1)
+    app.close()
+    # Without WebGL a plain stroke lies on the paper and everything else is the same.
+    app = Chrome(browser, html)
+    app.js("HTMLCanvasElement.prototype.getContext = (get => function (kind, ...a) { return kind === 'webgl' ? null : get.call(this, kind, ...a) })(HTMLCanvasElement.prototype.getContext); 0")
+    app.render(state(setup=True, spaces=FRESH))
+    app.until("tour.node && tour.resting")
+    assert app.js("tour.node.matches('.plain') && tour.node.querySelector('.streak').getBoundingClientRect().width > 300")
+    turn(app, 2)
+    app.js("tour.node.querySelector('.back').click()")
+    app.until("tour.at === 1 && tour.resting")
+    app.close()
 
 
 def windows_never_hears_of_safari(browser, html):
     app = Chrome(browser, html, state([tab(1, url="https://github.com/sessions/two-factor/webauthn")]))
     assert app.js("passkeys.hidden")
     assert app.js("commandRows('passkey').length") == 0
-    app.js("s => window.render(s)", state(setup=True))
-    begin_setup(app)
-    assert app.js("[...letterUI.node.querySelectorAll('.pg')].map(p => p.dataset.page)") == ["place", "ink", "tabs", "clarity", "go"]
-    assert "Safari" not in app.js("letterUI.node.textContent")
-    app.close()
-
-
-def the_setup_of_a_mac_explains_passkeys(browser, html):
-    names = "[...letterUI.node.querySelectorAll('.pg')].map(p => p.dataset.page)"
-    app = Chrome(browser, html, mac(setup=True))
-    begin_setup(app)
-    assert app.js(names) == ["place", "ink", "tabs", "clarity", "passkeys", "go"]
-    for _ in range(3):  # without glass there is no question about it
-        app.js("letterUI.turn(letterUI.at + 1)")
-        app.until("!letterUI.turning")
-    page = "letterUI.node.querySelector('[data-page=passkeys]')"
-    assert app.js("letterUI.at") == 4 and app.js(f"getComputedStyle({page}).visibility") == "visible"
-    words = app.js(f"{page}.querySelector('p').textContent")
-    for part in ("Sign in with Safari", "bring the sign-in back", "Passwords", "password manager", "2FA"):
-        assert part in words, words
-    assert words.count(". ") == 1, "two sentences at most"
-    # The same picture as the real thing: the offer hangs under the field.
-    app.js(f"{page}.querySelector('.offer').getAnimations().forEach(a => {{ a.pause(); a.currentTime = 3000 }})")
-    spot, offer = (app.js(f"(r => [r.x, r.bottom, r.y])({page}.querySelector('{n}').getBoundingClientRect())") for n in (".spot", ".offer"))
-    assert offer[0] == spot[0] and 4 <= offer[2] - spot[1] <= 8, (spot, offer)
-    assert app.js(f"{page}.querySelector('.offer').innerText.trim()") == "Sign in with Safari"
-    # The text stays on the card, above the buttons.
-    low = app.js(f"{page}.querySelector('p').getBoundingClientRect().bottom"), app.js("letterUI.node.querySelector('.foot').getBoundingClientRect().top")
-    assert low[0] <= low[1], low
-    # Enter goes on, although there is nothing to pick.
-    app.page.keyboard.press("Enter")
-    app.until("!letterUI.turning && letterUI.at === 5")
-    app.close()
-    # A build with Apple's entitlement has nothing to explain.
-    app = Chrome(browser, html, mac(setup=True, access="authorized"))
-    begin_setup(app)
-    assert "passkeys" not in app.js(names)
     app.close()
 
 
 TESTS = [saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
-         windows_never_hears_of_safari, the_setup_of_a_mac_explains_passkeys, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,
+         windows_never_hears_of_safari, the_frame_of_the_tour_never_moves, the_tour_is_left_with_what_was_picked, the_tour_keeps_the_keyboard,
+         the_tour_of_a_mac_opens_the_window_of_safari, the_stroke_is_painted_and_follows_the_answers, the_tour_is_calm_and_does_without_a_painting, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,
          a_dragged_tab_lands_where_it_always_did, of_two_places_in_one_spot_the_first_is_taken,
          dragging_keeps_up_with_the_pointer, every_row_of_a_long_menu_can_be_read,
          the_view_is_still_there_for_the_next_new_tab, the_view_is_painted_between_frames,

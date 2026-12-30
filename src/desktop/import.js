@@ -21,7 +21,9 @@ const importPanel = (() => {
   const picker = form.querySelector("select"), bookmarks = form.querySelector("[name=bookmarks]"),
     history = form.querySelector("[name=history]"), run = form.querySelector(".commit"),
     status = form.querySelector("[role=status]"), access = form.querySelector(".access");
-  let profiles = [], busy = false, scanning = false, current, offer;
+  let profiles = [], busy = false, scanning = false, current,
+    // The tour, while it is on. It hears that the browsers are known, and how an import went.
+    listener;
   function update() {
     const profile = profiles[picker.selectedIndex];
     picker.disabled = scanning || busy || !profiles.length;
@@ -40,10 +42,6 @@ const importPanel = (() => {
       : profile.label === "Safari" && state.mac && (!profile.bookmarks || !profile.history)
         ? "Some Safari data is unavailable. To allow access, enable floe in System Settings → Privacy & Security → Full Disk Access, then reopen floe."
         : !profile.bookmarks && !profile.history ? "No readable data. Close the browser and scan again." : "";
-    if (offer) {
-      offer.querySelector("select").disabled = picker.disabled;
-      offer.querySelector("button").disabled = run.disabled;
-    }
   }
   function select() {
     const profile = profiles[picker.selectedIndex];
@@ -51,24 +49,13 @@ const importPanel = (() => {
     history.checked = !!profile?.history;
     reword(status, "");
     update();
-    if (offer) {
-      const types = [profile?.bookmarks && "bookmarks", profile?.history && "history"].filter(Boolean);
-      offer.querySelector("output").textContent = access.textContent ||
-        "Bring over " + types.join(" and ") + " or continue without importing.";
-    }
   }
   window.browserProfiles = (items) => {
     scanning = false;
     profiles = items;
     picker.replaceChildren(...(items.length ? items.map(p => text("option", p.label)) : [text("option", "None detected")]));
-    if (offer) {
-      const list = offer.querySelector("select");
-      list.replaceChildren(...items.map(p => text("option", p.label)));
-      offer.hidden = !items.length;
-      picker.selectedIndex = Math.max(0, items.findIndex(p => p.bookmark_count || p.history_count));
-      list.selectedIndex = picker.selectedIndex;
-    }
     select();
+    listener?.("profiles");
   };
   function detect() {
     if (busy || scanning) return;
@@ -80,7 +67,6 @@ const importPanel = (() => {
     if (busy) return;
     busy = true;
     reword(status, "Importing…");
-    if (offer) offer.querySelector("output").textContent = "Importing…";
     update();
     send({ import: [state.current, source] });
   }
@@ -89,7 +75,7 @@ const importPanel = (() => {
     update();
     if (!report || id !== state.current) {
       reword(status, "");
-      if (offer) offer.querySelector("output").textContent = "";
+      listener?.("done", "");
       if (report) window.notice("Import finished in " + state.spaces.find(s => s[0] === id)?.[1]);
       return;
     }
@@ -98,7 +84,7 @@ const importPanel = (() => {
       : `${b} bookmark${b === 1 ? "" : "s"}, ${h} history ${h === 1 ? "entry" : "entries"}`;
     const message = [b || h || p || !warnings.length ? "Imported " + counts + "." : "", ...warnings].join(" ").trim();
     reword(status, message);
-    if (offer) offer.querySelector("output").textContent = message;
+    if (listener) listener("done", message);
     else if (!settings.offsetWidth) window.notice(message);
   };
   picker.onchange = select;
@@ -109,18 +95,19 @@ const importPanel = (() => {
   update();
   return {
     detect,
-    setup(page) {
-      offer = el('<div class="setup-import" hidden><select aria-label="Browser profile"></select><button type="button">Import</button><output></output></div>');
-      page.append(offer);
-      const list = offer.querySelector("select");
-      list.onchange = () => {
-        picker.selectedIndex = list.selectedIndex;
-        select();
-      };
-      offer.querySelector("button").onclick = () => run.click();
+    setup(hears) {
+      listener = hears;
       detect();
     },
-    leaveSetup() { offer = null; },
+    leaveSetup() { listener = null; },
+    // Everything that this browser lets floe read.
+    bring(index) {
+      picker.selectedIndex = index;
+      select();
+      run.click();
+    },
+    get profiles() { return profiles; },
+    get busy() { return busy; },
     destination() {
       if (current !== state.current && !busy) status.textContent = "";
       current = state.current;

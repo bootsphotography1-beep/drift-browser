@@ -1045,6 +1045,24 @@ impl Browser {
         id
     }
 
+    /// Add these containers, by name and color, and stay in the current one. A
+    /// name that is taken, in any case, is left out. Says whether one was added.
+    pub fn seed(&mut self, wanted: Vec<(String, String)>) -> bool {
+        let before = self.workspaces.len();
+        for (name, color) in wanted.into_iter().take(COLORS.len()) {
+            let name: String = name.trim().chars().take(40).collect();
+            let taken = |w: &Workspace| w.name.to_lowercase() == name.to_lowercase();
+            if name.is_empty() || self.workspaces.iter().any(taken) {
+                continue;
+            }
+            self.add_workspace(name);
+            if let Some(ws) = (self.workspaces.last_mut()).filter(|_| COLORS.contains(&&*color)) {
+                ws.color = color;
+            }
+        }
+        self.workspaces.len() > before
+    }
+
     /// Remove workspace `id` and all its tabs. Personal — the workspace on
     /// the default web profile (`profile: None`), which holds existing
     /// sign-ins — is protected, as is the last remaining workspace.
@@ -1960,6 +1978,30 @@ mod tests {
             "indigo",
             "all eight colors used → cycles"
         );
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn the_tour_adds_containers_without_opening_one() {
+        let mut b = Browser::default();
+        let here = b.current().id;
+        let pair = |name: &str, color: &str| (name.to_string(), color.to_string());
+        assert!(b.seed(vec![
+            pair("Work", "rust"),
+            pair("work", "moss"),
+            pair("  ", "moss"),
+            pair("School", "no such color"),
+        ]));
+        let all: Vec<_> = (b.workspaces.iter())
+            .map(|w| (w.name.as_str(), w.color.as_str()))
+            .collect();
+        assert_eq!(
+            all,
+            [("Personal", "indigo"), ("Work", "rust"), ("School", "sky")]
+        );
+        assert_eq!(b.current().id, here);
+        assert!(b.workspaces[1].profile.is_some());
+        assert!(!b.seed(vec![pair("WORK", "rust")]), "a second tour");
         assert_invariants(&b);
     }
 

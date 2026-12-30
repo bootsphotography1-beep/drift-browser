@@ -19,7 +19,7 @@ let edge;
 function appearance() {
   root.style.colorScheme = isNight() ? "dark" : "light";
   root.toggleAttribute("data-night",isNight());
-  film.tint();
+  tour.light();
   if (floating) return;
   sky.tint();
   const paper = THEMES[prefs.theme][isNight() ? "dark" : "light"].canvas;
@@ -104,7 +104,6 @@ function shake(node) {
   );
 }
 window.invalidAddress = () => {
-  if (letterUI.refuse()) return;
   notice("That address can’t be opened. Try another, or a few words to search for.");
   const form = views.find((v) => v.id === state.active && v.kind === "start")?.page.querySelector("form"),
     typed = form?.querySelector("input");
@@ -235,7 +234,7 @@ function commandRows(query) {
     ["Downloads", "downloads", primary + "J"],
     ["Settings", "settings", primary + ","],
     ...(state.mac && /^https?:/.test(active().url) ? [["Passkey help", { passkeys: true }]] : []),
-    ["Replay setup", "replay"],
+    ["Replay the tour", "replay"],
     ...(state.containers ? [["New container", "createContainer"]] : []),
     [
       TOP() ? "Move tabs to the side" : "Move tabs to the top",
@@ -599,11 +598,6 @@ function autocomplete(input) {
 autocomplete(address);
 document.addEventListener("keydown", (e) => {
   if (e.isComposing) return;
-  if (film.playing && ["Escape", "Enter", " "].includes(e.key)) {
-    e.preventDefault();
-    film.cut();
-    return;
-  }
   if (e.key === "Escape") {
     if (drag) return cancelDrag();
     if (tileDrag) return dropTile(false);
@@ -867,7 +861,6 @@ window.render = (next) => {
   $("split").setAttribute("aria-pressed", tiled);
   $("split").title = says;
   $("split").setAttribute("aria-label", says);
-  if (state.setup) letterUI.arrived();
   if (!state.setup && active().url === "about:blank" && (switched || prev?.setup)) {
     // Keep arrow navigation in the switcher, but let Cmd+T take focus.
     const created = prev?.current === state.current && !prev.tabs.some((t) => t.id === state.active);
