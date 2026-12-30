@@ -1,0 +1,59 @@
+<title>Composer</title><style>*{margin:0}div,textarea{display:block;width:300px;height:40px;box-sizing:border-box;white-space:pre-wrap}</style>
+<!-- The kinds of editors that sites have, each with its own way to take a letter. -->
+<div id=draft contenteditable role=textbox></div>
+<div id=modern contenteditable role=textbox></div>
+<div id=drawn contenteditable role=textbox></div>
+<div id=simple contenteditable role=textbox></div>
+<textarea id=plain></textarea>
+<script>
+const editors = { draft, modern, drawn, simple, plain }, moves = [];
+let composing = false, downs = 0;
+const read = n => (n.value ?? n.textContent).replace(/\u00a0/g, " ");
+// Writes at the caret and draws the whole text again, as an editor with a model of its own does.
+function write(node, text) {
+  const at = getSelection(), old = node.textContent;
+  const from = Math.min(at.anchorOffset, at.focusOffset), to = Math.max(at.anchorOffset, at.focusOffset);
+  const inText = at.anchorNode?.nodeType === 3, start = inText ? from : old.length, end = inText ? to : old.length;
+  node.textContent = old.slice(0, start) + text + old.slice(end);
+  at.collapse(node.firstChild, start + text.length);
+}
+// X, and others on Draft.js: React listens to `textInput`, and the editor cancels it.
+// While something is composed the letters are left to the browser.
+draft.addEventListener("compositionstart", () => composing = true);
+draft.addEventListener("compositionend", () => setTimeout(() => composing = false, 20));
+draft.addEventListener("textInput", e => {
+  if (composing) return;
+  e.preventDefault();
+  write(draft, e.data);
+});
+draft.addEventListener("paste", e => {
+  e.preventDefault();
+  write(draft, e.clipboardData.getData("text/plain"));
+});
+// Slate, Lexical and others cancel `beforeinput`.
+modern.addEventListener("beforeinput", e => {
+  if (e.inputType !== "insertText") return;
+  e.preventDefault();
+  write(modern, e.data);
+});
+// Editors that draw on a canvas take the key press itself.
+drawn.addEventListener("keypress", e => {
+  if (e.metaKey || e.ctrlKey) return;
+  e.preventDefault();
+  write(drawn, e.key);
+});
+addEventListener("keydown", e => {
+  if (e.key.length === 1 && !e.metaKey) downs++;
+  // Single keys move through the posts, but not while somebody writes. "n" writes a new one.
+  if (e.metaKey || e.ctrlKey || e.altKey || e.target.isContentEditable || e.target.value !== undefined) return;
+  if ("jkl".includes(e.key)) moves.push(e.key);
+  if (e.key === "n") { e.preventDefault(); draft.focus(); }
+});
+function rest(name) {
+  document.activeElement.blur();
+  for (const n of Object.values(editors)) n.value === undefined ? n.textContent = "" : n.value = "";
+  moves.length = downs = 0;
+  composing = false;
+  editors[name]?.focus();
+}
+</script>

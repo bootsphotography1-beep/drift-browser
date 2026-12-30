@@ -32,7 +32,7 @@ static long home;
 // "cmd+l" and "alt+e" are shortcuts, "G" is a shifted letter.
 static void key(NSString *what) {
     static NSDictionary *codes;
-    if (!codes) codes = @{@"b": @11, @"e": @14, @"g": @5, @"h": @4, @"i": @34, @"k": @40, @"l": @37, @"t": @17, @"u": @32, @"v": @9, @"o": @31};
+    if (!codes) codes = @{@"b": @11, @"e": @14, @"g": @5, @"h": @4, @"i": @34, @"j": @38, @"k": @40, @"l": @37, @"n": @45, @"t": @17, @"u": @32, @"v": @9, @"o": @31};
     NSString *letter = [what componentsSeparatedByString:@"+"].lastObject, *low = letter.lowercaseString;
     CGEventFlags flags = [what hasPrefix:@"cmd+"] ? kCGEventFlagMaskCommand : [what hasPrefix:@"alt+"] ? kCGEventFlagMaskAlternate
         : [letter isEqual:low] ? 0 : kCGEventFlagMaskShift;
@@ -121,6 +121,58 @@ static void typed(NSString *open, NSString *place, NSArray *keys, NSString *want
         pace.stall ? [NSString stringWithFormat:@", busy for %d", pace.stall] : @""], got, want);
 }
 
+// Types into an editor of composer.html that has the keyboard, or that gets it from the first key.
+static void written(NSString *what, NSString *start, NSString *editor, NSArray *keys, NSString *want, Pace pace) {
+    rest(@"");
+    js(page, [NSString stringWithFormat:@"rest('%@');0", start]);
+    usleep(60000);
+    type(keys, pace);
+    NSString *got = settled(^{ return text(js(page, [NSString stringWithFormat:@"read(%@)", editor])); }, want);
+    verdict([NSString stringWithFormat:@"%@, %@, gap %d%@", what, [keys componentsJoinedByString:@""], pace.gap,
+        pace.stall ? [NSString stringWithFormat:@", busy for %d", pace.stall] : @""], got, want);
+}
+// What the Japanese input method does to the view with the keyboard.
+static void compose(void) {
+    for (NSString *part in @[@"\uff4e", @"\u306b", @"\u306b\u307b", @"\u306b\u307b\u3093"]) {
+        onMain(^{ [(id<NSTextInputClient>)mainWindow.firstResponder setMarkedText:part
+            selectedRange:NSMakeRange(part.length, 0) replacementRange:NSMakeRange(NSNotFound, 0)]; });
+        usleep(30000);
+    }
+    onMain(^{ [(id<NSTextInputClient>)mainWindow.firstResponder insertText:@"\u65e5\u672c" replacementRange:NSMakeRange(NSNotFound, 0)]; });
+}
+// An editor may cancel what WebKit wants to insert and write the letter itself, as the
+// one on X does. WebKit then takes the key for unused and sends it through floe again.
+static void editors(void) {
+    NSDictionary *kinds = @{@"draft": @"cancels textInput (X)", @"modern": @"cancels beforeinput", @"drawn": @"cancels keypress",
+        @"simple": @"plain contenteditable", @"plain": @"textarea"};
+    Pace paces[] = {{60, 0}, {0, 0}, {90, 350}};
+    for (NSString *one in @[@"draft", @"modern", @"drawn", @"simple", @"plain"]) {
+        for (int p = 0; p < 3; p++) {
+            NSString *word = p ? @"github" : @"Github";
+            written(kinds[one], one, one, spell(word), word, paces[p]);
+            verdict([kinds[one] stringByAppendingString:@", key presses that the page hears"], [js(page, @"downs") description], @"6");
+        }
+        written(kinds[one], one, one, @[@"alt+e", @"e", @"g", @"o"], @"\u00e9go", paces[0]);
+        onMain(^{ [board clearContents]; [board setString:@"floe.test/github" forType:NSPasteboardTypeString]; });
+        written(kinds[one], one, one, @[@"cmd+v", @"g", @"o"], @"floe.test/githubgo", paces[0]);
+        rest(@"");
+        js(page, [NSString stringWithFormat:@"rest('%@');0", one]);
+        usleep(60000);
+        compose();
+        usleep(60000);
+        type(spell(@"go"), paces[0]);
+        verdict([kinds[one] stringByAppendingString:@", Japanese, then go"],
+            settled(^{ return text(js(page, [NSString stringWithFormat:@"read(%@)", one])); }, @"\u65e5\u672cgo"), @"\u65e5\u672cgo");
+    }
+    // Single keys are shortcuts of the page while nobody writes, and letters while somebody does.
+    for (int p = 0; p < 2; p++) {
+        written(@"page shortcuts write nothing", @"", @"draft", spell(@"jkljk"), @"", paces[p]);
+        verdict(@"page shortcuts, once each", text(js(page, @"moves.join('')")), @"jkljk");
+        written(@"n opens the composer", @"", @"draft", spell(@"njkl"), @"jkl", paces[p]);
+        verdict(@"no shortcuts while writing", text(js(page, @"moves.join('')")), @"");
+    }
+}
+
 __attribute__((constructor)) static void start(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     taken = [NSMutableArray new];
@@ -140,16 +192,24 @@ __attribute__((constructor)) static void start(void) {
             anyBoard = (void *)method_setImplementation(class_getInstanceMethod(boards, @selector(pasteboardWithName:)), (IMP)named);
             [mainWindow becomeKeyWindow];
         });
-        js(chrome, [NSString stringWithFormat:@"window.before=0;send({go:'http://127.0.0.1:%@/fields'});0", port]);
-        check(chrome, @"active().title==='Fields' && !active().loading");
-        until(@"page", ^BOOL { page = find(mainWindow, ^BOOL(WKWebView *v) { return [v.title isEqual:@"Fields"] && !v.hiddenOrHasHiddenAncestor; }); return page != nil; });
+        NSString *part = NSProcessInfo.processInfo.environment[@"FLOE_LIVE"];
+        NSString *site = [part isEqual:@"editors"] ? @"Composer" : @"Fields";
+        js(chrome, [NSString stringWithFormat:@"window.before=0;send({go:'http://127.0.0.1:%@/%@'});0", port, site.lowercaseString]);
+        check(chrome, [NSString stringWithFormat:@"active().title==='%@' && !active().loading", site]);
+        until(@"page", ^BOOL { page = find(mainWindow, ^BOOL(WKWebView *v) { return [v.title isEqual:site] && !v.hiddenOrHasHiddenAncestor; }); return page != nil; });
         home = [js(chrome, @"state.active") longValue];
         usleep(500000);
 
         NSArray *ways = @[@[@"cmd+k", @"palette"], @[@"cmd+l", @"address"], @[@"cmd+t", @"start"], @[@"", @"page"]];
-        if ([NSProcessInfo.processInfo.environment[@"FLOE_LIVE"] length]) {
+        if ([part isEqual:@"editors"]) {
+            editors();
+            onMain(^{ [board releaseGlobally]; });
+            printf("%d wrong\n", wrong);
+            _exit(wrong ? 1 : 0);
+        }
+        if (part.length) {
             // Every pace that a hand and a busy Mac can make up, for three quarters of a minute.
-            unsigned seed = [NSProcessInfo.processInfo.environment[@"FLOE_LIVE"] intValue] ?: arc4random();
+            unsigned seed = part.intValue ?: arc4random();
             srandom(seed);
             double end = NSProcessInfo.processInfo.systemUptime + 45;
             for (int n = 0; NSProcessInfo.processInfo.systemUptime < end; n++) {
@@ -174,17 +234,11 @@ __attribute__((constructor)) static void start(void) {
         for (int p = 0; p < 2; p++)
             for (NSArray *way in ways) typed(way[0], way[1], @[@"cmd+v"], @"https://floe.test/github", paces[p]);
 
-        // What the Japanese input method does to the view with the keyboard.
         for (NSArray *way in ways) {
             rest([way[1] isEqual:@"page"] ? @"plain" : @"");
             if ([way[0] length]) type(@[way[0]], paces[0]);
             usleep(700000);
-            for (NSString *part in @[@"\uff4e", @"\u306b", @"\u306b\u307b", @"\u306b\u307b\u3093"]) {
-                onMain(^{ [(id<NSTextInputClient>)mainWindow.firstResponder setMarkedText:part
-                    selectedRange:NSMakeRange(part.length, 0) replacementRange:NSMakeRange(NSNotFound, 0)]; });
-                usleep(30000);
-            }
-            onMain(^{ [(id<NSTextInputClient>)mainWindow.firstResponder insertText:@"\u65e5\u672c" replacementRange:NSMakeRange(NSNotFound, 0)]; });
+            compose();
             type(spell(@"go"), paces[0]);
             NSString *want = @"\u65e5\u672cgo", *place = way[1];
             verdict([NSString stringWithFormat:@"%@, Japanese, then go", [way[0] length] ? way[0] : @"page field"], settled(^{ return in(place); }, want), want);
