@@ -62,7 +62,8 @@ def letters(text):
     """One list of strokes for each letter. Others than ASCII come as from an input method."""
     for c in text:
         if c.isascii():
-            yield chord(user32.VkKeyScanW(ord(c)) & 0xFF, *([SHIFT] if c.isupper() else []))
+            key = user32.VkKeyScanW(ord(c))
+            yield chord(key & 0xFF, *([SHIFT] if key & 0x100 else []))
         else:
             yield [Input(1, Input.U(ki=Key(0, ord(c), UNICODE | flag, 0, 0))) for flag in (0, UP)]
 
@@ -93,6 +94,24 @@ class Desk:
             user32.SendInput(len(some), (Input * len(some))(*some), ctypes.sizeof(Input))
             user32.SetForegroundWindow(self.window)
         wait_for(self.front, 5)
+
+    @contextlib.contextmanager
+    def fresh(self):
+        """A floe that was never started before, in front of this one."""
+        apps, exe, _, url = self.args
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            new = object.__new__(Desk)
+            try:
+                new.app = App(exe, Path(folder), "", setup=True)
+                apps.append(new.app)
+                new.app.attach()
+                new.window = wait_for(new.find)
+                new.to_front()
+                yield new, url
+            finally:
+                apps.pop().cleanup()
+                forget_key(Path(folder))
+        self.to_front()
 
     @contextlib.contextmanager
     def another(self):
@@ -220,6 +239,19 @@ def words(desk):
         for open_ in ("k", "l", "t", ""):
             for text in ("github", "Github"):
                 yield f"{open_ and 'Ctrl+' + open_.upper() or 'page field'}, {text}, gap {gap}", text, typed(desk, open_, text, gap)
+
+
+def first(desk):
+    """Nothing is pressed before: the caret is in the address field over the tour."""
+    with desk.fresh() as (new, url):
+        wait_for(lambda: new.app.js("!!document.querySelector('#tour .ask input')"), 10)
+        address = url.removeprefix("http://")
+        new.send(*letters(address), gap=25)
+        got = settled(lambda: new.app.js("document.querySelector('#tour .ask input')?.value"), address)
+        yield "letters in the address field at the first launch", address, got
+        new.send(chord(0x0D))
+        got = settled(lambda: new.app.js("active().url"), url)
+        yield "Enter opens it and ends the tour", [url, True], [got, new.app.js("prefs.onboarded")]
 
 
 def cold(desk):
@@ -362,7 +394,7 @@ class Clipboard:
         self.swap(self.old)
 
 
-TESTS = [cold, words, busy, composed, nowhere, pasted, editors, paces]
+TESTS = [first, cold, words, busy, composed, nowhere, pasted, editors, paces]
 
 
 def main():
