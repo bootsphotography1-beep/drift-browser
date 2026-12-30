@@ -356,12 +356,32 @@ new secrets — are described above in their fixed form, not repeated here.
   a passkey. It hands Safari the address of the page and nothing else: only
   https (or http on this computer), never a user name or password in it,
   and only the site's front page if the address carries a code or token.
-  The sign-in stays in Safari; floe does not copy it back. A page can make
-  the offer appear, but not draw, cover or press it: it is a native card above
-  the page, kept inside it, and only you can accept it. Windows passkeys go
-  through WebView2 and Windows Hello.
+  A page can make the offer appear, but not draw, cover or press it: it is a
+  native card above the page, kept inside it, and only you can accept it.
+  macOS shows the page in a small Safari window in front of floe, or in Safari
+  itself if your default browser is another one that takes such windows.
+  Windows passkeys go through WebView2 and Windows Hello.
   <!-- Sources: docs/architecture.md:185-191,207; tools/macos-app.sh:9-13,63-96;
        README.md:94; src/address.rs (handoff); bundle-proof.md Not checked. -->
+- **Bringing a sign-in back from Safari opens Safari's cookies to floe.**
+  This happens only on a Mac, only after you press **Bring sign-in back to
+  floe**, and only after you choose Safari's cookie folder in the macOS
+  dialog. That folder holds the cookies of every site you use in Safari, and
+  macOS cannot open it for one site alone. floe reads the file once per press
+  and copies only the cookies of the site you are signing in to, into the
+  container of that tab. It does not log or store the rest. But for as long as
+  macOS keeps the folder open to floe, a compromised floe could read all of
+  it. If you do not want that, press Cancel in the dialog and use a password
+  or a code. The site then has the same sign-in in both browsers, so signing
+  out in one can sign you out in the other. Copied cookies are kept by the web
+  engine like any others, outside floe's profile encryption.
+  <!-- Sources: src/desktop/macos_return.rs; src/jar.rs;
+       docs/architecture.md "Bringing a sign-in back from Safari". -->
+- **Some sign-ins cannot come back from Safari.** Safari does not save cookies
+  that end with the session, and floe cannot get at sign-ins in local storage,
+  private windows or named Safari profiles. floe says that it copied cookies,
+  never that you are signed in.
+  <!-- Sources: src/desktop/macos_return.rs (land, stayed). -->
 - **SmartScreen is off on Windows.** floe disables WebView2's
   `msSmartScreenProtection` feature, so Windows does not warn you about
   known dangerous sites the way Edge would. Settings → Security discloses

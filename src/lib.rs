@@ -5,6 +5,8 @@ pub mod daylight;
 pub mod downloads;
 pub mod filter;
 pub mod idle;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub mod jar;
 pub mod layout;
 pub mod model;
 pub mod preferences;

@@ -6,11 +6,15 @@
 //! says that it wants a passkey (`ceremony.js`), and `anchor.js`, in a script
 //! world of its own, says where the field is. Neither carries an address or a
 //! text. Where the card may go is decided in `floe::anchor`.
+//!
+//! While somebody is in Safari, the same card floats over it and offers the way
+//! back (`macos_return.rs`).
 use super::{platform, Bounds, Event, Page, Passkey, Proxy, Result, Shell, TabId, FRAME};
 use block2::RcBlock;
 use floe::{
     address,
     anchor::{self, Guard, Pose, Rect, Side},
+    jar::Site,
 };
 use objc2::{
     define_class, msg_send,
@@ -22,10 +26,11 @@ use objc2_app_kit::{
     NSAccessibility, NSAccessibilityAnnouncementKey,
     NSAccessibilityAnnouncementRequestedNotification, NSAccessibilityPostNotificationWithUserInfo,
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSButton, NSColor, NSCursor, NSEvent, NSEventMask, NSEventType, NSFont, NSImage, NSImageView,
-    NSLineBreakMode, NSResponder, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSBackingStoreType, NSButton, NSColor, NSCursor, NSEvent, NSEventMask, NSEventType,
+    NSFloatingWindowLevel, NSFont, NSImage, NSImageView, NSLineBreakMode, NSPanel, NSResponder,
+    NSScreen, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindow, NSWorkspace,
+    NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_graphics::{CGColor, CGPath};
 use objc2_foundation::{
@@ -56,9 +61,15 @@ pub enum Wish {
     Person { keys: bool },
 }
 
+#[derive(Debug, Clone, Copy)]
 pub enum Choice {
     Safari,
+    /// Put away for now, with Escape or a click beside it.
     Close,
+    /// Bring the sign-in back from Safari.
+    Bring,
+    /// Its own close button. Nothing is brought back any more.
+    Stop,
 }
 
 /// Numbers for where the offer hangs: left, top, width and height.
@@ -256,6 +267,9 @@ pub struct KeyIvars {
     guard: Rc<Cell<Option<Guard>>>,
     /// Absent on the button that closes the offer.
     face: Option<Face>,
+    means: Choice,
+    /// It lies over another application and takes the first click.
+    over: bool,
     /// It takes the keyboard only if the offer was opened with it.
     keys: Cell<bool>,
     lit: Cell<bool>,
@@ -284,7 +298,7 @@ define_class!(
         // The click that only brings the window back is not an answer.
         #[unsafe(method(acceptsFirstMouse:))]
         fn first(&self, _: Option<&NSEvent>) -> bool {
-            false
+            self.ivars().over
         }
 
         #[unsafe(method(acceptsFirstResponder))]
@@ -332,7 +346,11 @@ define_class!(
                     NSTrackingArea::alloc(),
                     NSRect::ZERO,
                     NSTrackingAreaOptions::MouseEnteredAndExited
-                        | NSTrackingAreaOptions::ActiveInKeyWindow
+                        | if self.ivars().over {
+                            NSTrackingAreaOptions::ActiveAlways
+                        } else {
+                            NSTrackingAreaOptions::ActiveInKeyWindow
+                        }
                         | NSTrackingAreaOptions::InVisibleRect,
                     Some(self),
                     None,
@@ -359,12 +377,13 @@ define_class!(
         #[unsafe(method(floePress:))]
         fn pressed(&self, _: Option<&AnyObject>) {
             let me = self.ivars();
-            let choice = match me.face {
-                None => Choice::Close,
-                Some(_) if !me.guard.get().is_some_and(|g| g.allows(Instant::now())) => return,
-                Some(_) => Choice::Safari,
-            };
-            let _ = me.proxy.send_event(Event::Offer(me.id, choice));
+            let ready = me.guard.get().is_some_and(|g| g.allows(Instant::now()));
+            if me.face.is_none() || ready {
+                // The second half of a double click comes too early for whatever
+                // the button says next. The next turn starts to count again.
+                me.guard.set(None);
+                let _ = me.proxy.send_event(Event::Offer(me.id, me.means));
+            }
         }
     }
 );
@@ -376,6 +395,8 @@ impl Key {
         id: TabId,
         guard: Rc<Cell<Option<Guard>>>,
         face: Option<Face>,
+        means: Choice,
+        over: bool,
     ) -> Retained<Self> {
         let round = if face.is_some() { 8. } else { 11. };
         let key = Self::alloc(main).set_ivars(KeyIvars {
@@ -383,6 +404,8 @@ impl Key {
             id,
             guard,
             face,
+            means,
+            over,
             keys: Cell::new(false),
             lit: Cell::new(false),
         });
@@ -474,6 +497,8 @@ impl Views {
         proxy: &Proxy,
         id: TabId,
         guard: &Rc<Cell<Option<Guard>>>,
+        means: Choice,
+        over: bool,
     ) -> Self {
         let plain = || {
             let view = NSView::initWithFrame(NSView::alloc(main), NSRect::ZERO);
@@ -487,7 +512,11 @@ impl Views {
         let shade = plain();
         let body = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(main), NSRect::ZERO);
         body.setMaterial(NSVisualEffectMaterial::Popover);
-        body.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
+        body.setBlendingMode(if over {
+            NSVisualEffectBlendingMode::BehindWindow
+        } else {
+            NSVisualEffectBlendingMode::WithinWindow
+        });
         body.setState(NSVisualEffectState::Active);
         body.setWantsLayer(true);
         let tint = plain();
@@ -510,7 +539,15 @@ impl Views {
             ),
         };
         let (title, line) = (face.title.clone(), face.line.clone());
-        let go = Key::new(main, proxy.clone(), id, guard.clone(), Some(face));
+        let go = Key::new(
+            main,
+            proxy.clone(),
+            id,
+            guard.clone(),
+            Some(face),
+            means,
+            over,
+        );
         go.setFrame(rect(Rect::new(PAD, PAD, wide, CARD[1] - 2. * PAD)));
         let icon =
             NSImageView::initWithFrame(NSImageView::alloc(main), rect(Rect::new(8., 7., 32., 32.)));
@@ -520,7 +557,15 @@ impl Views {
         go.addSubview(&title);
         go.addSubview(&line);
 
-        let close = Key::new(main, proxy.clone(), id, guard.clone(), None);
+        let close = Key::new(
+            main,
+            proxy.clone(),
+            id,
+            guard.clone(),
+            None,
+            Choice::Stop,
+            over,
+        );
         close.setFrame(rect(Rect::new(
             CARD[0] - END + 4.,
             (CARD[1] - 22.) / 2.,
@@ -555,6 +600,15 @@ impl Views {
             go,
             close,
         }
+    }
+
+    fn say(&self, title: &str, line: &str) {
+        if let Some(face) = &self.go.ivars().face {
+            face.title.setStringValue(&text(title));
+            face.line.setStringValue(&text(line));
+        }
+        self.go.setAccessibilityLabel(Some(&text(title)));
+        self.go.setAccessibilityHelp(Some(&text(line)));
     }
 
     /// The page behind it never makes the words hard to read, so the glass is
@@ -631,6 +685,80 @@ impl Views {
     }
 }
 
+/// The card in a small window of its own. It floats over Safari and leaves the
+/// keyboard there.
+pub struct Pill {
+    window: Retained<NSPanel>,
+    /// The window shows them. Only a test presses them itself.
+    #[cfg_attr(not(test), expect(dead_code))]
+    views: Views,
+}
+
+impl Drop for Pill {
+    fn drop(&mut self) {
+        self.window.orderOut(None);
+        self.window.close();
+    }
+}
+
+impl Pill {
+    /// Around the card, for its shadow.
+    const RIM: f64 = 24.;
+
+    pub fn new(proxy: &Proxy, id: TabId, site: &str, dark: bool) -> Option<Self> {
+        let main = MainThreadMarker::new()?;
+        let card = Rect::new(Self::RIM, Self::RIM, CARD[0], CARD[1]);
+        let size = NSSize::new(card.w + 2. * Self::RIM, card.h + 2. * Self::RIM);
+        let screen = NSScreen::mainScreen(main)?.visibleFrame();
+        let at = NSPoint::new(
+            screen.origin.x + (screen.size.width - size.width) / 2.,
+            screen.origin.y + Self::RIM,
+        );
+        let window = NSPanel::initWithContentRect_styleMask_backing_defer(
+            NSPanel::alloc(main),
+            NSRect::new(at, size),
+            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+            NSBackingStoreType::Buffered,
+            true,
+        );
+        // It belongs to this struct, not to AppKit's list of windows.
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setFloatingPanel(true);
+        window.setLevel(NSFloatingWindowLevel);
+        window.setHidesOnDeactivate(false);
+        window.setOpaque(false);
+        window.setHasShadow(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
+        let guard = Rc::new(Cell::new(Some(Guard::new(Instant::now(), card))));
+        let views = Views::new(main, proxy, id, &guard, Choice::Bring, true);
+        views.stage.setFrame(NSRect::new(NSPoint::ZERO, size));
+        window.contentView()?.addSubview(&views.stage);
+        views.dress(dark);
+        views.say(BACK, &format!("When you’re signed in to {site}."));
+        views.draw(&anchor::pose(1., card, card, true), card);
+        // A test shows nothing.
+        #[cfg(not(test))]
+        window.orderFrontRegardless();
+        Some(Self { window, views })
+    }
+
+    #[cfg(test)]
+    pub fn press(&self, go: bool) {
+        unsafe {
+            if go {
+                &self.views.go
+            } else {
+                &self.views.close
+            }
+            .performClick(None)
+        };
+    }
+}
+
 /// Where the numbers of the field are counted from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Spot {
@@ -680,7 +808,7 @@ impl Offer {
         Ok(Self {
             tab,
             wish,
-            views: Views::new(main, proxy, tab, &guard),
+            views: Views::new(main, proxy, tab, &guard, Choice::Safari, false),
             guard,
             monitor: None,
             asked: Asked::Answered,
@@ -762,16 +890,6 @@ impl Offer {
         })
     }
 
-    fn say(&self, title: &str, line: &str) {
-        let go = &self.views.go;
-        if let Some(face) = &go.ivars().face {
-            face.title.setStringValue(&text(title));
-            face.line.setStringValue(&text(line));
-        }
-        go.setAccessibilityLabel(Some(&text(title)));
-        go.setAccessibilityHelp(Some(&text(line)));
-    }
-
     /// The keyboard stays where it is, so VoiceOver has to be told.
     fn announce(&self, title: &str, line: &str) {
         let Some(window) = self.window() else { return };
@@ -824,7 +942,7 @@ fn room(b: &Bounds) -> [f64; 2] {
 }
 
 fn offered(now: Passkey) -> bool {
-    matches!(now, Passkey::Offered | Passkey::Failed)
+    !matches!(now, Passkey::None | Passkey::Dismissed)
 }
 
 /// A page asks once. After the offer was put away it can ask again only if
@@ -845,24 +963,34 @@ fn turn(now: Passkey, wish: Wish) -> Turn {
     }
 }
 
+const BACK: &str = "Bring sign-in back to floe";
+
 /// The title and the one line under it.
 fn words(
     now: Passkey,
     access: platform::Access,
     url: Option<&Url>,
-) -> (&'static str, &'static str) {
+    stayed: bool,
+) -> (&'static str, String) {
     const TITLE: &str = "Sign in with Safari";
     let whole = url.is_some_and(|url| address::handoff(url).as_ref() == Some(url));
-    match (now, access) {
+    let (title, line) = match (now, access) {
+        (Passkey::Sent | Passkey::SentHome, _) => {
+            let site = url.and_then(Site::of);
+            let name = site.as_ref().map_or("this site", Site::name);
+            return (BACK, format!("Copies only {name}’s cookies from Safari."));
+        }
         (Passkey::Failed, _) => (
             "Safari didn’t open",
             "Try again, or sign in another way here.",
         ),
         (_, platform::Access::Authorized) => (TITLE, "Or choose the passkey option on this page."),
+        _ if stayed => (TITLE, "It stayed in Safari. Use a password or code."),
         // The address holds a code or a token, which stays here.
-        _ if !whole => (TITLE, "Starts over on the site’s front page in Safari."),
-        _ => (TITLE, "The sign-in finishes in Safari and stays there."),
-    }
+        _ if !whole => (TITLE, "Starts on the site’s front page in Safari."),
+        _ => (TITLE, "Then you bring the sign-in back to floe."),
+    };
+    (title, line.into())
 }
 
 impl Shell {
@@ -902,7 +1030,9 @@ impl Shell {
             page.wish = wish;
             page.met = false;
         }
-        self.passkey(id, Passkey::Offered)
+        // Safari has it already. What is left to offer is the way back.
+        let sent = self.trip.as_ref().and_then(|t| t.offers(id));
+        self.passkey(id, sent.unwrap_or(Passkey::Offered))
     }
 
     pub(super) fn anchor(&mut self, id: TabId, hint: Hint) -> Result<()> {
@@ -952,7 +1082,9 @@ impl Shell {
     /// Bring what can be seen in step with `Page::passkey`. Runs on every turn of
     /// the event loop and says when it wants to run again.
     pub(super) fn show_offer(&mut self, now: Instant) -> Option<Instant> {
+        self.expire_trip(now);
         let id = self.model.current().active;
+        let stayed = self.stayed(id, now);
         let bounds = (self.placed.iter())
             .find(|p| p.id == id && !self.setup && self.pages.contains_key(&id))
             .map(|p| p.bounds);
@@ -1033,10 +1165,14 @@ impl Shell {
 
         if open && offer.kind != Some(page.passkey) {
             let url = platform::shown(&page.view).and_then(|url| Url::parse(&url).ok());
-            let (title, line) = words(page.passkey, platform::passkeys(), url.as_ref());
-            offer.say(title, line);
+            let (title, line) = words(page.passkey, platform::passkeys(), url.as_ref(), stayed);
+            offer.views.say(title, &line);
             if !page.met || offer.kind.is_some() {
-                offer.announce(title, line);
+                offer.announce(title, &line);
+            }
+            // It means something else now. A second click on it does nothing.
+            if offer.kind.is_some() {
+                offer.guard.set(None);
             }
             offer.kind = Some(page.passkey);
         }
@@ -1083,6 +1219,7 @@ impl Shell {
     /// Another page takes the place of this one. What was offered to the old one
     /// never lies over the new one.
     pub(super) fn leave_offer(&mut self, id: TabId) {
+        self.leave_trip(id);
         if let Some(page) = self.pages.get_mut(&id) {
             page.passkey = Passkey::None;
             page.met = false;
@@ -1164,14 +1301,19 @@ fn only_a_press_brings_back_an_offer_that_was_put_away() {
 fn the_offer_says_where_the_sign_in_goes() {
     use platform::Access::{Authorized, Unsupported};
     let url = |s| Url::parse(s).unwrap();
-    let line = |now, access, s| words(now, access, Some(&url(s))).1;
+    let line = |now, access, s| words(now, access, Some(&url(s)), false).1;
     let plain = "https://github.com/login";
     let private = "https://github.com/login?code=private";
-    assert!(line(Passkey::Offered, Unsupported, plain).contains("finishes in Safari"));
+    assert!(line(Passkey::Offered, Unsupported, plain).contains("back to floe"));
+    for now in [Passkey::Sent, Passkey::SentHome] {
+        assert!(line(now, Unsupported, private).contains("only github.com’s"));
+    }
+    let stayed = words(Passkey::Offered, Unsupported, Some(&url(plain)), true);
+    assert!(stayed.1.contains("stayed in Safari"));
     assert!(line(Passkey::Offered, Unsupported, private).contains("front page"));
     assert!(line(Passkey::Offered, Authorized, plain).contains("on this page"));
     assert_eq!(
-        words(Passkey::Failed, Unsupported, None).0,
+        words(Passkey::Failed, Unsupported, None, false).0,
         "Safari didn’t open"
     );
 }

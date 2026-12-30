@@ -80,7 +80,7 @@ const letterUI = (() => {
           {
             id: "passkeys",
             say: `I use passkeys<br><span class="phrase">in <span class="w">Safari</span><span class="tail">.</span></span>`,
-            pick: () => `${passkeyDemo}<p>floe can’t use passkeys on a Mac yet, so it offers Sign in with Safari right under the sign-in field. Passwords, your password manager and other 2FA still work right here.</p>`,
+            pick: () => `${passkeyDemo}<p>floe can’t use passkeys on a Mac yet, so it offers Sign in with Safari under the sign-in field and lets you bring the sign-in back. Passwords, your password manager and other 2FA still work right here.</p>`,
           },
         ]
       : []),

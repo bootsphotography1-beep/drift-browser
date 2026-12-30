@@ -570,14 +570,13 @@ def the_key_is_quiet_and_only_asks_the_host(browser, html):
         assert app.js(asked) == [False, True]
         # The offer is there: the key makes room and moves nothing.
         place = app.js("$('find').getBoundingClientRect().x")
-        for kind in ("offered", "failed"):
+        for kind in ("offered", "failed", "sent", "sentHome"):
             app.render(mac(kind, prefs=prefs))
             app.until("getComputedStyle(passkeys).visibility === 'hidden'")
             assert app.js("$('find').getBoundingClientRect().x") == place and app.js("passkeySpot()") == spot
             assert "Safari" not in app.js("document.body.innerText"), "a second prompt"
-        for kind in ("dismissed", "sent", "sentHome"):
-            app.render(mac(kind, prefs=prefs))
-            app.until("getComputedStyle(passkeys).visibility === 'visible' && +getComputedStyle(passkeys).opacity > .99")
+        app.render(mac("dismissed", prefs=prefs))
+        app.until("getComputedStyle(passkeys).visibility === 'visible' && +getComputedStyle(passkeys).opacity > .99")
         app.close()
 
 
@@ -624,7 +623,7 @@ def the_setup_of_a_mac_explains_passkeys(browser, html):
     page = "letterUI.node.querySelector('[data-page=passkeys]')"
     assert app.js("letterUI.at") == 4 and app.js(f"getComputedStyle({page}).visibility") == "visible"
     words = app.js(f"{page}.querySelector('p').textContent")
-    for part in ("Sign in with Safari", "Passwords", "password manager", "2FA"):
+    for part in ("Sign in with Safari", "bring the sign-in back", "Passwords", "password manager", "2FA"):
         assert part in words, words
     assert words.count(". ") == 1, "two sentences at most"
     # The same picture as the real thing: the offer hangs under the field.

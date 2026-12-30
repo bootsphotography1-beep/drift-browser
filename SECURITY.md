@@ -88,7 +88,8 @@ In scope (floe code in this repository):
   device-verification checks that gate floe's own password operations;
 - the local chrome interface and its boundary with web pages;
 - import handling for data floe reads from other browsers or from files the
-  user supplies;
+  user supplies, including the cookies of one site that a Mac user brings back
+  from Safari;
 - navigation, request filtering and downloads as floe implements them.
 
 <!-- Sources: docs/architecture.md:9-11 (chrome/page boundary), :16-32 (profile

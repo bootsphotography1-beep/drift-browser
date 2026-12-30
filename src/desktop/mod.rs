@@ -21,6 +21,12 @@ mod keyboard;
 #[cfg(target_os = "macos")]
 #[path = "macos_offer.rs"]
 mod offer;
+#[cfg(target_os = "macos")]
+#[path = "macos_sheet.rs"]
+mod sheet;
+#[cfg(target_os = "macos")]
+#[path = "macos_return.rs"]
+mod trip;
 // Run by `tests/mac_pages.rs`, which has the main thread. Unused elsewhere.
 #[cfg(all(test, target_os = "macos"))]
 #[allow(dead_code)]
@@ -436,6 +442,7 @@ enum Passkey {
     Offered,
     /// Put away by hand. The page cannot bring it back.
     Dismissed,
+    /// Safari has the page. The offer is now to bring the sign-in back.
     Sent,
     /// Safari got the front page, because the address held something private.
     SentHome,
@@ -463,6 +470,9 @@ enum Event {
     /// What was done with the offer over the page of this tab.
     #[cfg(target_os = "macos")]
     Offer(TabId, offer::Choice),
+    /// How far the way back from Safari with this number has come.
+    #[cfg(target_os = "macos")]
+    Trip(u64, trip::Step),
     /// Where the offer over this page may hang.
     #[cfg(target_os = "macos")]
     Anchor(TabId, offer::Hint),
@@ -872,6 +882,11 @@ struct Shell {
     menu: Option<Menu>,
     #[cfg(target_os = "macos")]
     offer: Option<offer::Offer>,
+    #[cfg(target_os = "macos")]
+    trip: Option<trip::Trip>,
+    /// Where the last sign-in from Safari went.
+    #[cfg(target_os = "macos")]
+    brought: Option<trip::Brought>,
     /// The paper of floe is a dark one.
     #[cfg(target_os = "macos")]
     dark: bool,
@@ -938,6 +953,10 @@ impl Shell {
         } else {
             Passkey::SentHome
         };
+        self.set_out(trip::Trip::new(id, &shown, target.clone(), sent))?;
+        if self.stay_here() {
+            return self.departed(id, sent);
+        }
         platform::open_in_safari(&target, &self.proxy, move |opened| {
             Event::Safari(id, if opened { sent } else { Passkey::Failed })
         });
@@ -1231,7 +1250,10 @@ impl Shell {
     /// Let go of a page. One that still downloads stays, out of sight and empty.
     fn drop_page(&mut self, id: TabId) -> Result<()> {
         self.vault.forget(id);
-        let Some(page) = self.pages.remove(&id) else {
+        let page = self.pages.remove(&id);
+        #[cfg(target_os = "macos")]
+        self.end_trip(id)?;
+        let Some(page) = page else {
             return Ok(());
         };
         #[cfg(target_os = "macos")]
@@ -2895,7 +2917,9 @@ impl Shell {
             #[cfg(windows)]
             Event::Begun(id) => id,
             #[cfg(target_os = "macos")]
-            Event::Safari(id, now) => return self.passkey(id, now),
+            Event::Safari(id, now) => return self.departed(id, now),
+            #[cfg(target_os = "macos")]
+            Event::Trip(no, step) => return self.returned(no, step),
             #[cfg(target_os = "macos")]
             Event::PasskeyBehind(id) => return self.wanted(id, offer::Wish::Behind),
             #[cfg(target_os = "macos")]
@@ -2905,7 +2929,13 @@ impl Shell {
             #[cfg(target_os = "macos")]
             Event::Offer(id, choice) => {
                 return match choice {
+                    offer::Choice::Safari if self.away(id) => self.bring(id),
                     offer::Choice::Safari => self.open_in_safari(id),
+                    offer::Choice::Bring => self.bring(id),
+                    offer::Choice::Stop => {
+                        self.end_trip(id)?;
+                        self.passkey(id, Passkey::Dismissed)
+                    }
                     offer::Choice::Close => self.passkey(id, Passkey::Dismissed),
                 }
             }
@@ -3308,6 +3338,10 @@ fn new_shell(
         material,
         #[cfg(target_os = "macos")]
         offer: None,
+        #[cfg(target_os = "macos")]
+        trip: None,
+        #[cfg(target_os = "macos")]
+        brought: None,
         #[cfg(target_os = "macos")]
         dark: false,
         menu: None,

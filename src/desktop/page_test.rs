@@ -539,6 +539,7 @@ fn passkeys(tour: &mut Tour, other: &str) {
         .handle(Event::Offer(id, offer::Choice::Safari))
         .unwrap();
     check(tour, "the page in Safari", Passkey::Sent, &[&at_b]);
+    comes_back(tour, id, &at_b);
     let private = format!("{other}/b?code=private");
     tour.go(&private);
     tour.run(6., |shell| {
@@ -575,6 +576,250 @@ fn passkeys(tour: &mut Tour, other: &str) {
         if ok { "PASS" } else { "FAIL" }
     );
     tour.failed += usize::from(!ok);
+}
+
+/// From Safari to the tab, by the card that floats over Safari. The page is in
+/// Safari already. Its cookies are those that WebKit wrote for the fixture.
+fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
+    use trip::test::{press, ASKED, CHOSEN, FOLDER, TOLD};
+    let say = |tour: &mut Tour, name: &str, ok: bool| {
+        let (state, told) = (
+            tour.shell.pages.get(&id).map(|p| p.passkey),
+            TOLD.with_borrow(Clone::clone),
+        );
+        println!(
+            "{} {name}{}",
+            if ok { "PASS" } else { "FAIL" },
+            if ok {
+                String::new()
+            } else {
+                format!(": {state:?} {told}")
+            }
+        );
+        tour.failed += usize::from(!ok);
+    };
+    let told = |part: &str| TOLD.with_borrow(|t| t.contains(part));
+    // The guard of a card that just came.
+    let again = |tour: &mut Tour| {
+        TOLD.take();
+        tour.run(0.6, |_| false);
+        press(&tour.shell, true)
+    };
+    let cookies =
+        "document.cookie.split('; ').filter(c => /^(plain|httponly|lax)=/.test(c)).sort().join()";
+    let dir = tempfile::tempdir().unwrap();
+    let mut jar = include_bytes!("../../tests/fixtures/webkit.binarycookies").to_vec();
+    // The fixture has run out by now. Its cookies all end at the same moment.
+    let end = 1_798_749_076_f64 - 978_307_200.;
+    let later = (end + 1e9).to_le_bytes();
+    let mut renewed = 0;
+    for i in 0..jar.len() - 8 {
+        if jar[i..i + 8] == end.to_le_bytes() {
+            jar[i..i + 8].copy_from_slice(&later);
+            renewed += 1;
+        }
+    }
+    assert_eq!(renewed, 8);
+    trip::test::forget();
+    // Safari was opened again for this, because the card is older than that.
+    tour.shell.departed(id, Passkey::Sent).unwrap();
+    let there = press(&tour.shell, true);
+    tour.run(0.3, |_| false);
+    let quiet = ASKED.get() == 0 && platform::FORWARD.get() == 0;
+    say(
+        tour,
+        "a click that comes with the card does nothing",
+        there && quiet,
+    );
+    // Somebody else's tab is in front by now.
+    tour.shell.command(Command::New).unwrap();
+    let elsewhere = tour.shell.model.current().active;
+    FOLDER.set(Some(dir.path().into()));
+    let pressed = again(tour);
+    tour.run(3., |_| !TOLD.with_borrow(String::is_empty));
+    let state = tour.shell.pages[&id].passkey;
+    let front = tour.shell.model.current().active == id && platform::FORWARD.get() == 1;
+    say(
+        tour,
+        "the card over Safari brings floe and the same tab to the front",
+        pressed && front && !press(&tour.shell, true),
+    );
+    say(
+        tour,
+        "without the folder nothing is copied, and it can be tried again",
+        ASKED.get() == 1 && state == Passkey::Sent && told("Nothing was copied"),
+    );
+    // From here on with the card in the page.
+    let card = |tour: &mut Tour| {
+        TOLD.take();
+        tour.run(3., |shell| {
+            shell.pages[&id].passkey == Passkey::Sent
+                && offer::test::says(shell)[0].starts_with("Bring")
+        });
+        tour.run(1., |_| false);
+        offer::test::press(&tour.shell, true);
+        tour.run(0.1, |_| false);
+    };
+    CHOSEN.set(Some("/tmp".into()));
+    card(tour);
+    tour.run(3., |_| told("not Safari’s"));
+    say(
+        tour,
+        "another folder is not read",
+        ASKED.get() == 2 && told("not Safari’s"),
+    );
+    CHOSEN.set(Some(dir.path().into()));
+    std::fs::write(dir.path().join("Cookies.binarycookies"), &jar).unwrap();
+    let before = tour.script(cookies);
+    card(tour);
+    let came = tour.run(6., |_| told("Copied localhost’s cookies"));
+    tour.run(6., |shell| {
+        !shell.pages[&id].going && !shell.pages[&id].loading
+    });
+    let after = tour.script(cookies);
+    say(
+        tour,
+        "the cookies of the site are there after the folder was chosen",
+        came && before == "\"\"" && after == "\"lax=1,plain=1\"",
+    );
+    say(tour, "the tab loaded its page again", {
+        let tab = tour.shell.model.tab(id).unwrap();
+        tab.url == at && tour.shell.trip.is_none() && tour.shell.pages[&id].passkey == Passkey::None
+    });
+    // The site asks once more, so that was not enough for it.
+    tour.script("navigator.credentials.get({publicKey:{challenge:new Uint8Array(32),timeout:1000}}).catch(()=>0);1");
+    tour.run(3., |shell| offer::test::says(shell)[1].contains("stayed"));
+    say(
+        tour,
+        "a site that still asks is not promised anything",
+        offer::test::says(&tour.shell)[1].contains("stayed in Safari"),
+    );
+    // The folder is open now. Another trip needs no dialog, and one can be called off.
+    let away = |tour: &mut Tour| {
+        tour.run(1., |_| false);
+        tour.shell
+            .handle(Event::Offer(id, offer::Choice::Safari))
+            .unwrap();
+        tour.run(3., |shell| shell.pages[&id].passkey == Passkey::Sent);
+    };
+    away(tour);
+    let there = press(&tour.shell, false);
+    tour.run(1., |shell| shell.trip.is_none());
+    say(
+        tour,
+        "its close button calls it off",
+        there && tour.shell.trip.is_none() && tour.shell.pages[&id].passkey == Passkey::Dismissed,
+    );
+    std::fs::write(dir.path().join("Cookies.binarycookies"), b"cook\0\0\0\0").unwrap();
+    away(tour);
+    let pressed = again(tour);
+    tour.run(3., |_| told("no sign-in"));
+    say(
+        tour,
+        "a site without cookies in Safari is called that",
+        pressed
+            && ASKED.get() == 3
+            && told("Safari has saved no sign-in for localhost")
+            && tour.shell.trip.is_none(),
+    );
+    std::fs::write(dir.path().join("Cookies.binarycookies"), b"another format").unwrap();
+    away(tour);
+    let pressed = again(tour);
+    tour.run(3., |_| told("could not be read"));
+    say(
+        tour,
+        "a file that floe cannot read is not called a missing sign-in",
+        pressed && told("could not be read") && tour.shell.trip.is_none(),
+    );
+    // One window has one way back. The first tab must not go on offering it.
+    away(tour);
+    tour.shell.command(Command::Select(elsewhere)).unwrap();
+    tour.go(at);
+    tour.run(6., |shell| {
+        shell.model.tab(elsewhere).unwrap().url == at && !shell.pages[&elsewhere].loading
+    });
+    tour.shell
+        .handle(Event::Offer(elsewhere, offer::Choice::Safari))
+        .unwrap();
+    tour.run(3., |shell| shell.pages[&elsewhere].passkey == Passkey::Sent);
+    say(
+        tour,
+        "a second tab that goes to Safari takes the way back with it",
+        tour.shell.away(elsewhere) && tour.shell.pages[&id].passkey == Passkey::Dismissed,
+    );
+    // Unloaded to save memory, and closed after that.
+    tour.shell.command(Command::Select(id)).unwrap();
+    tour.shell.pages.remove(&elsewhere);
+    tour.run(0.3, |_| false);
+    let waits = tour.shell.trip.is_some();
+    tour.shell.command(Command::Close(elsewhere)).unwrap();
+    tour.run(0.3, |_| false);
+    say(
+        tour,
+        "the card over Safari goes with its tab",
+        waits && tour.shell.trip.is_none(),
+    );
+    // The small window of Safari in front of floe, where macOS has one to give.
+    use sheet::test::{close, count, ready, SHOWN, THERE};
+    let handed = || platform::HANDED.with_borrow(Vec::len);
+    let (asked, gone) = (ASKED.get(), handed());
+    let real = ready(&tour.shell.window);
+    say(tour, "macOS would begin the session that floe makes", real);
+    THERE.set(true);
+    away(tour);
+    let shown = SHOWN.with_borrow(|all| all.last().map(|(url, _)| url.clone()));
+    say(
+        tour,
+        "a small window of Safari takes the page, and nobody leaves floe",
+        shown.as_deref() == Some(at) && handed() == gone && tour.shell.away(id),
+    );
+    close();
+    tour.run(0.3, |_| false);
+    say(
+        tour,
+        "a closed window copies nothing by itself and leaves the offer",
+        ASKED.get() == asked && tour.shell.away(id) && !press(&tour.shell, true),
+    );
+    tour.shell
+        .handle(Event::Offer(id, offer::Choice::Stop))
+        .unwrap();
+    away(tour);
+    let open = count();
+    let pressed = again(tour);
+    tour.run(3., |_| told("could not be read"));
+    say(
+        tour,
+        "bringing it back closes the window",
+        open == 1 && pressed && count() == 0 && told("could not be read"),
+    );
+    away(tour);
+    let open = count();
+    press(&tour.shell, false);
+    tour.run(1., |shell| shell.trip.is_none());
+    say(
+        tour,
+        "calling it off closes the window",
+        open == 1 && count() == 0 && tour.shell.trip.is_none(),
+    );
+    THERE.set(false);
+    let gone = handed();
+    away(tour);
+    say(
+        tour,
+        "without that window Safari itself opens",
+        count() == 0 && handed() == gone + 1 && tour.shell.away(id),
+    );
+    tour.shell
+        .command(Command::Go("http://127.0.0.1:1/".into()))
+        .unwrap();
+    tour.shell.model.tab_mut(id).unwrap().url = "https://example.org/".into();
+    tour.shell.leave_offer(id);
+    say(
+        tour,
+        "a tab that went to another site is left alone",
+        tour.shell.trip.is_none() && !press(&tour.shell, true),
+    );
+    platform::HANDED.with_borrow_mut(|all| all.truncate(1));
 }
 
 /// Where the native card hangs, for a page that plays along and one that does not.
@@ -766,16 +1011,34 @@ fn offers(tour: &mut Tour, other: &str) {
     say(
         tour,
         "the words on the card",
-        line[0] == "Sign in with Safari" && line[1].contains("finishes in Safari"),
+        line[0] == "Sign in with Safari" && line[1].contains("back to floe"),
         format!("{line:?}"),
     );
     card::press(&tour.shell, true);
-    tour.run(3., |shell| card::seen(shell).is_none());
+    card::press(&tour.shell, true);
+    tour.run(3., |shell| card::says(shell)[0].starts_with("Bring"));
     say(
         tour,
         "a click on the card",
-        handed() == [at_b.clone()] && card::seen(&tour.shell).is_none(),
-        format!("{:?}", handed()),
+        handed() == [at_b.clone()] && card::says(&tour.shell)[0].starts_with("Bring"),
+        format!("{:?} {:?}", handed(), card::says(&tour.shell)),
+    );
+    // The second half of a double click does not mean the new words.
+    card::press(&tour.shell, true);
+    tour.run(0.2, |_| false);
+    say(
+        tour,
+        "a double click only opens Safari",
+        platform::FORWARD.get() == 0 && tour.shell.trip.is_some(),
+        String::new(),
+    );
+    card::press(&tour.shell, false);
+    tour.run(1., |shell| card::seen(shell).is_none());
+    say(
+        tour,
+        "its close button calls the way back off",
+        tour.shell.trip.is_none() && card::seen(&tour.shell).is_none(),
+        String::new(),
     );
 
     // A frame can ask. Neither its place nor its address counts.
@@ -805,6 +1068,7 @@ fn offers(tour: &mut Tour, other: &str) {
         handed() == [at_b.clone()],
         format!("{:?}", handed()),
     );
+    tour.shell.handle(Event::Offer(id, Choice::Stop)).unwrap();
 
     // It goes with its page and with its tab.
     fresh(tour, &at_b);
@@ -1325,6 +1589,87 @@ fn closing_the_page_answers_what_is_open(events: &EventLoop<Message>) {
     wait(0.3, || false);
 }
 
+/// WebKit writes a file as Safari has it, and what floe reads there signs another
+/// store in: the server gets the cookie that no script can see.
+fn a_session_goes_from_one_store_to_another(events: &EventLoop<Message>) {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let site = format!("http://localhost:{}", server.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buffer = [0; 8192];
+            let size = stream.read(&mut buffer).unwrap_or(0);
+            let text = String::from_utf8_lossy(&buffer[..size]).to_string();
+            let sent = (text.lines())
+                .find_map(|l| l.strip_prefix("Cookie: "))
+                .unwrap_or("nobody");
+            let set = if text.starts_with("GET /in ") {
+                "Set-Cookie: sid=fixture; HttpOnly; SameSite=Lax; Max-Age=9999\r\nSet-Cookie: brief=1\r\n"
+            } else {
+                ""
+            };
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n{set}\r\n<title>{sent}</title>");
+        }
+    });
+    let ids = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+    let [safari, floe] = ids.map(|id| Stage::new(events, Some(*id.as_bytes())));
+    safari.view.load_url(&format!("{site}/in")).unwrap();
+    assert!(safari.until("document.title === 'nobody'"));
+    let exe = std::env::current_exe().unwrap();
+    let folder = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("Library/WebKit")
+        .join(exe.file_name().unwrap())
+        .join(format!("WebsiteDataStore/{}/Cookies", ids[0]));
+    let began = Instant::now();
+    assert!(
+        wait(20., || folder.join("Cookies.binarycookies").exists()),
+        "WebKit wrote nothing"
+    );
+    println!("written after {:?}", began.elapsed());
+    let haul = trip::test::take(&folder, &site);
+    let trip::Haul::Cookies(found) = &haul else {
+        panic!("nothing was read")
+    };
+    assert_eq!(found.iter().map(|c| &*c.name).collect::<Vec<_>>(), ["sid"]);
+    let other = trip::test::take(&folder, "https://example.org/");
+    assert!(matches!(other, trip::Haul::Cookies(all) if all.is_empty()));
+    floe.view.load_url(&format!("{site}/")).unwrap();
+    assert!(floe.until("document.title === 'nobody'"));
+    let landed = Rc::new(Cell::new(None));
+    let tell = landed.clone();
+    trip::test::give(&floe.view, &haul, move |count| tell.set(Some(count)));
+    assert!(wait(5., || landed.get().is_some()));
+    assert_eq!(landed.get(), Some(1));
+    floe.view.load_url(&format!("{site}/again")).unwrap();
+    assert!(
+        floe.until("document.title === 'sid=fixture'"),
+        "{}",
+        floe.ask("document.title")
+    );
+    assert_eq!(floe.ask("document.cookie"), "\"\"", "a script can see it");
+    drop((safari, floe));
+    for id in ids {
+        remove_store(*id.as_bytes());
+    }
+}
+
+fn remove_store(id: [u8; 16]) {
+    let main = MainThreadMarker::new().unwrap();
+    let gone = Rc::new(Cell::new(false));
+    let tell = gone.clone();
+    let done = block2::RcBlock::new(move |_: *mut objc2_foundation::NSError| tell.set(true));
+    wait(0.3, || false);
+    unsafe {
+        objc2_web_kit::WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(
+            &objc2_foundation::NSUUID::from_bytes(id),
+            &done,
+            main,
+        )
+    };
+    wait(5., || gone.get());
+}
+
 /// Cookies and storage go, and the store of another container keeps its own.
 fn clearing_erases_one_store(events: &EventLoop<Message>) {
     let ids = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()].map(|id| *id.as_bytes());
@@ -1353,21 +1698,7 @@ fn clearing_erases_one_store(events: &EventLoop<Message>) {
     assert_eq!(has(ids[0]), r#""|""#);
     assert_eq!(has(ids[1]), r#""a=1|1""#);
     // Only the two stores that were made above.
-    let main = MainThreadMarker::new().unwrap();
-    for id in ids {
-        let gone = Rc::new(Cell::new(false));
-        let tell = gone.clone();
-        let done = block2::RcBlock::new(move |_: *mut objc2_foundation::NSError| tell.set(true));
-        wait(0.3, || false);
-        unsafe {
-            objc2_web_kit::WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(
-                &objc2_foundation::NSUUID::from_bytes(id),
-                &done,
-                main,
-            )
-        };
-        wait(5., || gone.get());
-    }
+    ids.into_iter().for_each(remove_store);
 }
 
 pub fn run() {
@@ -1398,6 +1729,7 @@ pub fn run() {
         a_page_can_be_kept_from_asking_again,
         closing_the_page_answers_what_is_open,
         clearing_erases_one_store,
+        a_session_goes_from_one_store_to_another,
     );
     // WebKit makes a folder under the name of this program. Leave none behind.
     let name = std::env::current_exe().unwrap();

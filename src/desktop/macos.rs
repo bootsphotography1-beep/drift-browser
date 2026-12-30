@@ -816,6 +816,34 @@ pub fn open_in_safari(
     );
 }
 
+#[cfg(test)]
+thread_local! {
+    pub static FORWARD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// In front of whatever somebody was using, after they pressed a card of floe.
+pub fn come_forward(window: &tao::window::Window) {
+    // A test stays out of sight. It counts how often it would have come.
+    #[cfg(test)]
+    if true {
+        FORWARD.set(FORWARD.get() + 1);
+        return;
+    }
+    use objc2_app_kit::{NSApplication, NSWindow};
+    use tao::platform::macos::WindowExtMacOS;
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    // tao does not focus a window that is still on its way out of the Dock.
+    // SAFETY: tao hands out its own NSWindow, which outlives this call.
+    if let Some(window) = unsafe { window.ns_window().cast::<NSWindow>().as_ref() } {
+        window.deminiaturize(None);
+        window.makeKeyAndOrderFront(None);
+    }
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(main).activateIgnoringOtherApps(true);
+}
+
 fn entitled(name: &str) -> bool {
     use std::ffi::c_void;
     #[link(name = "Security", kind = "framework")]
