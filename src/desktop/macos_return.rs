@@ -81,6 +81,8 @@ pub struct Trip {
     back: Option<Instant>,
     /// Since when its cookies are being copied.
     busy: Option<Instant>,
+    /// When the button was pressed that brings them back, by the clock on the wall.
+    pressed: Option<SystemTime>,
     pill: Option<offer::Pill>,
     /// Safari's small window in front of floe, unless Safari itself has the page.
     sheet: Option<sheet::Sheet>,
@@ -105,6 +107,7 @@ impl Trip {
             until: Instant::now() + LIFETIME,
             back: None,
             busy: None,
+            pressed: None,
             pill: None,
             sheet: None,
         })
@@ -118,6 +121,12 @@ impl Trip {
     pub fn offers(&self, id: TabId) -> Option<Passkey> {
         (self.tab == id && self.back.is_none()).then_some(self.sent)
     }
+}
+
+/// Whether a copy that began then may still land. The clock on the wall goes on while
+/// the Mac sleeps, and one that was set back ends it too.
+pub fn recent(begun: SystemTime) -> bool {
+    begun.elapsed().is_ok_and(|gone| gone <= PATIENCE)
 }
 
 /// Where Safari has kept its cookies since it runs in a sandbox. Named profiles
@@ -398,7 +407,7 @@ impl Shell {
         let Some(trip) = (self.trip.as_mut()).filter(|t| t.tab == id && t.back.is_none()) else {
             return Ok(());
         };
-        trip.back = Some(Instant::now());
+        (trip.back, trip.pressed) = (Some(Instant::now()), Some(SystemTime::now()));
         (trip.pill, trip.sheet) = (None, None);
         // First of all somebody is back in floe, whatever comes of the rest.
         self.model.select(id);
@@ -428,6 +437,10 @@ impl Shell {
     }
 
     pub(super) fn returned(&mut self, no: u64, step: Step) -> Result<()> {
+        // Nothing comes over into a window that is on its way out.
+        if self.leaving.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(());
+        }
         // Whoever closed it is in floe again, where the card in the page is enough.
         // It says nothing about the sign-in, so nothing is copied for it.
         if let (Step::Shut, Some(trip)) = (&step, &mut self.trip) {
@@ -440,8 +453,12 @@ impl Shell {
             return Ok(());
         };
         let (id, site) = (trip.tab, trip.site.name().to_owned());
+        let recent = trip.pressed.is_some_and(recent);
         match step {
             Step::Shut => Ok(()),
+            Step::Haul(Haul::Cookies(_)) if !recent => {
+                self.keep("That took too long. Nothing was copied. You can try again.")
+            }
             Step::Haul(Haul::Closed) => {
                 // The card is there again, for whoever would rather not.
                 let whole = trip.site.clone();

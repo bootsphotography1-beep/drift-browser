@@ -758,8 +758,13 @@ const tour = (() => {
   function step() {
     if (!guided() || !(on("signin") || on("allow"))) return false;
     if (walk === "busy") return true;
-    if (on("signin") || walk === "again") send({ fromSafari: "import" });
-    else {
+    // At once, and not when the host answers: Back may be the next thing pressed.
+    if (on("signin") || walk === "again") {
+      walk = "busy";
+      send({ fromSafari: "import" });
+      label();
+    } else {
+      walk = "waiting";
       // macOS may close floe for this. What was picked so far is safe then.
       if (!alone()) keepSides();
       send({ fromSafari: "allow" });

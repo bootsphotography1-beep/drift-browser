@@ -914,6 +914,13 @@ def the_one_screen_that_explains_the_switch(browser, html):
             app.page.keyboard.press("Enter")
             says(app, "closed")
             app.until("tour.page === 'allow' && tour.resting")
+            # Back at once, before the host has said a word.
+            app.js("tour.node.querySelector('.next').click(); tour.node.querySelector('.back').click()")
+            assert sent(app, "fromSafari")[-2:] == ["allow", "stop"]
+            app.until("tour.page === 'signin' && tour.resting")
+            app.page.keyboard.press("Enter")
+            says(app, "closed")
+            app.until("tour.page === 'allow' && tour.resting")
             app.page.keyboard.press("Enter")
             says(app, "waiting")
         # The switch is on. Nobody has to press anything any more.

@@ -70,6 +70,8 @@ pub struct Import {
     again: Option<(Job, Option<TabId>)>,
     /// Since when it is being copied.
     since: Option<Instant>,
+    /// The same by the clock on the wall, which goes on while the Mac sleeps.
+    begun: Option<SystemTime>,
     watch: Option<Watch>,
     /// When somebody went to System Settings, in seconds since 1970. Opening floe
     /// again does not start this afresh.
@@ -148,7 +150,7 @@ impl Import {
     fn end(&mut self) {
         let waited = self.watch.take().is_some();
         self.no += 1;
-        (self.job, self.tab, self.since) = (None, None, None);
+        (self.job, self.tab, self.since, self.begun) = (None, None, None, None);
         if waited {
             self.keep(None);
         }
@@ -166,6 +168,9 @@ impl Shell {
     }
 
     pub(super) fn import_from_safari(&mut self, ask: Ask) -> Result<()> {
+        if self.leaving.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         match ask {
             // One at a time.
             Ask::Import if self.safari.since.is_some() => Ok(()),
@@ -259,6 +264,7 @@ impl Shell {
         self.safari.end();
         let own = &mut self.safari;
         (own.job, own.tab, own.since) = (Some(job), tab, Some(Instant::now()));
+        own.begun = Some(SystemTime::now());
         let no = own.no;
         let (sender, window) = (self.proxy.sender.clone(), self.window.id());
         std::thread::Builder::new()
@@ -278,6 +284,8 @@ impl Shell {
         let stop = Arc::new(AtomicBool::new(false));
         let own = &mut self.safari;
         own.watch = Some(Watch(stop.clone()));
+        // The last one may have sent its answer already. It is not about this press.
+        own.no += 1;
         let pause = own.job.clone().map(|job| Pause {
             since: own.left,
             alone: own.alone,
@@ -336,6 +344,10 @@ impl Shell {
                 self.closed_to_floe()
             }
             Step::Haul(Haul::Nothing) => self.import_ends("unread"),
+            // The Mac slept in the middle of it. The press is too long ago by now.
+            Step::Haul(Haul::Cookies(_)) if !self.safari.begun.is_some_and(trip::recent) => {
+                self.import_ends("unread")
+            }
             Step::Haul(Haul::Cookies(all)) if all.is_empty() => self.import_ends("none"),
             Step::Haul(Haul::Cookies(all)) => {
                 // The card was for the page in that tab. It may show another by now.
@@ -416,6 +428,20 @@ pub mod test {
     thread_local! {
         /// Everything the interface was told.
         pub static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// As if the Mac had slept for an hour since the copy began.
+    pub fn slept(shell: &mut Shell) {
+        shell.safari.begun = Some(SystemTime::now() - Duration::from_secs(3600));
+    }
+
+    /// What a watcher says that was replaced before anybody heard it.
+    pub fn late(shell: &mut Shell, no: u64) {
+        shell.import_step(no, Step::Late).unwrap();
+    }
+
+    pub fn number(shell: &Shell) -> u64 {
+        shell.safari.no
     }
 
     /// As if macOS had closed floe that many seconds after the press and opened it again.

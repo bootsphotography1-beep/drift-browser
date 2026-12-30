@@ -682,6 +682,10 @@ fn imports(tour: &mut Tour, id: TabId) {
     );
     allow(dir.path(), false);
     let ok = ask(tour, Ask::Import, "closed") && ask(tour, Ask::Allow, "waiting");
+    // Pressed twice, and what the first watcher had to say comes after that.
+    let first = safari::test::number(&tour.shell);
+    let ok = ok && ask(tour, Ask::Allow, "waiting");
+    safari::test::late(&mut tour.shell, first);
     allow(dir.path(), true);
     tour.run(6., |_| imported().starts_with("done"));
     let there = tour.script(cookies);
@@ -702,7 +706,7 @@ fn imports(tour: &mut Tour, id: TabId) {
     say(
         tour,
         "a second import needs no screen",
-        ok && !tour.shell.setup && opened() == 2 && there == "\"lax=1,plain=1\"",
+        ok && !tour.shell.setup && opened() == 3 && there == "\"lax=1,plain=1\"",
     );
     write(b"cook\0\0\0\0");
     let ok = ask(tour, Ask::Import, "none");
@@ -722,6 +726,18 @@ fn imports(tour: &mut Tour, id: TabId) {
         "a copy that never ends is given up, and nothing comes of it later",
         imported().starts_with("unread"),
     );
+    tour.script(forget);
+    tour.shell
+        .command(Command::FromSafari(Ask::Import))
+        .unwrap();
+    safari::test::slept(&mut tour.shell);
+    tour.run(6., |_| imported().starts_with("unread"));
+    let there = tour.script(cookies);
+    say(
+        tour,
+        "nothing lands after a Mac slept in the middle of it",
+        imported().starts_with("unread") && there == "\"\"",
+    );
     // macOS closes floe when the switch is turned on, and opens it again.
     SAID.take();
     safari::test::reopened(&mut tour.shell, None, 60);
@@ -730,7 +746,7 @@ fn imports(tour: &mut Tour, id: TabId) {
     say(
         tour,
         "floe goes on after it was opened again",
-        imported() == one && tour.shell.setup && opened() == 2,
+        imported() == one && tour.shell.setup && opened() == 3,
     );
     safari::test::reopened(&mut tour.shell, Some("example.org"), 60);
     tour.shell.resume_import().unwrap();
