@@ -21,14 +21,13 @@ synthetic URL.
 | Latest release | Yes |
 | Older versions | No |
 
-<!-- Sources: Cargo.toml:3 (version 0.2.0), README.md:10 ("v0.2 is a development
-     build"), commit 77809bc. Supported-versions policy confirmed by the
+<!-- Sources: Cargo.toml:3 (version 0.1.0), README.md:10 ("v0.1.0 is an early
+     release"). Supported-versions policy confirmed by the
      maintainer, 2026-12-29. -->
 
-Only the latest release receives security fixes. floe has no stable release
-yet — 0.2.0 is still a development build — so until a first stable release
-exists, the current development build is the version to report against and
-to update to.
+Only the latest release receives security fixes. v0.1.0 is an early release
+for testing, so the latest release is the version to report against and to
+update to.
 <!-- Sources: README.md:10; Cargo.toml:3,6 (publish = false). -->
 
 ## Reporting a vulnerability

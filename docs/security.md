@@ -1,9 +1,9 @@
 # floe security, in plain language
 
 This page describes what floe protects, what it does not protect, and what is
-still missing. Updated 29 December 2026.
+still missing. Updated 30 December 2026.
 
-floe is at version 0.2.0 and is still a development build, so treat this page
+floe is at version 0.1.0 and is still an early release, so treat this page
 as a description of a work in progress, not of a finished product.
 <!-- Sources: Cargo.toml:3; README.md:10. -->
 
