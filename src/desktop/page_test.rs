@@ -672,7 +672,7 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
     std::fs::write(dir.path().join("Cookies.binarycookies"), &jar).unwrap();
     let before = tour.script(cookies);
     card(tour);
-    let came = tour.run(6., |_| told("Copied localhost’s cookies"));
+    let came = tour.run(6., |_| told("Your localhost sign-in came over"));
     tour.run(6., |shell| {
         !shell.pages[&id].going && !shell.pages[&id].loading
     });

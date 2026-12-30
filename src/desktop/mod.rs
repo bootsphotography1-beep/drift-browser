@@ -16,6 +16,9 @@ mod demo;
 #[cfg(target_os = "macos")]
 mod dialogs;
 mod downloads;
+#[cfg(target_os = "macos")]
+#[path = "macos_guide.rs"]
+mod guide;
 mod handoff;
 mod history;
 mod icons;
@@ -290,6 +293,12 @@ enum Command {
     /// Show how a sign-in with Safari goes, on a page that floe keeps for it.
     #[cfg(target_os = "macos")]
     SignInDemo,
+    /// A step of the walk through a sign-in with Safari.
+    #[cfg(target_os = "macos")]
+    Guide(guide::Ask),
+    /// That walk by itself, from Settings.
+    #[cfg(target_os = "macos")]
+    BringSignIns,
     Go(String),
     Suggest(u64, u64, TabId, bool, String),
     Back,
@@ -365,7 +374,14 @@ impl Command {
     /// Whether the chrome may ask for this while the tour covers the window.
     fn in_setup(&self) -> bool {
         #[cfg(target_os = "macos")]
-        if matches!(self, Self::SignInDemo) {
+        if matches!(
+            self,
+            Self::SignInDemo
+                | Self::Guide(_)
+                | Self::BrowserStatus
+                | Self::SetDefaultBrowser
+                | Self::BrowserSettings
+        ) {
             return true;
         }
         matches!(
@@ -931,6 +947,9 @@ struct Shell {
     /// The sign-in that the tour shows, and the page in it.
     #[cfg(target_os = "macos")]
     demo: Option<(sheet::Sheet, demo::Door)>,
+    /// The walk through a sign-in with Safari, once it has begun.
+    #[cfg(target_os = "macos")]
+    guide: Option<guide::Guide>,
     /// The paper of floe is a dark one.
     #[cfg(target_os = "macos")]
     dark: bool,
@@ -998,13 +1017,7 @@ impl Shell {
             Passkey::SentHome
         };
         self.set_out(trip::Trip::new(id, &shown, target.clone(), sent))?;
-        if self.stay_here() {
-            return self.departed(id, sent);
-        }
-        platform::open_in_safari(&target, &self.proxy, move |opened| {
-            Event::Safari(id, if opened { sent } else { Passkey::Failed })
-        });
-        Ok(())
+        self.hand_over(id, &target, sent)
     }
 
     fn refresh_url(&mut self, id: TabId) -> bool {
@@ -1763,6 +1776,7 @@ impl Shell {
         #[cfg(target_os = "macos")]
         {
             state["passkeys"] = json!(platform::passkeys());
+            state["guide"] = json!(self.guide.as_ref().is_some_and(|g| g.alone));
         }
         state
     }
@@ -2369,6 +2383,8 @@ impl Shell {
             }
             Command::PauseSite(..) => {}
             Command::Replay => {
+                #[cfg(target_os = "macos")]
+                self.guide_over()?;
                 self.setup = true;
                 self.sync()?;
             }
@@ -2396,6 +2412,7 @@ impl Shell {
                     #[cfg(target_os = "macos")]
                     {
                         self.demo = None;
+                        self.guide_over()?;
                     }
                     if self.model.tab(active).is_some_and(|t| t.url == SETTINGS) {
                         self.model.new_tab(BLANK.into());
@@ -2777,6 +2794,10 @@ impl Shell {
                 }
             }
             #[cfg(target_os = "macos")]
+            Command::Guide(ask) => return self.guide(ask),
+            #[cfg(target_os = "macos")]
+            Command::BringSignIns => self.guide_from_settings()?,
+            #[cfg(target_os = "macos")]
             Command::SignInDemo => {
                 if self.setup {
                     let proxy = self.proxy.clone();
@@ -2988,6 +3009,7 @@ impl Shell {
                     offer::Choice::Safari => self.open_in_safari(id),
                     offer::Choice::Bring => self.bring(id),
                     offer::Choice::Stop => {
+                        self.guide_says("stopped")?;
                         self.end_trip(id)?;
                         self.passkey(id, Passkey::Dismissed)
                     }
@@ -3399,6 +3421,8 @@ fn new_shell(
         brought: None,
         #[cfg(target_os = "macos")]
         demo: None,
+        #[cfg(target_os = "macos")]
+        guide: None,
         #[cfg(target_os = "macos")]
         dark: false,
         menu: None,
@@ -3855,6 +3879,8 @@ mod tests {
             r#"{"seedContainers":[["Work","rust"]]}"#,
             #[cfg(target_os = "macos")]
             r#""signInDemo""#,
+            #[cfg(target_os = "macos")]
+            r#"{"guide":{"open":"example.com"}}"#,
         ] {
             assert!(read(sent).in_setup(), "{sent}");
         }
@@ -3892,6 +3918,13 @@ mod tests {
             (r#"{"passkeys":false}"#, true),
             (r#""signInDemo""#, true),
             (r#"{"signInDemo":"https://example.org/"}"#, false),
+            // The walk names a site, and has no say in the folder or the tab.
+            (r#""bringSignIns""#, true),
+            (r#"{"guide":{"open":"example.org"}}"#, true),
+            (r#"{"guide":"back"}"#, true),
+            (r#"{"guide":"folder"}"#, true),
+            (r#"{"guide":{"folder":"/tmp"}}"#, false),
+            (r#"{"guide":{"back":4}}"#, false),
             // Nothing in a web view can accept or close the offer.
             (r#"{"safari":4}"#, false),
             (r#"{"dismissPasskeys":4}"#, false),

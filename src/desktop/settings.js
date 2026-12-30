@@ -117,7 +117,9 @@ if (macBrowser) {
   const row = el(`<div class="row" id="default-browser">
     ${lineOf(glyph("globe").outerHTML, "Default browser", "Checking…", false)}
   </div>`);
-  settings.querySelector("[data-section=general]").append(row);
+  const bring = el(`<div class="row" id="bring-sign-ins">${lineOf(glyph("key-round").outerHTML, "Bring sign-ins from Safari", "", false)}</div>`);
+  bring.querySelector("button").onclick = () => send("bringSignIns");
+  settings.querySelector("[data-section=general]").append(row, bring);
   const button = row.querySelector("button"), value = row.querySelector(".value");
   const status = el(`<small>Checking macOS…</small>`);
   row.querySelector(".name").append(status);
@@ -125,6 +127,7 @@ if (macBrowser) {
   button.disabled = true;
   let pending = false, manual = false;
   window.browserStatus = (current, finished) => {
+    tour.browser(current, finished);
     if (finished) pending = false;
     if (pending) return;
     manual = !current && (finished || manual);

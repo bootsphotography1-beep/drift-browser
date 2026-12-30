@@ -978,7 +978,7 @@ fn words(
         (Passkey::Sent | Passkey::SentHome, _) => {
             let site = url.and_then(Site::of);
             let name = site.as_ref().map_or("this site", Site::name);
-            return (BACK, format!("Copies only {name}’s cookies from Safari."));
+            return (BACK, format!("Copies only your {name} sign-in."));
         }
         (Passkey::Failed, _) => (
             "Safari didn’t open",

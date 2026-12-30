@@ -282,20 +282,53 @@
   color: var(--muted);
 }
 /* What an import has to say stands under the list, which makes room for it. */
-#tour [data-page="import"] .pick {
+#tour [data-page]:is([data-page="import"], [data-page="site"], [data-page="back"], [data-page="folder"]) .pick {
   display: flex;
   flex-direction: column;
   height: calc(var(--list) + 34px);
 }
-#tour .from {
+#tour .pick > .rows {
   flex: 0 1 auto;
 }
-#tour .from + .heard {
+#tour p.heard {
   flex: none;
   padding-top: 8px;
 }
-#tour .from + .heard:empty {
+#tour p.heard:empty {
   display: none;
+}
+/* None of the rows is picked, so there is nothing under them. */
+#tour .rows.none::before {
+  opacity: 0;
+}
+#tour .other {
+  flex: none;
+  height: var(--row);
+  margin: 0 -10px;
+  width: auto;
+}
+#tour .other input {
+  min-width: 0;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1.5px solid var(--line);
+  background: none;
+  color: var(--ink);
+  font: var(--fw) 15px/20px var(--fu);
+}
+#tour .other input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+#tour .other.on input {
+  border-color: var(--ink);
+}
+#tour .other.on .ck path {
+  stroke-dashoffset: 0;
+}
+#tour .came .opt .ck path {
+  stroke-dashoffset: 0;
 }
 
 /* ---------- the way back and on ---------- */
@@ -358,6 +391,19 @@
   opacity: 0.9;
 }
 
+#tour.guided .steps {
+  gap: 3px;
+}
+#tour.guided .steps svg {
+  width: 10px;
+}
+#tour.walking .next kbd {
+  display: none;
+}
+#tour .steps .off {
+  display: none;
+}
+
 /* ---------- on the painting ---------- */
 #tour .stand {
   position: absolute;
@@ -376,7 +422,7 @@
 #tour .stand[data-for="containers"] {
   padding-top: 15vh;
 }
-#tour .stand[data-for="signin"] {
+#tour .stand[data-for~="signin"] {
   padding-top: 60vh;
 }
 #tour .stand.on {
@@ -700,6 +746,202 @@
   order: 0;
 }
 
+/* ---------- two pictures of what comes next ---------- */
+/* Both play the same few seconds again and again: the window comes, a hand goes to
+   the button and presses it. */
+#tour :is([data-for="back"], [data-for="folder"]).stand {
+  padding-top: 20vh;
+}
+#tour .shot {
+  position: relative;
+  display: grid;
+  width: min(420px, calc(100vw - var(--x) - var(--w) - 64px));
+  height: min(280px, 44vh);
+  grid-template-rows: 28px minmax(0, 1fr);
+}
+#tour .shot-page {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding-bottom: 72px;
+  border-radius: 12px;
+  background: var(--raised);
+}
+#tour .shot-page b {
+  font: 400 22px/28px var(--fd), serif;
+}
+#tour .shot-page i {
+  width: 150px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--slab);
+}
+#tour .shot-page i:last-child {
+  width: 100px;
+}
+#tour .shot-card {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  display: grid;
+  gap: 1px;
+  width: 268px;
+  margin-left: -134px;
+  padding: 11px 16px;
+  border-radius: 14px;
+  background: var(--canvas);
+  box-shadow: 0 0 0 1px var(--line), 0 14px 32px -10px #0005;
+  font: var(--fw) 14px/20px var(--fu);
+}
+#tour .shot-card b {
+  font-weight: var(--fw-on);
+}
+#tour .shot-card small {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted);
+}
+#tour .panel {
+  grid-template-rows: auto 30px minmax(0, 1fr) 32px;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 20px;
+  font: 400 12px/16px var(--sys);
+}
+#tour .panel p {
+  font: inherit;
+  color: var(--ink);
+  text-align: center;
+}
+#tour .panel-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#tour .panel-bar i {
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--slab);
+}
+#tour .panel-bar .long {
+  width: 74px;
+}
+#tour .panel-bar span {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 26px;
+  border-radius: 13px;
+  background: color-mix(in srgb, #0a6cff 16%, transparent);
+  box-shadow: 0 0 0 2px #0a6cff;
+  font-weight: 600;
+}
+#tour .panel-bar svg {
+  width: 14px;
+  height: 14px;
+}
+#tour .panel-in {
+  display: grid;
+  grid-template-columns: 0.42fr 1fr;
+  gap: 8px;
+  min-height: 0;
+  overflow: hidden;
+}
+#tour .panel-in > div {
+  display: grid;
+  align-content: start;
+  gap: 9px;
+  padding: 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+#tour .panel-in i {
+  width: 76%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--slab);
+}
+#tour .panel-in i:nth-child(even) {
+  width: 58%;
+}
+#tour .panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  gap: 8px;
+}
+#tour .panel-foot span:not(.demo) {
+  min-width: 76px;
+  padding: 6px 14px;
+  border-radius: 14px;
+  background: var(--slab);
+  font-weight: 500;
+  text-align: center;
+}
+#tour .panel-foot .allow.allow {
+  background: #0a6cff;
+  color: #fff;
+}
+#tour .panel-foot .demo {
+  position: static;
+  margin-right: auto;
+}
+#tour .hand {
+  position: absolute;
+  right: 26px;
+  bottom: 4px;
+  width: 26px;
+  height: 26px;
+  fill: var(--ink);
+  stroke: var(--canvas);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+#tour .shot-card ~ .hand {
+  right: 104px;
+  bottom: 10px;
+}
+#tour .stand.on .hand {
+  animation: tour-hand 5s var(--s) infinite;
+}
+#tour .stand.on :is(.allow, .shot-card) {
+  animation: tour-press 5s var(--s) infinite;
+}
+@keyframes tour-hand {
+  0%,
+  12% {
+    transform: translate(-150px, 26px);
+    opacity: 0;
+  }
+  22% {
+    opacity: 1;
+  }
+  46%,
+  88% {
+    transform: none;
+    opacity: 1;
+  }
+  100% {
+    transform: none;
+    opacity: 0;
+  }
+}
+@keyframes tour-press {
+  0%,
+  50%,
+  62%,
+  100% {
+    transform: none;
+  }
+  56% {
+    transform: scale(0.95);
+  }
+}
+
 /* The page puts the keyboard on the answer in use, which already shows it. A ring
    appears once the keyboard moves. */
 #tour:not(.keys) :focus-visible {
@@ -767,6 +1009,12 @@
   #tour h1 {
     font-size: 7.9vw;
   }
+  #tour .steps svg {
+    width: 10px;
+  }
+  #tour.walking .steps {
+    visibility: hidden;
+  }
 }
 @media (max-height: 460px) {
   #tour {
@@ -781,7 +1029,7 @@
     line-height: 28px;
   }
   #tour .pick,
-  #tour [data-page="import"] .pick {
+  #tour [data-page]:is([data-page="import"], [data-page="site"], [data-page="back"], [data-page="folder"]) .pick {
     height: var(--list);
     margin: 0 -10px;
     padding: 0 10px;
@@ -819,6 +1067,7 @@
   #tour *,
   #tour .rows::before {
     transition: none !important;
+    animation: none !important;
   }
 }
 @media (prefers-reduced-transparency: reduce) {
