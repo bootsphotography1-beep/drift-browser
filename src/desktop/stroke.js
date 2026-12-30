@@ -221,13 +221,13 @@ void main() {
     }
   }
 
-  // Leaving, the painting breaks into specks that the wind takes to the right.
+  // Leaving, it is washed off the paper from the left, in broad soft patches.
   float a = 1.;
   if (gone > 0.) {
-    float speckle = hash(floor(gl_FragCoord.xy / max(1., view.z / 520.)));
-    float front = (px.x - focus.x + focus.y) / focus.y * .28 + cloud(px * 3.2 + vec2(-gone * .8, seed)) * .6;
-    a = smoothstep(0., .22, front - gone * 1.5 + .26 + (speckle - .5) * .42);
-    a = mix(a, step(.5, a), .5);
+    float front = (px.x - focus.x + focus.y) / focus.y * .30 + cloud(px * 1.9 + vec2(-gone * .3, seed)) * .62;
+    a = smoothstep(0., .36, front - gone * 1.62 + .36);
+    // The color gathers where the paper is just getting wet.
+    c.rgb *= 1. - .10 * a * (1. - a) * 4.;
   }
   gl_FragColor = vec4(c.rgb * a, a);
 }`;

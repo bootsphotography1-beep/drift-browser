@@ -26,7 +26,8 @@ const tour = (() => {
     LIGHT = 1500,
     OPENING = 2600,
     RING = 1500,
-    PARTING = 1700,
+    PARTING = 1100,
+    PATIENCE = 1400, // for a first new tab that is slow to draw
     OUT = 200,
     IN = 420;
   const NARROW = "(max-width: 900px)"; // as in tour.css
@@ -44,6 +45,8 @@ const tour = (() => {
     at = 0,
     shown = false,
     going = false,
+    open = false, // what lies under the painting can be seen, or is about to be
+    turning = 0,
     leave = null, // takes the painting away at once, while it is still coming apart
     // what was picked
     source = -1, // the browser to bring things from, or none
@@ -108,7 +111,7 @@ const tour = (() => {
     cancelAnimationFrame(raf);
     timer = raf = 0;
     last = performance.now();
-    if (!art || !shown || reduced() || document.hidden || !document.hasFocus()) return;
+    if (!art || !shown || leave || reduced() || document.hidden || !document.hasFocus()) return;
     timer = setTimeout(() => (raf = requestAnimationFrame(tick)), FRAME_MS - 10);
   }
   function tick(now) {
@@ -157,7 +160,15 @@ const tour = (() => {
   const light = () => {
     const to = +isNight();
     if (!shown) return;
-    reduced() ? dusk.set(to) : dusk.to(to, LIGHT);
+    if (reduced()) dusk.set(to);
+    else {
+      // The rows and buttons go with the paper. None follows at a pace of its own.
+      node.classList.add("turning");
+      clearTimeout(turning);
+      const mine = node;
+      turning = setTimeout(() => mine.classList.remove("turning"), LIGHT);
+      dusk.to(to, LIGHT);
+    }
     paint();
   };
 
@@ -186,7 +197,7 @@ const tour = (() => {
     ["system", "With the day", "Follows this computer"],
   ];
   // Who asks for the passkey here, and how it goes.
-  const native = () => !state.mac || state.passkeys === "authorized";
+  const native = () => !state.mac || (!state.guide && state.passkeys === "authorized");
   const who = () => (state.mac ? "your Mac" : "Windows Hello");
   const ways = () => [
     ["Press the passkey button", "On any site that has one"],
@@ -195,8 +206,10 @@ const tour = (() => {
   ];
   // The walk through a sign-in with Safari has these steps. Next leads into it.
   const WALK = ["site", "back", "folder", "came"];
-  const steps = (list) =>
-    `<ol class="rows ways none" style="--n:3">${list.map(([name, more], i) => `<li class="opt">${cells(`<i class="no">${i + 1}</i>`, name, more)}</li>`).join("")}</ol>`;
+  const steps = (list, id = "") =>
+    `<ol class="rows ways none"${id && ` id="tells-${id}"`} style="--n:3">${list.map(([name, more], i) => `<li class="opt">${cells(`<i class="no">${i + 1}</i>`, name, more)}</li>`).join("")}</ol>`;
+  // In a small window the picture has no place beside the words, so it is asked for.
+  const SEE = '<button type="button" class="txt play see" aria-expanded="false"><span>Show the picture</span></button>';
   const NOTE = "Some sites need Safari to let you in. floe can bring that over. Nothing is uploaded.";
   const walkthrough = () => [
     {
@@ -204,7 +217,7 @@ const tour = (() => {
       say: ["Bring your sign-ins over.", "They stay on this Mac."],
       pick: () =>
         `<div class="rows one which-way" role="radiogroup" aria-labelledby="say-signin"></div>
-        <div class="try"><button type="button" class="txt play"><span>Try the demo</span></button><span class="heard" role="status">${NOTE}</span></div>`,
+        <div class="try"><button type="button" class="txt play"><span>Try the demo</span></button><span class="heard" role="status" id="about-walk">${NOTE}</span></div>`,
     },
     {
       id: "site",
@@ -223,7 +236,7 @@ const tour = (() => {
           ["Sign in with Safari", "The way you always do"],
           ["Find the small floe card", "It stays on top of Safari"],
           ["Press its button", "It says: Bring sign-in back to floe"],
-        ]) + '<p class="heard" role="status"></p>',
+        ], "back") + SEE + '<p class="heard" role="status"></p>',
     },
     {
       id: "folder",
@@ -234,14 +247,14 @@ const tour = (() => {
           ["Your Mac opens a window", "Safari keeps your sign-ins there"],
           ["Leave it as it is", "The right folder is open"],
           ["Press Allow", "The blue button at the bottom"],
-        ]) + '<p class="heard" role="status"></p>',
+        ], "folder") + SEE + '<p class="heard" role="status"></p>',
     },
     {
       id: "came",
-      say: ["It came over.", "You are all set."],
+      say: ["It came over.", "Now open the site."],
       tells: true,
       pick: () =>
-        `<ul class="rows came"></ul><div class="try"><button type="button" class="txt play another"><span>Bring another</span></button><span class="heard">If a site still asks, use your password there.</span></div>`,
+        `<ul class="rows came" id="tells-came"></ul><div class="try"><button type="button" class="txt play another"><span>Bring another</span></button><span class="heard">If a site still asks, use your password there.</span></div>`,
     },
   ];
   const guided = () => state.mac && !native();
@@ -288,20 +301,21 @@ const tour = (() => {
   const HAND = '<svg class="hand" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l13 8.2-6 1.2-3 5.6z"/></svg>';
   // The page in Safari, and the card of floe that floats over it.
   const safariPicture = () => `<div class="mini shot" role="img" aria-label="Picture: a site in Safari. On top of it floats the small floe card with its button, Bring sign-in back to floe.">
-      <div class="crumb"><i></i><span>example.com in Safari</span></div><div class="shot-page"><b>You’re signed in</b><i></i><i></i></div>
-      <div class="shot-card"><b>Bring sign-in back to floe</b><small>Copies only your example.com sign-in.</small></div>${HAND}</div>`;
+      <div class="crumb"><i></i><span><span class="where">example.com</span> in Safari</span></div><div class="shot-page"><b>You’re signed in</b><i></i><i></i></div>
+      <div class="shot-card"><b>Bring sign-in back to floe</b><small>Copies only your <span class="where">example.com</span> sign-in.</small></div>${HAND}</div>`;
   /* What macOS will show, before it does. It is only a picture, and says so. The
      name of the folder is the one that stands in the window. */
   const folderPicture = () => `<div class="mini shot panel" role="img" aria-label="Picture of the window that your Mac will open. The right folder is already open. Press Allow, the blue button at the bottom.">
       <p>This is the right folder. Press Allow.</p>
       <div class="panel-bar"><i></i><i></i><span>${glyph("folder-open").outerHTML}Cookies</span><i class="long"></i></div>
       <div class="panel-in"><div>${"<i></i>".repeat(5)}</div><div>${"<i></i>".repeat(4)}</div></div>
-      <div class="panel-foot"><span class="demo">Picture</span><span>Cancel</span><span class="allow">Allow</span></div>${HAND}</div>`;
+      <div class="panel-foot"><span>Cancel</span><span class="allow">Allow</span></div>${HAND}</div>`;
+  const CAPTION = '<p class="hint" aria-hidden="true">Just a picture. The real one comes next.</p>';
   const stage = () => `<div class="stand" data-for="containers" inert><div class="mini" aria-label="Demo: two containers side by side" role="group">
       <div class="names" role="tablist" aria-label="Containers"></div><div class="lane"></div></div>
       <p class="hint" aria-hidden="true">Swipe it</p></div>
-    ${guided() ? `<div class="stand" data-for="back" inert>${safariPicture()}</div><div class="stand" data-for="folder" inert>${folderPicture()}</div>` : ""}
-    <div class="stand" data-for="signin site" inert><div class="mini visit" aria-hidden="true"><div class="crumb"><i></i><span>example.com</span></div>
+    ${guided() ? `<div class="stand" data-for="back" inert>${safariPicture()}${CAPTION.replace("The real one comes next", "Look for the real one in Safari")}</div><div class="stand" data-for="folder" inert>${folderPicture()}${CAPTION}</div>` : ""}
+    <div class="stand" data-for="signin site" inert><div class="mini visit" aria-hidden="true"><div class="crumb"><i></i><span class="where">example.com</span></div>
       <div class="door"><b class="hello">Welcome back</b><span class="box">ada@example.com</span><span class="press"></span></div>
       <div class="inside"><svg viewBox="0 0 24 24"><path pathLength="1" d="M4.6 12.8C6.4 14.2 8 16 9.4 18.2C11.8 12.6 15.2 8.2 20 4.8"/></svg><b>You’re in</b></div></div>
       <div class="dim"></div>
@@ -315,12 +329,12 @@ const tour = (() => {
 
   function build() {
     PAGES = questions();
-    node = el(`<div id="tour" role="dialog" aria-modal="true" aria-label="Welcome to floe" aria-describedby="about-floe" tabindex="-1">
+    node = el(`<div id="tour" role="dialog" aria-modal="true" aria-label="${state.guide ? "Bring sign-ins from Safari" : "Welcome to floe"}" aria-describedby="${state.guide ? "about-walk" : "about-floe"}" tabindex="-1">
       <canvas aria-hidden="true"></canvas><svg class="streak" aria-hidden="true" viewBox="0 0 100 20" preserveAspectRatio="none"><path d="M0 11C20 6 34 13 52 10S82 7 100 11L100 13C80 10 66 14 50 13S18 11 0 14Z"/></svg>
       <div class="hold"></div>
       <div class="col">${PAGES.map(
         // The answers carry the question already. Where there are none, the step does.
-        (p, i) => `<section class="pg" data-page="${p.id}" role="group" aria-label="Step ${i + 1} of ${guided() && !state.guide && !WALK.includes(p.id) ? PAGES.length - WALK.length : PAGES.length}${p.tells ? `. ${p.say.join(" ")}` : ""}">${say(p.id, ...p.say)}<div class="pick">${p.pick()}</div></section>`,
+        (p, i) => `<section class="pg" data-page="${p.id}" role="group" aria-label="Step ${i + 1} of ${guided() && !state.guide && !WALK.includes(p.id) ? PAGES.length - WALK.length : PAGES.length}${p.tells ? `. ${p.say.join(" ")}` : ""}"${p.tells && WALK.includes(p.id) ? ` aria-describedby="tells-${p.id}" tabindex="-1"` : ""}>${say(p.id, ...p.say)}<div class="pick">${p.pick()}</div></section>`,
       ).join("")}
         <footer><button type="button" class="txt back"><span></span></button><span class="steps" role="img">${PAGES.map(
           () => `<svg viewBox="0 0 30 12" aria-hidden="true"><path d="${DASH}"/></svg>`,
@@ -352,6 +366,10 @@ const tour = (() => {
     node.addEventListener("keydown", (e) => {
       if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
       node.classList.add("keys");
+      if (node.classList.contains("peeking") && /^(Escape|Enter| |Tab)$/.test(e.key)) {
+        e.preventDefault();
+        return peek(false);
+      }
       if (e.key === "Tab") return trap(e);
       // Enter goes on from an answer. On any other button it presses that.
       if (e.key === "Enter" && (!e.target.closest("button") || e.target.closest(".rows"))) {
@@ -470,7 +488,10 @@ const tour = (() => {
   }
   const told = (id, words) => {
     const n = page(id)?.querySelector(".heard");
-    if (n) reword(n, words);
+    if (!n) return;
+    reword(n, words);
+    // In a very low window it stands below what can be seen.
+    if (words) n.scrollIntoView({ block: "nearest" });
   };
 
   /* Up to three sides, one for each line of the stroke. Those that exist already
@@ -644,7 +665,7 @@ const tour = (() => {
   const sheet = () => one(".sheet");
   function wireSheet() {
     one(".play").onclick = play;
-    one(".press").onclick = play;
+    one(".press").onclick = () => (on("site") ? forward() : play());
     one(".press").textContent = native() ? "Sign in with a passkey" : "Sign in with Safari";
     sheet().classList.toggle("mac", state.mac);
     one("#sheet-name").textContent = native() ? (state.mac ? "Sign in with a passkey" : "Sign in with Windows Hello") : "Sign in with Safari";
@@ -700,10 +721,16 @@ const tour = (() => {
     if (demo !== "sheet") return;
     const n = sheet();
     one(".dim").classList.remove("on");
+    // The words of the page behind it come once those of the sheet are gone.
+    const visit = one(".visit");
+    visit.classList.add("swap");
     n.animate(
       reduced() ? { opacity: [1, 0] } : [{ opacity: 1 }, { opacity: 0, transform: "translate(-50%,-47%) scale(.98)" }],
       { ...(reduced() ? FADE : { duration: 200, easing: floeCurve.CSS }), fill: "forwards" },
-    ).onfinish = () => demo !== "sheet" && (n.hidden = true);
+    ).onfinish = () => {
+      if (demo !== "sheet") n.hidden = true;
+      visit.classList.remove("swap");
+    };
     home(through);
   }
   function home(through) {
@@ -745,15 +772,25 @@ const tour = (() => {
       showSites();
       label();
     });
-    field.onfocus = field.oninput = () => {
+    const taken = () => {
       typed = field.value.trim();
       site = "";
-      told("site", "");
       showSites();
       label();
     };
+    // Whoever only passes through the empty field keeps the site that is picked.
+    field.onfocus = () => field.value.trim() && taken();
+    field.oninput = () => {
+      told("site", "");
+      taken();
+    };
+    for (const b of node.querySelectorAll(".see")) b.onclick = () => peek(true);
+    node.addEventListener("click", (e) => e.target.closest(".see") || peek(false));
     page("came").querySelector(".another").onclick = () => {
-      site = typed = field.value = "";
+      typed = field.value = "";
+      // The next one that is not here yet is picked, so that Enter goes on.
+      const all = [...sites.children].map((b) => b.dataset.from);
+      site = all.find((h) => !came.some((c) => c === h || h.endsWith("." + c))) || all[0];
       showSites();
       turn(PAGES.findIndex((p) => p.id === "site"));
     };
@@ -784,7 +821,19 @@ const tour = (() => {
     }
     ticked(list, [...list.children].findIndex((b) => b.dataset.from === site));
     page("site").querySelector(".other").classList.toggle("on", !site);
+    dress();
   }
+  // The pictures show the site that it is about.
+  function dress(name = site || typed || "example.com") {
+    for (const n of node.querySelectorAll(".where")) n.textContent = on("signin") ? "example.com" : name;
+  }
+  function peek(yes) {
+    if (node.classList.contains("peeking") === yes) return;
+    node.classList.toggle("peeking", yes);
+    for (const b of node.querySelectorAll(".see")) b.setAttribute("aria-expanded", yes);
+  }
+  // The hand in the picture shows it once more, from the start.
+  const again = () => node.querySelectorAll(".stand.on .shot, .stand.on .shot *").forEach((n) => n.getAnimations().forEach((a) => (a.currentTime = 0)));
   function openSafari() {
     const to = site || typed;
     if (!to) {
@@ -817,11 +866,13 @@ const tour = (() => {
     const here = PAGES[at].id,
       tell = (words, next) => {
         walk = next;
+        if (next === "again") again();
         // It is said where they are. Safari may have been left behind already.
         told(WALK.includes(here) ? here : "back", words);
       };
     if (now === "open") {
       walk = "away";
+      dress(name || undefined);
       told("back", "");
       if (here === "site") go("back");
     } else if (now === "unknown") {
@@ -849,7 +900,7 @@ const tour = (() => {
       walk = "";
       if (!came.includes(name)) came.push(name);
       page("came").querySelector(".came").replaceChildren(
-        ...came.slice(-3).map((host) => named(el(`<li class="opt">${cells(glyph("globe").outerHTML, "", "")}</li>`), host, "Your sign-in is in floe now")),
+        ...came.slice(-3).map((host) => named(el(`<li class="opt">${cells(glyph("globe").outerHTML, "", "")}</li>`), host, "Copied from Safari")),
       );
       page("came").querySelector(".came").style.setProperty("--n", Math.min(3, came.length));
       go("came");
@@ -906,13 +957,13 @@ const tour = (() => {
     at === final() ? finish() : turn(at + 1);
   }
   function label() {
-    if (!node) return;
+    if (!node || going) return;
     const next = one(".next"),
       first = next.firstChild,
       busy = (on("import") && importPanel.busy) || walk === "busy",
       word = nextWord() || (at === 0 && !state.guide) ? nextWord() || "Begin" : on("import") && busy ? "Importing" : on("import") && source >= 0 && brought !== source ? "Import" : at === final() ? (state.guide ? "Done" : "Open floe") : "Next";
     change(first, word);
-    node.classList.toggle("walking", guided() && scene_(at) > 4);
+    node.classList.toggle("walking", guided() && (state.guide || scene_(at) > 4));
     next.setAttribute("aria-disabled", busy);
     change(one(".back").firstChild, at ? "Back" : state.guide ? "Close" : "Skip the tour");
     const steps = one(".steps"),
@@ -929,11 +980,13 @@ const tour = (() => {
   const reach = (i) => scene_(i) * strokeArt.STEP + (["signin", "came"].includes(PAGES[i].id) ? -0.12 : 0.44);
   // The painting has five places, also when a page is left out, and goes on behind the walk.
   const scene_ = (i) => ["welcome", "import", "containers", "light", "signin", ...WALK].indexOf(PAGES[i].id);
-  const first = (p) => p.querySelector("[aria-checked=true][role=radio],[role=radio][tabindex='0'],[role=checkbox],.play:not(.which-way + .try *, .another)");
+  // Where there is only something to read, that is read first.
+  const first = (p) => (p.tabIndex === -1 && p.hasAttribute("tabindex") ? p : null) || p.querySelector("[aria-checked=true][role=radio],[role=radio][tabindex='0'],[role=checkbox],.play:not(.which-way + .try *, .another)");
 
   function turn(to) {
     if (going || to < 0 || to >= pages.length || to === at) return;
     if (demo === "sheet") close(false);
+    peek(false);
     const mine = ++turned,
       from = pages[at],
       next = pages[to],
@@ -957,6 +1010,7 @@ const tour = (() => {
       };
     next.animate({ opacity: [0, 1] }, { duration: calm ? FADE.duration : IN, delay: out, easing: floeCurve.CSS, fill: "backwards" });
     stand();
+    if (guided()) dress();
     label();
     travel(calm);
     (first(next) || one(".next")).focus({ preventScroll: true });
@@ -991,7 +1045,7 @@ const tour = (() => {
     if (!node) build();
     document.body.append(node);
     shown = true;
-    going = false;
+    going = open = false;
     at = 0;
     source = -1;
     brought = asked = null;
@@ -1015,6 +1069,8 @@ const tour = (() => {
       p.style.visibility = i ? "hidden" : "visible";
     });
     stand();
+    // What stands on the painting waits until there is one.
+    if (state.guide && !reduced()) one(".stand.on")?.animate({ opacity: [0, 1] }, { duration: 700, delay: 1500, easing: floeCurve.CSS, fill: "backwards" });
     dusk.set(+isNight());
     gone.set(0);
     ring.set(0);
@@ -1045,11 +1101,34 @@ const tour = (() => {
   function finish(skipped) {
     if (going || !shown) return;
     going = true;
+    // At once, because the first new tab may hold up the next frames.
+    if (!state.guide) one(skipped ? ".back" : ".next").firstChild.textContent = "Opening";
     const fresh = skipped ? [] : sides.filter((s) => s.wanted && !s.there).map((s) => [s.name, s.color]);
     if (fresh.length) send({ seedContainers: fresh });
     send({ preferences: { ...prefs, appearance: prefs.appearance || "system", onboarded: true } });
   }
-  // The new tab is there already. The painting over it comes apart like dry ink.
+  /* Drawn for the first time, the new tab holds up the window for most of a second:
+     its glass and its scenery are all new to the graphics card. That happens under
+     the painting, which hangs still with its words until the frames come one after
+     another. */
+  const steady = () =>
+    new Promise((done) => {
+      const from = performance.now(),
+        late = setTimeout(done, PATIENCE);
+      let before = from,
+        good = 0;
+      const look = () =>
+        requestAnimationFrame((now) => {
+          good = now - before < 40 ? good + 1 : 0;
+          before = now;
+          if (now - from > PATIENCE) return;
+          if (good < 5) return look();
+          clearTimeout(late);
+          done();
+        });
+      look();
+    });
+  // The new tab is there already. The painting over it is washed away.
   function hide() {
     if (!shown || !node || leave) return;
     importPanel.leaveSetup();
@@ -1060,12 +1139,11 @@ const tour = (() => {
       // A page that was open is back at once, and nothing can lie over it.
       whole = art && !reduced() && going && active().url === "about:blank";
     old.inert = true;
-    old.classList.add("leaving");
     if (old.contains(document.activeElement)) document.activeElement.blur();
     const away = (leave = () => {
       if (leave !== away) return;
       leave = null;
-      shown = false;
+      shown = open = false;
       cancelAnimationFrame(raf);
       clearTimeout(timer);
       node = canvas = col = art = null;
@@ -1074,9 +1152,19 @@ const tour = (() => {
       canvas_.width = canvas_.height = 0;
       old.remove();
     });
-    if (!whole) return void (old.animate({ opacity: [1, 0] }, { ...FADE, fill: "forwards" }).onfinish = away);
-    for (const n of old.querySelectorAll(".col,.stand,.hold")) n.animate({ opacity: 0 }, { duration: 240, easing: floeCurve.CSS, fill: "forwards" });
-    gone.to(1, PARTING).then(away);
+    if (!whole) {
+      old.classList.add("leaving");
+      return void (old.animate({ opacity: [1, 0] }, { ...FADE, fill: "forwards" }).onfinish = away);
+    }
+    clearTimeout(timer);
+    cancelAnimationFrame(raf);
+    open = true;
+    old.classList.add("leaving");
+    steady().then(() => {
+      if (leave !== away) return;
+      for (const n of old.querySelectorAll(".col,.stand,.hold")) n.animate({ opacity: 0 }, { duration: 300, easing: floeCurve.CSS, fill: "forwards" });
+      gone.to(1, PARTING).then(away);
+    });
   }
 
   addEventListener("resize", () => shown && measure());
@@ -1104,7 +1192,7 @@ const tour = (() => {
     },
     // Nothing behind the painting can be seen, so nothing there has to move.
     get covers() {
-      return shown && !!art && !gone.value;
+      return shown && !!art && !open;
     },
     get demo() {
       return demo;

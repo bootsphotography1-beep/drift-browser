@@ -20,14 +20,18 @@
   background: var(--canvas);
   color: var(--ink);
 }
-/* The words change with the paper under them, and at the same pace. */
+/* The words change with the paper under them. They turn from dark to light while it
+   is half way, so they are never as gray as it is. */
 #tour,
 .setting-up #controls {
-  transition: --canvas 1.5s var(--s), --raised 1.5s var(--s), --ink 1.5s var(--s), --muted 1.5s var(--s), --accent 1.5s var(--s), --wordmark 1.5s var(--s), --control 1.5s var(--s), --shadow 1.5s var(--s), --hover 1.5s var(--s);
+  transition: --canvas 1.5s var(--s), --raised 1.5s var(--s), --ink 0.24s var(--s) 0.63s, --muted 0.24s var(--s) 0.63s, --accent 0.24s var(--s) 0.63s, --wordmark 0.24s var(--s) 0.63s, --control 0.24s var(--s) 0.63s, --shadow 1.5s var(--s), --hover 1.5s var(--s);
 }
 #tour .dab path,
 #tour .sun {
   transition: fill 1.5s var(--s);
+}
+#tour.turning :is(.btn, .opt, .names button) {
+  transition-property: transform, opacity;
 }
 #tour > canvas {
   position: absolute;
@@ -71,6 +75,13 @@
 #tour .pg {
   position: absolute;
   inset: 0 0 auto;
+}
+/* It has the keyboard only to be read aloud. */
+#tour .pg:focus {
+  outline: 0;
+}
+#tour .see {
+  display: none;
 }
 #tour h1 {
   height: 104px;
@@ -355,7 +366,9 @@
   justify-self: end;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
+  min-width: 142px; /* as wide as its longest word, so it never changes */
   padding: 0 16px 0 18px;
   border-radius: 14px;
   background: var(--ink);
@@ -399,6 +412,9 @@
 }
 #tour.walking .next kbd {
   display: none;
+}
+#tour.walking .next {
+  justify-content: center;
 }
 #tour .steps .off {
   display: none;
@@ -563,6 +579,12 @@
 #tour .sheet_ i:last-child {
   width: 62%;
 }
+#tour .shot + .hint {
+  margin-top: 44px;
+}
+#tour .panel + .hint {
+  margin-top: 22px;
+}
 #tour .hint {
   margin-top: 14px;
   padding: 3px 10px;
@@ -656,6 +678,11 @@
   visibility: visible;
   transition-delay: 0.16s;
 }
+#tour .visit.swap :is(.door, .inside) {
+  opacity: 0;
+  visibility: hidden;
+  transition: none;
+}
 #tour .visit.done .inside path {
   stroke-dashoffset: 0;
   transition: stroke-dashoffset 0.6s var(--s) 0.3s;
@@ -676,10 +703,11 @@
 #tour .sheet {
   position: absolute;
   left: 50%;
-  top: 60%;
+  top: min(calc(60vh + min(236px, 36vh) / 2), calc(100vh - 136px)); /* the middle of the page that it covers */
   translate: 0;
   transform: translate(-50%, -50%);
-  width: min(348px, calc(100vw - 32px));
+  width: min(364px, calc(100vw - 32px));
+  min-height: min(248px, calc(100vh - 16px));
   max-height: calc(100vh - 16px);
   overflow: hidden auto;
   padding: 24px;
@@ -764,7 +792,7 @@
   place-content: center;
   justify-items: center;
   gap: 10px;
-  padding-bottom: 72px;
+  padding-bottom: 36px;
   border-radius: 12px;
   background: var(--raised);
 }
@@ -782,12 +810,11 @@
 }
 #tour .shot-card {
   position: absolute;
-  left: 50%;
-  bottom: 22px;
+  right: -14px;
+  bottom: -20px;
   display: grid;
   gap: 1px;
   width: 268px;
-  margin-left: -134px;
   padding: 11px 16px;
   border-radius: 14px;
   background: var(--canvas);
@@ -874,7 +901,7 @@
   justify-content: end;
   gap: 8px;
 }
-#tour .panel-foot span:not(.demo) {
+#tour .panel-foot span {
   min-width: 76px;
   padding: 6px 14px;
   border-radius: 14px;
@@ -886,14 +913,10 @@
   background: #0a6cff;
   color: #fff;
 }
-#tour .panel-foot .demo {
-  position: static;
-  margin-right: auto;
-}
 #tour .hand {
   position: absolute;
-  right: 26px;
-  bottom: 4px;
+  right: 6px;
+  bottom: -6px;
   width: 26px;
   height: 26px;
   fill: var(--ink);
@@ -902,8 +925,8 @@
   stroke-linejoin: round;
 }
 #tour .shot-card ~ .hand {
-  right: 104px;
-  bottom: 10px;
+  right: -10px;
+  bottom: -38px;
 }
 #tour .stand.on .hand {
   animation: tour-hand 5s var(--s) infinite;
@@ -999,10 +1022,30 @@
     top: 50%;
   }
 }
-/* Too low for a small window above the words. The words are enough. */
+/* Too low for a small window above the words. The words are enough, and the two
+   pictures of what comes next can be asked for. They have the whole window then. */
 @media (max-width: 900px) and (max-height: 640px) {
   #tour .mini {
     display: none;
+  }
+  #tour .see {
+    display: block;
+    align-self: start;
+    height: 32px;
+    margin: 6px 0 0;
+  }
+  #tour.peeking .stand.on {
+    z-index: 1;
+    inset: 0;
+    height: auto;
+    padding: 0;
+    background: color-mix(in srgb, var(--canvas) 92%, transparent);
+    pointer-events: auto;
+    transition: none;
+  }
+  #tour.peeking .stand.on .shot {
+    display: grid;
+    height: min(250px, calc(100vh - 64px));
   }
 }
 @media (max-width: 480px) {
@@ -1035,8 +1078,15 @@
     padding: 0 10px;
     overflow: hidden auto;
   }
-  #tour .says small {
+  /* The last step names the button to press, so it keeps both of its lines. */
+  #tour .rows:not(.ways) .says small,
+  #tour .ways .opt:not(:last-child) small {
     display: none;
+  }
+  #tour .pick > .ways {
+    flex: none;
+    max-height: none;
+    grid-auto-rows: minmax(34px, auto);
   }
   /* There is no place beside the words or above them, so it is only a tint. */
   #tour:not(.leaving) > canvas {
