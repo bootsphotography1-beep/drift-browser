@@ -281,8 +281,21 @@
   font: var(--fw) 13px/18px var(--fu);
   color: var(--muted);
 }
+/* What an import has to say stands under the list, which makes room for it. */
+#tour [data-page="import"] .pick {
+  display: flex;
+  flex-direction: column;
+  height: calc(var(--list) + 34px);
+}
+#tour .from {
+  flex: 0 1 auto;
+}
 #tour .from + .heard {
-  margin-top: 8px;
+  flex: none;
+  padding-top: 8px;
+}
+#tour .from + .heard:empty {
+  display: none;
 }
 
 /* ---------- the way back and on ---------- */
@@ -372,6 +385,11 @@
   transform: none;
   /* It comes when the view has nearly stopped. */
   transition: opacity 0.6s var(--s) 0.9s, transform 0.6s var(--s) 0.9s;
+}
+/* Somebody was quicker and has asked for what is in it. */
+#tour .stand.now {
+  transition-duration: 0.2s;
+  transition-delay: 0s;
 }
 #tour .mini {
   --in: 6px;
@@ -616,6 +634,8 @@
   translate: 0;
   transform: translate(-50%, -50%);
   width: min(348px, calc(100vw - 32px));
+  max-height: calc(100vh - 16px);
+  overflow: hidden auto;
   padding: 24px;
   border-radius: 8px;
   background: var(--raised);
@@ -743,6 +763,11 @@
     display: none;
   }
 }
+@media (max-width: 480px) {
+  #tour h1 {
+    font-size: 7.9vw;
+  }
+}
 @media (max-height: 460px) {
   #tour {
     --h: calc(100vh - 56px);
@@ -755,7 +780,11 @@
     font-size: 24px;
     line-height: 28px;
   }
-  #tour .pick {
+  #tour .pick,
+  #tour [data-page="import"] .pick {
+    height: var(--list);
+    margin: 0 -10px;
+    padding: 0 10px;
     overflow: hidden auto;
   }
   #tour .says small {
@@ -763,7 +792,7 @@
   }
   /* There is no place beside the words or above them, so it is only a tint. */
   #tour:not(.leaving) > canvas {
-    opacity: 0.2;
+    opacity: 0.15;
   }
 }
 @media (min-width: 901px) and (max-height: 460px) {
@@ -771,9 +800,17 @@
     opacity: 1;
   }
 }
-@media (max-width: 380px) {
+/* Smaller than the window of floe can be, unless its letters are made larger. */
+@media (max-height: 300px) {
+  #tour {
+    --h: 252px;
+    --list: 132px;
+    overflow: hidden auto;
+  }
   #tour h1 {
-    font-size: 31px;
+    font-size: min(24px, 10vw);
+    white-space: normal;
+    line-height: 1.1;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -790,6 +827,26 @@
   }
 }
 @media (forced-colors: active) {
+  /* Only the colors that somebody chose, and the plain stroke for a picture. */
+  #tour {
+    background: Canvas;
+    color: CanvasText;
+  }
+  #tour > canvas {
+    display: none;
+  }
+  #tour:not(.plain) .streak {
+    display: block;
+  }
+  #tour .streak {
+    fill: CanvasText;
+  }
+  #tour .sun {
+    forced-color-adjust: none;
+  }
+  #tour :focus-visible {
+    outline-color: Highlight;
+  }
   #tour .rows:not(.sides)::before {
     background: Highlight;
     opacity: 0.25;

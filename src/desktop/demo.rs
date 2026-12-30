@@ -11,13 +11,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use url::Url;
 
 const PAGE: &str = include_str!("demo.html");
 /// A browser that opens a connection and says nothing does not hold up the next.
-const PATIENCE: Duration = Duration::from_secs(2);
+const PATIENCE: Duration = Duration::from_secs(1);
 
 pub struct Door {
     at: SocketAddr,
@@ -61,10 +61,14 @@ fn answer(mut stream: TcpStream, path: &str) -> Result<()> {
     // Only the first line matters, and the whole request of a browser fits.
     let mut asked = [0; 4096];
     let mut len = 0;
+    let since = Instant::now();
     while len < asked.len() && !asked[..len].windows(4).any(|w| w == b"\r\n\r\n") {
         match stream.read(&mut asked[len..])? {
             0 => break,
             more => len += more,
+        }
+        if since.elapsed() > PATIENCE {
+            return Ok(());
         }
     }
     let known = asked[..len].starts_with(format!("GET {path} HTTP/1.1\r\n").as_bytes());

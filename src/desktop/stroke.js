@@ -105,12 +105,12 @@ void main() {
   vec3 mid = mix(vec3(.95, .80, .78), vec3(.55, .20, .36), dusk);
   vec3 low = mix(vec3(.99, .86, .69), vec3(.95, .47, .20), dusk);
   float shore = way(q.x);
-  float up = clamp((px.y - shore) / (1. - shore), 0., 1.);
+  float rise = (px.y - shore) / (1. - shore), up = clamp(rise, 0., 1.);
   float drift = cloud(vec2(px.x * 1.5 + cam * .12 - sway, px.y * 3.4 + seed));
   float streak = cloud(vec2(px.x * 1.1 + cam * .16 - sway * 1.6, px.y * 9. + 4.));
   vec3 sky = mix(low, mid, smoothstep(.02, .36, up + (drift - .5) * .34));
   sky = mix(sky, high, smoothstep(.34, .86, up + (drift - .5) * .5));
-  float aired = open * (.55 + .6 * drift) * (1. - smoothstep(.72, 1.04, up + blot * .5)) * mix(.86, 1.05, dusk) + rim_ * mix(.16, .10, dusk) * smoothstep(1., .6, up);
+  float aired = open * (.55 + .6 * drift) * (1. - smoothstep(.72, 1.04, max(rise, 0.) + blot * .5)) * mix(.86, 1.05, dusk) + rim_ * mix(.16, .10, dusk) * smoothstep(1., .6, up);
   float isSky = smoothstep(-.012, .012, px.y - shore);
   c = wash(c, sky, aired * isSky);
   c = wash(c, mix(paper, vec3(1., .72, .46), dusk), isSky * open * smoothstep(.52, .74, streak) * mix(.55, .42, dusk) * (1. - up));
@@ -178,7 +178,7 @@ void main() {
     float side_ = i == 1 ? -.62 : 1.;
     float off = side_ * (.30 + .11 * k) * pow(left, 1.75) / (.24 + left) ;
     float fall = side_ * -(.30 + .11 * k) * 1.2;
-    float on = step(q.x, meet + .04) * smoothstep(${STEP.toFixed(2)} - .06 + .10 * k, ${STEP.toFixed(2)} + .24 + .10 * k, q.x) * smoothstep(${STEP.toFixed(2)} + .4, ${STEP.toFixed(2)} + .9, tip);
+    float on = smoothstep(meet + .05, meet - .22, q.x) * smoothstep(${STEP.toFixed(2)} - .06 + .10 * k, ${STEP.toFixed(2)} + .24 + .10 * k, q.x) * smoothstep(${STEP.toFixed(2)} + .4, ${STEP.toFixed(2)} + .9, tip);
     if (on > 0.) {
       float a = line(q, way(q.x) + off, slope + fall * smoothstep(0., .5, left), .0075 + .002 * k, .30, 31. + 11. * k);
       vec3 hue = i == 0 ? first : i == 1 ? second : third;
@@ -188,15 +188,17 @@ void main() {
   // It parts into three, one for every container, and they come back together.
   float apart = smoothstep(1.72, 2.25, s) * (1. - smoothstep(2.62, 3.02, s));
   for (int i = 0; i < 3; i++) {
-    if (apart <= 0. && i > 0) break;
     float k = float(i) - 1.;
+    // The middle one goes on alone. The others are gone before they lie on it.
+    float own = i == 1 ? 1. : smoothstep(.0, .22, apart);
+    if (own <= 0.) continue;
     float y = shore + apart * (k * .062 + .017 * sin(q.x * 3.6 + k * 2.1 + time * .05));
     float chosen = 1. - smoothstep(0., .9, abs(k + parted));
     float thick = mix(w, w * mix(.62, 1.75, chosen), apart);
     float a = line(q, y, slope + apart * .06 * cos(q.x * 3.6 + k * 2.1), thick, mix(dry, .24, apart), 3. + 23. * k * apart);
     vec3 hue = i == 0 ? third : i == 1 ? second : first;
     float much = i == 0 ? shown.z : i == 1 ? shown.y : shown.x;
-    c = wash(c, mix(tone, hue, apart), a * bare * mix(.95, mix(.62, .97, chosen) * much, apart));
+    c = wash(c, mix(tone, hue, apart), a * own * bare * mix(.95, mix(.62, .97, chosen) * much, apart));
   }
   // Specks that the brush throws where it is quick.
   vec2 spot = q * vec2(26., 30.);

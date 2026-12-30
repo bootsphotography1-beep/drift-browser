@@ -2376,11 +2376,14 @@ impl Shell {
                 self.chosen = nth;
                 self.handle(Event::Command(Command::Preferences(prefs)))?;
             }
-            Command::Preferences(prefs) => {
+            Command::Preferences(mut prefs) => {
+                let done = prefs.onboarded;
+                // A tour that is played again and left halfway was still had.
+                prefs.onboarded |= self.prefs.onboarded;
                 let path = preferences::path().ok_or("No preferences directory")?;
                 if preferences::save(&path, prefs).is_err() {
                     // Never hold anybody in the setup. It asks again next time.
-                    if !(self.setup && prefs.onboarded) {
+                    if !(self.setup && done) {
                         return Err("Preferences could not be saved".into());
                     }
                     self.chrome.evaluate_script(
@@ -2388,7 +2391,7 @@ impl Shell {
                     )?;
                 }
                 self.adopt(prefs)?;
-                if self.setup && prefs.onboarded {
+                if self.setup && done {
                     self.setup = false;
                     #[cfg(target_os = "macos")]
                     {

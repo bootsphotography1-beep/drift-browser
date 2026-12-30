@@ -44,9 +44,11 @@ const tour = (() => {
     at = 0,
     shown = false,
     going = false,
+    leave = null, // takes the painting away at once, while it is still coming apart
     // what was picked
     source = -1, // the browser to bring things from, or none
     brought = null, // the one that has been brought
+    asked = null, // the one that is being brought
     sides = [], // the containers on offer: name, color, whether it is there or wanted
     demo = "", // "", asked, safari, sheet or done
     turned = 0;
@@ -196,7 +198,7 @@ const tour = (() => {
     {
       id: "welcome",
       say: ["Welcome to floe.", "A calm place to browse."],
-      pick: () => about("Four short steps. Follow the stroke.") + about("You can change every answer later in Settings."),
+      pick: () => `<div id="about-floe">${about("Four short steps. Follow the stroke.")} ${about("You can change every answer later in Settings.")}</div>`,
     },
     {
       id: "import",
@@ -237,8 +239,8 @@ const tour = (() => {
       <div class="door"><b class="hello">Welcome back</b><span class="box">ada@example.com</span><span class="press"></span></div>
       <div class="inside"><svg viewBox="0 0 24 24"><path pathLength="1" d="M4.6 12.8C6.4 14.2 8 16 9.4 18.2C11.8 12.6 15.2 8.2 20 4.8"/></svg><b>You’re in</b></div></div>
       <div class="dim"></div>
-      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-name" aria-describedby="sheet-about" hidden>
-        <span class="demo">Demo</span>${glyph("key-round").outerHTML}<b id="sheet-name"></b><p id="sheet-about"></p>
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-demo sheet-name" aria-describedby="sheet-about" hidden>
+        <span class="demo" id="sheet-demo">Demo</span>${glyph("key-round").outerHTML}<b id="sheet-name"></b><p id="sheet-about"></p>
         <div class="acts"><button type="button" class="no">Cancel</button><button type="button" class="yes">Continue</button></div></div></div>`;
 
   const one = (s) => node.querySelector(s);
@@ -247,11 +249,12 @@ const tour = (() => {
 
   function build() {
     PAGES = questions();
-    node = el(`<div id="tour" role="dialog" aria-modal="true" aria-label="Welcome to floe" tabindex="-1">
+    node = el(`<div id="tour" role="dialog" aria-modal="true" aria-label="Welcome to floe" aria-describedby="about-floe" tabindex="-1">
       <canvas aria-hidden="true"></canvas><svg class="streak" aria-hidden="true" viewBox="0 0 100 20" preserveAspectRatio="none"><path d="M0 11C20 6 34 13 52 10S82 7 100 11L100 13C80 10 66 14 50 13S18 11 0 14Z"/></svg>
       <div class="hold"></div>
       <div class="col">${PAGES.map(
-        (p) => `<section class="pg" data-page="${p.id}" role="group" aria-labelledby="say-${p.id}">${say(p.id, ...p.say)}<div class="pick">${p.pick()}</div></section>`,
+        // The answers carry the question already. Where there are none, the step does.
+        (p, i) => `<section class="pg" data-page="${p.id}" role="group" aria-label="Step ${i + 1} of ${PAGES.length}${p.id === "signin" ? `. ${p.say.join(" ")}` : ""}">${say(p.id, ...p.say)}<div class="pick">${p.pick()}</div></section>`,
       ).join("")}
         <footer><button type="button" class="txt back"><span></span></button><span class="steps" role="img">${PAGES.map(
           () => `<svg viewBox="0 0 30 12" aria-hidden="true"><path d="${DASH}"/></svg>`,
@@ -263,19 +266,24 @@ const tour = (() => {
     one(".hold").onmousedown = $("top-drag").onmousedown;
     one(".back").onclick = () => (at ? turn(at - 1) : finish(true));
     one(".next").onclick = forward;
-    canvas.addEventListener("webglcontextlost", (e) => {
+    const own = canvas; // a tour that is over hears of its context later
+    own.addEventListener("webglcontextlost", (e) => {
+      if (own !== canvas) return;
       e.preventDefault();
       art = null;
-      node?.classList.add("plain");
+      node.classList.add("plain");
     });
-    canvas.addEventListener("webglcontextrestored", () => (hang(), measure(), drift()));
+    own.addEventListener("webglcontextrestored", () => own === canvas && (hang(), measure(), drift()));
     wireChoices(node);
     wireRows();
     wireSwipe();
     wireSheet();
+    // A press beside the open sheet doesn't take the keyboard out of it.
+    node.addEventListener("pointerdown", () => node.classList.remove("keys"));
+    node.addEventListener("mousedown", (e) => demo === "sheet" && !sheet().contains(e.target) && e.preventDefault());
     node.addEventListener("keydown", (e) => {
       if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
-      if (e.key === "Tab" || e.key.startsWith("Arrow")) node.classList.add("keys");
+      node.classList.add("keys");
       if (e.key === "Tab") return trap(e);
       // Enter goes on from an answer. On any other button it presses that.
       if (e.key === "Enter" && (!e.target.closest("button") || e.target.closest(".rows"))) {
@@ -306,18 +314,23 @@ const tour = (() => {
     from.addEventListener("keydown", (e) => {
       if (!e.key.startsWith("Arrow")) return;
       e.preventDefault();
-      const all = [...from.children],
+      const all = [...from.children].filter((b) => !b.disabled),
         next = (all.findIndex((b) => +b.dataset.from === source) + (/Right|Down/.test(e.key) ? 1 : -1) + all.length) % all.length;
       pickSource(+all[next].dataset.from);
-      all[next].focus();
+      const to = from.querySelector("[aria-checked=true]");
+      to.focus({ preventScroll: true });
+      to.scrollIntoView({ block: "nearest" });
     });
     box?.addEventListener("click", (e) => {
       const i = [...box.children].indexOf(e.target.closest("[role=checkbox]"));
       if (i < 0 || sides[i].there) return;
+      settle();
+      const seen = wanted[Math.round(swipe.target)];
       sides[i].wanted = !sides[i].wanted;
       showSides();
+      // The same window stays in view, though it may have another number now.
+      swipe.set(Math.max(0, wanted.indexOf(seen)));
       if (sides[i].wanted) show_(i);
-      else if (Math.round(parted.target) === i) show_(0);
     });
     box?.addEventListener("keydown", (e) => {
       if (!/^Arrow(Up|Down)$/.test(e.key)) return;
@@ -338,6 +351,18 @@ const tour = (() => {
     const list = one(".from");
     if (!list) return;
     const profiles = importPanel.profiles;
+    if (list.of !== profiles) fillSources(list, profiles);
+    if (source >= profiles.length) source = -1;
+    [...list.children].forEach((b, i) => {
+      b.setAttribute("aria-checked", i === source + 1);
+      b.tabIndex = i === source + 1 ? 0 : -1;
+      b.disabled = i > 0 && !(profiles[i - 1].bookmarks || profiles[i - 1].history);
+    });
+    list.style.setProperty("--n", list.children.length);
+    list.style.setProperty("--i", source + 1);
+  }
+  function fillSources(list, profiles) {
+    list.of = profiles;
     const row = (i, pic, name, more) =>
       named(el(`<button type="button" role="radio" class="opt" data-from="${i}">${cells(pic, "", "")}</button>`), name, more);
     const many = (n, word, words) => `${n.toLocaleString()} ${n === 1 ? word : words}`;
@@ -352,23 +377,16 @@ const tour = (() => {
         return row(i, glyph("globe").outerHTML, p.label, has.join(", ") || "Can’t be read right now");
       }),
     );
-    if (source >= profiles.length) source = -1;
-    [...list.children].forEach((b, i) => {
-      b.setAttribute("aria-checked", i === source + 1);
-      b.tabIndex = i === source + 1 ? 0 : -1;
-      b.disabled = i > 0 && !(profiles[i - 1].bookmarks || profiles[i - 1].history);
-    });
-    list.style.setProperty("--n", list.children.length);
-    list.style.setProperty("--i", source + 1);
-    if (held) list.children[source + 1].focus({ preventScroll: true });
+    if (held) (list.children[source + 1] || list.firstChild).focus({ preventScroll: true });
   }
   // What the panel in Settings hears about the other browsers, the tour hears too.
-  function heard(kind, message) {
+  function heard(kind, message, well) {
     if (!node) return;
     if (kind === "profiles") showSources();
-    if (kind === "done") {
-      brought = source;
-      told("import", message);
+    if (kind === "done" && asked !== null) {
+      if (well) brought = asked;
+      asked = null;
+      told("import", message || "That didn’t work. Try again, or start fresh.");
     }
     label();
   }
@@ -381,7 +399,8 @@ const tour = (() => {
      come first and stay. */
   function gather() {
     sides = state.spaces.slice(0, 3).map(([, name, color]) => ({ name, color, there: true, wanted: true }));
-    const first = state.spaces.length === 1;
+    // Who plays the tour again has had this question, and only what they pick is added.
+    const first = !state.prefs.onboarded && state.spaces.length === 1;
     for (const name of ideas) {
       if (sides.length > 2 || state.spaces.some((s) => s[1].toLowerCase() === name.toLowerCase())) continue;
       const color = boxes.find((c) => !sides.some((s) => s.color === c));
@@ -587,6 +606,8 @@ const tour = (() => {
     demo = "sheet";
     const n = sheet();
     n.hidden = false;
+    n.closest(".stand").classList.add("now");
+    col.inert = true;
     one(".dim").classList.add("on");
     n.getAnimations().forEach((a) => a.cancel());
     n.animate(
@@ -607,6 +628,7 @@ const tour = (() => {
   }
   function home(through) {
     demo = through ? "done" : "";
+    col.inert = false;
     mark(through ? 2 : 0);
     one(".visit").classList.toggle("done", through);
     told("signin", through ? "That’s all there is to it." : "");
@@ -629,7 +651,8 @@ const tour = (() => {
     if (going || !shown || demo === "sheet") return;
     if (on("import") && source >= 0 && brought !== source) {
       if (importPanel.busy) return;
-      importPanel.bring(source);
+      if (!importPanel.bring(source)) return;
+      asked = source;
       told("import", "Bringing your things over…");
       return label();
     }
@@ -700,11 +723,13 @@ const tour = (() => {
       const here = n.dataset.for === PAGES[at].id;
       n.inert = !here;
       n.classList.toggle("on", here);
+      n.classList.remove("now");
     }
   }
 
   /* ---------- coming and going ---------- */
   function show() {
+    leave?.();
     if (shown) return;
     if (!node) build();
     document.body.append(node);
@@ -712,7 +737,7 @@ const tour = (() => {
     going = false;
     at = 0;
     source = -1;
-    brought = null;
+    brought = asked = null;
     demo = "";
     hang();
     gather();
@@ -762,7 +787,7 @@ const tour = (() => {
   }
   // The new tab is there already. The painting over it comes apart like dry ink.
   function hide() {
-    if (!shown || !node) return;
+    if (!shown || !node || leave) return;
     importPanel.leaveSetup();
     settle();
     const old = node,
@@ -773,18 +798,18 @@ const tour = (() => {
     old.inert = true;
     old.classList.add("leaving");
     if (old.contains(document.activeElement)) document.activeElement.blur();
-    const away = () => {
+    const away = (leave = () => {
+      if (leave !== away) return;
+      leave = null;
       shown = false;
       cancelAnimationFrame(raf);
       clearTimeout(timer);
+      node = canvas = col = art = null;
+      pages = [];
       painting?.drop();
       canvas_.width = canvas_.height = 0;
       old.remove();
-      if (node === old) {
-        node = canvas = col = art = null;
-        pages = [];
-      }
-    };
+    });
     if (!whole) return void (old.animate({ opacity: [1, 0] }, { ...FADE, fill: "forwards" }).onfinish = away);
     for (const n of old.querySelectorAll(".col,.stand,.hold")) n.animate({ opacity: 0 }, { duration: 240, easing: floeCurve.CSS, fill: "forwards" });
     gone.to(1, PARTING).then(away);

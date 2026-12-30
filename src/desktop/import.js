@@ -75,7 +75,7 @@ const importPanel = (() => {
     update();
     if (!report || id !== state.current) {
       reword(status, "");
-      listener?.("done", "");
+      listener?.("done", "", false);
       if (report) window.notice("Import finished in " + state.spaces.find(s => s[0] === id)?.[1]);
       return;
     }
@@ -84,7 +84,7 @@ const importPanel = (() => {
       : `${b} bookmark${b === 1 ? "" : "s"}, ${h} history ${h === 1 ? "entry" : "entries"}`;
     const message = [b || h || p || !warnings.length ? "Imported " + counts + "." : "", ...warnings].join(" ").trim();
     reword(status, message);
-    if (listener) listener("done", message);
+    if (listener) listener("done", message, !!(b || h || p || !warnings.length));
     else if (!settings.offsetWidth) window.notice(message);
   };
   picker.onchange = select;
@@ -100,11 +100,13 @@ const importPanel = (() => {
       detect();
     },
     leaveSetup() { listener = null; },
-    // Everything that this browser lets floe read.
+    // Everything that this browser lets floe read. Says whether there is anything.
     bring(index) {
       picker.selectedIndex = index;
       select();
+      if (run.disabled) return false;
       run.click();
+      return true;
     },
     get profiles() { return profiles; },
     get busy() { return busy; },
