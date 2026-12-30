@@ -1028,6 +1028,12 @@
     opacity: 1;
   }
 }
+/* Here the heading would lie on the hills, which are too dark behind it. */
+@media (max-width: 900px) and (min-height: 461px) and (max-height: 580px) {
+  #tour:not(.leaving) > canvas {
+    opacity: 0.15;
+  }
+}
 /* Smaller than the window of floe can be, unless its letters are made larger. */
 @media (max-height: 300px) {
   #tour {

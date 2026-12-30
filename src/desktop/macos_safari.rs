@@ -17,7 +17,7 @@ use super::{
 };
 use floe::{
     jar::Site,
-    waiting::{Job, Note, Pause, FILE_NAME, PATIENCE},
+    waiting::{counts, Job, Note, Pause, FILE_NAME},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -130,14 +130,15 @@ impl Import {
         json!({ "alone": self.alone, "imported": self.imported, "waits": self.watch.is_some() })
     }
 
-    /// Losing the note means pressing the button once more, and no more than that.
+    /// Losing the note means pressing the button once more, and no more than that. One
+    /// that was called off must not stay, though.
     fn keep(&self, pause: Option<Pause>) {
         let note = Note {
             imported: self.imported,
             pause,
         };
         if let Some(path) = file() {
-            if note.save(&path).is_err() {
+            if note.replace(&path).is_err() {
                 eprintln!("floe: the state of the import was not saved");
             }
         }
@@ -184,15 +185,21 @@ impl Shell {
                 self.copy_from_safari(job)
             }
             Ask::Allow if self.setup && self.safari.waits() => {
-                platform::open_disk_access();
+                let job = self.safari.job.clone();
                 self.safari.left = today();
-                self.watch_safari()
+                // The switch may be on by now, long after floe stopped looking.
+                match (job, trip::folder()) {
+                    (Some(job), Some(folder)) if !trip::closed(&folder) => {
+                        self.copy_from_safari(job)
+                    }
+                    _ => {
+                        platform::open_disk_access();
+                        self.watch_safari()
+                    }
+                }
             }
             Ask::Allow => Ok(()),
-            Ask::Stop => {
-                self.safari.end();
-                Ok(())
-            }
+            Ask::Stop => self.call_off(),
         }
     }
 
@@ -214,10 +221,20 @@ impl Shell {
         self.closed_to_floe()
     }
 
-    /// The tour is over, or this one screen of it.
+    /// The tour is over, or this one screen of it, or the window.
     pub(super) fn leave_import(&mut self) {
-        self.safari.end();
+        let _ = self.call_off();
         (self.safari.alone, self.safari.again) = (false, None);
+    }
+
+    /// Nothing more comes of it, so nobody has to be kept waiting for the rest.
+    fn call_off(&mut self) -> Result<()> {
+        let busy = self.safari.since.is_some();
+        self.safari.end();
+        if busy {
+            return self.import_says("over", json!({}));
+        }
+        Ok(())
     }
 
     pub(super) fn import_alone(&self) -> bool {
@@ -268,21 +285,21 @@ impl Shell {
         });
         own.keep(pause);
         let no = own.no;
-        let patience = PATIENCE.saturating_sub(today().saturating_sub(own.left));
+        let left = own.left;
         let (sender, window) = (self.proxy.sender.clone(), self.window.id());
         std::thread::Builder::new()
             .name("safari access".into())
             .spawn(move || {
-                let until = Instant::now() + Duration::from_secs(patience);
                 let step = loop {
                     if stop.load(Ordering::Acquire) {
                         return;
                     }
+                    // First of all, or a Mac that wakes up after hours would import.
+                    if !counts(left, today()) {
+                        break Step::Late;
+                    }
                     if !trip::closed(&folder) {
                         break Step::Open;
-                    }
-                    if Instant::now() > until {
-                        break Step::Late;
                     }
                     std::thread::sleep(PACE);
                 };
@@ -294,6 +311,15 @@ impl Shell {
     pub(super) fn import_step(&mut self, no: u64, step: Step) -> Result<()> {
         let Some(job) = (self.safari.job.clone()).filter(|_| self.safari.no == no) else {
             return Ok(());
+        };
+        // The window is on its way out, so nobody sees what would come of it.
+        if self.leaving.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        // The answer may have waited longer than the press counts.
+        let step = match step {
+            Step::Open if !counts(self.safari.left, today()) => Step::Late,
+            step => step,
         };
         match step {
             Step::Open => {
@@ -392,8 +418,8 @@ pub mod test {
         pub static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    /// As if macOS had closed floe at that moment and opened it again.
-    pub fn reopened(shell: &mut Shell, site: Option<&str>) {
+    /// As if macOS had closed floe that many seconds after the press and opened it again.
+    pub fn reopened(shell: &mut Shell, site: Option<&str>, after: u64) {
         let job = Job {
             workspace: shell.model.current().id,
             profile: shell.model.current().profile,
@@ -402,7 +428,7 @@ pub mod test {
         shell.safari = Import::from(Note {
             imported: false,
             pause: Some(Pause {
-                since: 0,
+                since: today() - after,
                 alone: true,
                 job,
             }),

@@ -729,7 +729,7 @@ const tour = (() => {
       told("signin", "");
       told("allow", "");
       if (here !== "allow") go("allow");
-    } else if (now === "none") tell(info.site ? `Safari has no sign-in for ${info.site} yet.` : "There are no sign-ins in Safari to bring over yet.", "again");
+    } else if (now === "none") tell(info.site ? `floe found no saved sign-in for ${info.site} in Safari.` : "floe found no saved sign-ins in Safari.", "again");
     else if (now === "unread") tell("That didn’t work. Nothing in Safari was changed. Try once more.", "again");
     else if (now === "done") {
       walk = "";

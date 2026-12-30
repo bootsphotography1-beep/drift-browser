@@ -724,7 +724,7 @@ fn imports(tour: &mut Tour, id: TabId) {
     );
     // macOS closes floe when the switch is turned on, and opens it again.
     SAID.take();
-    safari::test::reopened(&mut tour.shell, None);
+    safari::test::reopened(&mut tour.shell, None, 60);
     tour.shell.resume_import().unwrap();
     tour.run(6., |_| imported().starts_with("done"));
     say(
@@ -732,7 +732,7 @@ fn imports(tour: &mut Tour, id: TabId) {
         "floe goes on after it was opened again",
         imported() == one && tour.shell.setup && opened() == 2,
     );
-    safari::test::reopened(&mut tour.shell, Some("example.org"));
+    safari::test::reopened(&mut tour.shell, Some("example.org"), 60);
     tour.shell.resume_import().unwrap();
     tour.run(6., |_| imported().starts_with("none"));
     say(
@@ -742,14 +742,31 @@ fn imports(tour: &mut Tour, id: TabId) {
     );
     let ok = ask(tour, Ask::Import, "none");
     say(tour, "and not when it is tried again either", ok);
-    allow(dir.path(), false);
-    safari::test::reopened(&mut tour.shell, None);
+    // The file is open by now, but the press was too long ago to count.
+    SAID.take();
+    tour.script(forget);
+    safari::test::reopened(&mut tour.shell, None, 16 * 60);
     tour.shell.resume_import().unwrap();
     tour.run(6., |_| imported().starts_with("closed"));
+    tour.run(0.5, |_| false);
+    let there = tour.script(cookies);
     say(
         tour,
-        "nobody is waited for longer than a quarter of an hour",
-        imported().starts_with("closed"),
+        "a press counts for a quarter of an hour, and nothing is imported after",
+        imported().starts_with("closed") && there == "\"\"",
+    );
+    let gone = SETTINGS_OPENED.get();
+    let ok = ask(tour, Ask::Allow, "done") && SETTINGS_OPENED.get() == gone;
+    say(tour, "another press is enough then, without Settings", ok);
+    tour.shell
+        .command(Command::FromSafari(Ask::Import))
+        .unwrap();
+    tour.shell.command(Command::FromSafari(Ask::Stop)).unwrap();
+    tour.run(1., |_| false);
+    say(
+        tour,
+        "whoever leaves in the middle is told that it is over",
+        imported().starts_with("over"),
     );
     leave_screen(tour);
     tour.shell.command(Command::Select(id)).unwrap();

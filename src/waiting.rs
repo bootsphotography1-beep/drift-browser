@@ -37,13 +37,19 @@ pub struct Note {
     pub pause: Option<Pause>,
 }
 
+/// Whether a press from `since` still counts. By the clock on the wall, so that a Mac
+/// that slept in between does not make it last longer. A clock that was set back ends
+/// it too.
+pub fn counts(since: u64, now: u64) -> bool {
+    now.checked_sub(since).is_some_and(|gone| gone <= PATIENCE)
+}
+
 impl Note {
-    /// A pause counts once and not for long. A clock that was set back ends it too.
+    /// A pause counts once and not for long.
     pub fn read(bytes: &[u8], now: u64) -> Self {
         let mut note: Self = serde_json::from_slice(bytes).unwrap_or_default();
-        note.pause.take_if(|p| {
-            p.since > now || now - p.since > PATIENCE || p.job.site.as_deref() == Some("")
-        });
+        note.pause
+            .take_if(|p| !counts(p.since, now) || p.job.site.as_deref() == Some(""));
         note
     }
 
@@ -55,6 +61,12 @@ impl Note {
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
         crate::profile::write(path, &serde_json::to_vec(self)?)
+    }
+
+    /// Like `save`, but an older note never stays behind: what was called off must not
+    /// go on by itself. If it cannot even be removed, it runs out by `PATIENCE`.
+    pub fn replace(&self, path: &Path) -> io::Result<()> {
+        self.save(path).or_else(|_| std::fs::remove_file(path))
     }
 }
 

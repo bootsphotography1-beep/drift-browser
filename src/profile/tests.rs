@@ -220,6 +220,29 @@ fn malformed_history_requires_consent_before_migration_and_after_authentication(
     }
 }
 
+/// A note that anybody could have written must not start an import from Safari.
+#[test]
+fn an_unsealed_note_about_safari_is_set_aside_even_during_migration() {
+    for migrating in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let p = Profile::ephemeral().unwrap();
+        let note = root.join(crate::waiting::FILE_NAME);
+        let forged = br#"{"imported":false,"pause":{"since":1,"alone":true,"job":{"workspace":1,"profile":null,"site":null}}}"#;
+        fs::write(&note, forged).unwrap();
+        p.prepare_stores(root, migrating, &mut |why, _| {
+            matches!(why, Recovery::DamagedFiles(files) if files == std::slice::from_ref(&note))
+        })
+        .unwrap();
+        assert!(!note.exists());
+        // One that floe wrote stays.
+        p.write(&note, forged).unwrap();
+        p.prepare_stores(root, migrating, &mut |_, _| panic!("unexpected recovery"))
+            .unwrap();
+        assert_eq!(&*p.read(&note, 1024).unwrap(), forged);
+    }
+}
+
 #[test]
 fn migration_never_overwrites_a_different_login_index_on_retry() {
     let dir = tempfile::tempdir().unwrap();

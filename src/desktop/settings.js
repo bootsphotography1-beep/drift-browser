@@ -134,7 +134,7 @@ if (macBrowser) {
       more = count - names.length;
     came.textContent =
       now === "done" ? `Brought over sign-ins for ${count.toLocaleString()} ${count === 1 ? "site" : "sites"}: ${names.join(", ")}${more ? ` and ${more.toLocaleString()} more` : ""}.${into ? ` They are in ${into}.` : ""}`
-      : now === "none" ? "There are no sign-ins in Safari to bring over yet."
+      : now === "none" ? "floe found no saved sign-ins in Safari."
       : now === "unread" ? "That didn’t work. Nothing in Safari was changed. Try once more."
       : "";
     came.hidden = !came.textContent;

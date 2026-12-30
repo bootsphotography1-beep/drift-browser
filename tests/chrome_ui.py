@@ -844,7 +844,7 @@ def safari_comes_over_with_one_button(browser, html):
     app.page.keyboard.press("Enter")
     app.js("tour.node.querySelector('.back').click(); tour.node.querySelector('.later').click()")
     assert sent(app, "fromSafari") == ["import"] and app.js("tour.page") == "signin", "it is on its way"
-    for word, part in (("none", "no sign-ins"), ("unread", "didn’t work")):
+    for word, part in (("none", "no saved sign-ins"), ("unread", "didn’t work")):
         says(app, word)
         app.until(HEARD % "signin" + f".includes('{part}') && " + WORD + " === 'Try again'")
     app.page.keyboard.press("Enter")
@@ -999,6 +999,10 @@ def settings_import_again(browser, html):
     # If macOS keeps Safari closed, the tour has the screen for it, and the row is as before.
     says(app, "closed")
     assert app.js(told + ".hidden") and not app.js(button + ".disabled")
+    # Whoever leaves that screen while it is on its way finds the button as it was.
+    says(app, "busy")
+    says(app, "over")
+    assert app.js(told + ".hidden") and not app.js(button + ".disabled") and app.js(value) == "Import again"
     app.close()
     app = Chrome(browser, html, settings(imported=True), apple=True)
     app.until(value + " === 'Import again'")

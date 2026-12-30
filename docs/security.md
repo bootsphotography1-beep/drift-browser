@@ -372,8 +372,9 @@ new secrets — are described above in their fixed form, not repeated here.
   can turn it off again after the import, and what came over stays.
   floe reads that one file, only to read it, once per press, in memory. The
   import copies the cookies of sites you seem to be signed in to, and the
-  card copies those of one site. Trackers on floe's blocklist, expired
-  cookies and cookies tied to another site stay behind. They go into the
+  card copies those of one site. Expired cookies and cookies tied to another
+  site stay behind, and the import also leaves out trackers on floe's
+  blocklist. They go into the
   container that is in front, where they replace cookies of the same name.
   floe never copies the file, and never logs or stores a value itself. The
   same sign-in is then in both browsers, so signing out in one can sign you

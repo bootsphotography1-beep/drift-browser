@@ -60,7 +60,7 @@ pub(super) fn limit(name: &str) -> Option<u64> {
         "session.json" | "pins.json" => Some(128 * MIB),
         "preferences.json" | "downloads.json" | "shield.json" | "canvas.json" => Some(MIB),
         "canvas.id" => Some(16),
-        "safari.json" => Some(64 * 1024),
+        crate::waiting::FILE_NAME => Some(64 * 1024),
         "icons.json" => Some(64 * MIB),
         "background.image" => Some(crate::backdrop::LIMIT as u64),
         _ if history::is_store(name) => Some(history::LIMIT),
@@ -318,6 +318,8 @@ impl Profile {
             // store on that path or rewrap a damaged envelope as plaintext.
             let sealed = (!migrating && legacy_temp_limit(name).is_none())
                 || name.ends_with(".logins")
+                // It lets an import from Safari go on, so nobody but floe may write it.
+                || name == crate::waiting::FILE_NAME
                 || encrypted(&path)?;
             if size > max + if sealed { OVERHEAD } else { 0 } {
                 damaged.push(path.clone());

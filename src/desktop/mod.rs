@@ -3604,6 +3604,12 @@ pub fn run() -> Result<()> {
                 ..
             }
             | TaoEvent::UserEvent((window_id, Event::Command(Command::CloseWindow))) => {
+                // Whoever closes the window calls the import off. macOS quits floe in
+                // another way when the switch is turned on, and that import goes on.
+                #[cfg(target_os = "macos")]
+                if let Some(shell) = shells.get_mut(&window_id) {
+                    shell.leave_import();
+                }
                 if shells.get_mut(&window_id).is_some_and(Shell::request_close) {
                     shells.remove(&window_id);
                 }
