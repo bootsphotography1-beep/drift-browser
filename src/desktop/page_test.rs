@@ -1349,7 +1349,9 @@ fn started_for(link: &str, onboarded: bool) -> Tour {
 /// Sites without https, for tests/plain_http.py.
 pub fn plain_http() {
     let args: Vec<String> = std::env::args().skip(2).collect();
-    let [talk, reset, mute, cert, _files, link, form, tab, away] = &args[..] else {
+    let [talk, reset, mute, cert, _files, link, form, tab, away, here, later, twice, shut] =
+        &args[..]
+    else {
         panic!("run tests/plain_http.py")
     };
     let start = format!("{talk}/a%20b?q=1&r=#part");
@@ -1408,12 +1410,13 @@ pub fn plain_http() {
         ),
     ] {
         tour.go(&go);
-        tour.run(2., |_| false);
+        tour.run(6., |_| false);
         opens(&mut tour, name, &format!("{cert}/typed"), "/typed");
     }
-    tour.script(&format!(
-        "document.body.insertAdjacentHTML('beforeend',\"<form method=post action='{form}/sent'><input name=secret value=private></form>\");document.forms[0].submit();1"
-    ));
+    let send = |to: &str| {
+        format!("document.body.insertAdjacentHTML('beforeend',\"<form method=post action='{to}'><input name=secret value=private></form>\");document.forms[0].submit();1")
+    };
+    tour.script(&send(&format!("{form}/sent")));
     tour.run(1.5, |_| false);
     opens(
         &mut tour,
@@ -1445,6 +1448,51 @@ pub fn plain_http() {
         "a redirect between two of them",
         &format!("{link}/end"),
         "/end",
+    );
+    tour.script(&send(&format!("{link}/sent")));
+    opens(
+        &mut tour,
+        "a form of a site without https",
+        &format!("{link}/sent"),
+        "/sent",
+    );
+    // A tab that is closed, and an address that somebody left for another one.
+    tour.shell.command(Command::New).unwrap();
+    tour.go(shut);
+    tour.run(1., |_| false);
+    let id = tour.shell.model.current().active;
+    tour.shell.command(Command::Close(id)).unwrap();
+    tour.go(&format!("{later}/first"));
+    tour.run(1., |_| false);
+    let next = later.replace("http:", "https:");
+    tour.script(&format!("location.href='{next}/next';1"));
+    tour.run(7., |_| false);
+    // A page that asks twice does not get http sooner.
+    let begun = Instant::now();
+    for path in ["one", "two"] {
+        tour.script(&format!("location.href='{twice}/{path}';1"));
+        tour.run(1., |_| false);
+    }
+    opens(
+        &mut tour,
+        "a page asks twice, and https is still tried",
+        &format!("{twice}/two"),
+        "/two",
+    );
+    assert!(begun.elapsed() > Duration::from_secs(5));
+    // Its script and its frame come from elsewhere, so they do not come.
+    tour.go(here);
+    let home = format!("{here}/");
+    tour.expect("a page of this computer", &home, "Old", "OLD /", false);
+    tour.run(1., |_| false);
+    tour.script(&send(&format!("{link}/leak")));
+    tour.run(1.5, |_| false);
+    tour.expect(
+        "a page of this computer sends no form over http",
+        &home,
+        "Old",
+        "OLD /",
+        false,
     );
     assert_eq!(tour.failed, 0, "a page did not come");
 }

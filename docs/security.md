@@ -261,8 +261,11 @@ for HTTPS first. Only if the site has none does it open the `http://`
 address, and only the exact one that was asked for. Anyone on the network
 can then read or change that page, and somebody who can block HTTPS on
 the network can cause it, as in other browsers. An address typed with
-`https://` never falls back. floe does not save or fill passwords on such
-a page, and HTTPS pages still load nothing over HTTP.
+`https://` never falls back when HTTPS fails. If the site itself answers it
+with a redirect to its `http://` address, floe follows that. Cookies that a
+site did not mark as `Secure` are sent over HTTP too, also those imported
+from Safari. floe does not save or fill passwords on such a page. HTTPS pages
+still load nothing over HTTP and cannot send a form there.
 <!-- Sources: src/address.rs (secured, unsecured); src/desktop/plain.rs;
      src/filter.rs (webkit_policy); tests/plain_http.py. -->
 

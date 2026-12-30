@@ -865,8 +865,13 @@ def safari_comes_over_with_one_button(browser, html):
     app.page.keyboard.press("Enter")
     assert sent(app, "fromSafari") == ["import"] * 2
     says(app, "busy")
+    # The page turns by itself then. Whoever is typing an address goes on with that.
+    app.page.keyboard.type("neverssl")
     says(app, "done", 1204, SITES, "Personal")
     app.until("tour.page === 'came' && tour.resting")
+    app.page.keyboard.type(".com")
+    assert app.js(f"{FIELD}.value") == "neverssl.com" and app.js(f"document.activeElement === {FIELD}")
+    app.js(f"{FIELD}.value = ''; {FIELD}.dispatchEvent(new Event('input')); tour.node.querySelector('[data-page=came]').focus()")
     # The screen between them never came, so there are six and not seven.
     assert app.js(COUNT) == "Step 6 of 6"
     words = app.js("tour.node.querySelector('[data-page=came]').innerText.replace(/\\s+/g, ' ')")
@@ -1098,10 +1103,12 @@ def an_address_can_be_typed_from_the_first_moment(browser, html):
     app.js("window.openBar('url')")
     assert app.js(f"document.activeElement === {FIELD} && {FIELD}.selectionEnd === 4")
     # What cannot be opened is said, and the browser is there to try again.
+    app.js(f"{FIELD}.value = 'javascript:alert(1)'")
     app.page.keyboard.press("Enter")
+    assert sent(app, "go")[-1:] == ["javascript:alert(1)"]
     app.render(state())
     app.js("window.invalidAddress()")
-    assert app.js("$('message').textContent.includes('can’t be opened')") and app.js("address.value") == "floe"
+    assert app.js("$('message').textContent.includes('can’t be opened')") and app.js("address.value") == "javascript:alert(1)"
     app.close()
     # The one screen that belongs to Settings has the address bar right behind it.
     app = begin_tour(browser, html, mac(setup=True, safari=safari_state(alone=True), prefs={"onboarded": True}))

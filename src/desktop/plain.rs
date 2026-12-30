@@ -25,6 +25,9 @@ struct Try {
     until: Option<Instant>,
     /// WebView2 shows a page about the error before it says what went wrong.
     failed: bool,
+    /// The engine has yet to begin with this. What it begins with after that is
+    /// not this attempt any more.
+    ahead: bool,
 }
 
 #[derive(Default)]
@@ -33,6 +36,13 @@ pub struct Plain {
     /// Origins that turned out to have no https.
     without: RefCell<HashSet<String>>,
     turns: RefCell<HashMap<TabId, (Url, Instant, u8)>>,
+}
+
+/// Whether a form may go to an http address. Only from a page that came over http
+/// itself, not one of this computer, and not if a server sent it on.
+pub fn sends(from: Option<&str>, redirected: bool) -> bool {
+    !redirected
+        && from.is_some_and(|from| from.starts_with("http:") && address::plaintext_remote(from))
 }
 
 fn origin(url: &Url) -> String {
@@ -54,18 +64,24 @@ impl Plain {
             http: url,
             until: None,
             failed: false,
+            ahead: true,
         };
         self.tries.borrow_mut().insert(tab, attempt);
         https
     }
 
-    /// The same for a page that asked to go to `url` itself.
-    pub fn turn(&self, tab: TabId, url: Url, now: Instant) -> Url {
+    /// The same for a page that asked to go to `url` itself. `from` is the document
+    /// in the tab. Only the https page of a site can say that it wants http.
+    pub fn turn(&self, tab: TabId, url: Url, from: Option<&Url>, now: Instant) -> Url {
         let mut turns = self.turns.borrow_mut();
         let known = turns
             .get(&tab)
             .filter(|(to, since, _)| *to == url && now.duration_since(*since) < ROUNDS);
-        let (since, count) = known.map_or((now, 1), |(_, since, n)| (*since, n + 1));
+        let (since, count) = known.map_or((now, 0), |(_, since, n)| (*since, *n));
+        let own = address::secured(&url).is_some_and(|https| {
+            from.is_some_and(|from| from.scheme() == "https" && origin(from) == origin(&https))
+        });
+        let count = count + u8::from(own);
         if count >= TURNS {
             turns.remove(&tab);
             self.without.borrow_mut().insert(origin(&url));
@@ -84,6 +100,9 @@ impl Plain {
         {
             *address = self.aim(tab, url).into();
         }
+        if let Some(attempt) = self.tries.borrow_mut().get_mut(&tab) {
+            attempt.ahead = true;
+        }
         self.depart(tab, Instant::now());
     }
 
@@ -95,31 +114,41 @@ impl Plain {
     }
 
     /// Whether the page of this tab may go to `url` as it is. An https page that
-    /// answers with the http address of the same site has no use for https.
-    pub fn passes(&self, tab: TabId, url: &Url) -> bool {
-        if address::permitted(url) {
-            return true;
+    /// answers with the http address of the same site has no use for https. Only
+    /// its own answer counts, a redirect, and not what another page asks for.
+    pub fn passes(&self, tab: TabId, url: &Url, redirected: bool) -> bool {
+        if redirected && self.awaits(tab, url) {
+            self.without.borrow_mut().insert(origin(url));
         }
-        if !address::viewable(url) {
-            return false;
-        }
-        let to = origin(url);
-        let sent_back = self
-            .tries
-            .borrow()
-            .get(&tab)
-            .is_some_and(|attempt| origin(&attempt.http) == to);
-        if sent_back {
-            self.without.borrow_mut().insert(to);
-            return true;
-        }
-        self.without.borrow().contains(&to)
+        address::permitted(url) || self.known(url)
+    }
+
+    /// `passes`, as far as the address alone can tell. wry has nothing else.
+    pub fn may(&self, tab: TabId, url: &Url) -> bool {
+        address::permitted(url) || self.known(url) || self.awaits(tab, url)
+    }
+
+    fn awaits(&self, tab: TabId, url: &Url) -> bool {
+        let tries = self.tries.borrow();
+        address::viewable(url)
+            && (tries.get(&tab)).is_some_and(|attempt| origin(&attempt.http) == origin(url))
     }
 
     /// Whether this site turned out to have no https.
-    #[cfg(windows)]
-    pub fn known(&self, url: &str) -> bool {
-        Url::parse(url).is_ok_and(|url| self.without.borrow().contains(&origin(&url)))
+    pub fn known(&self, url: &Url) -> bool {
+        address::viewable(url) && self.without.borrow().contains(&origin(url))
+    }
+
+    /// A document has come from `url`. If that was over https, the site does have
+    /// it, whatever a bad connection made of it before.
+    pub fn came(&self, tab: TabId, url: &Url) {
+        if let Some(attempt) = self.tries.borrow_mut().get_mut(&tab) {
+            attempt.until = None;
+        }
+        let mut http = url.clone();
+        if url.scheme() == "https" && http.set_scheme("http").is_ok() {
+            self.without.borrow_mut().remove(&origin(&http));
+        }
     }
 
     /// https is missing. The http address that was meant, to be loaded instead.
@@ -127,14 +156,6 @@ impl Plain {
         let http = self.tries.borrow_mut().remove(&tab)?.http;
         self.without.borrow_mut().insert(origin(&http));
         Some(http)
-    }
-
-    /// The document comes in, however long the rest of it takes.
-    #[cfg(windows)]
-    pub fn arrived(&self, tab: TabId) {
-        if let Some(attempt) = self.tries.borrow_mut().get_mut(&tab) {
-            attempt.until = None;
-        }
     }
 
     /// The document that comes is only about an error.
@@ -149,16 +170,17 @@ impl Plain {
         self.tries.borrow().get(&tab).is_some_and(|a| a.failed)
     }
 
-    /// Somebody went to `url` before https had answered. The attempt is over if
-    /// that is another site.
+    /// The engine begins with `url`, and not because of a redirect. The first time
+    /// that is the attempt itself. After that somebody has gone elsewhere, perhaps
+    /// to another page of the same site, and the attempt is over.
     pub fn left(&self, tab: TabId, url: &Url) {
         let mut tries = self.tries.borrow_mut();
-        let first = |attempt: &Try| address::secured(&attempt.http).map(|https| origin(&https));
-        if tries
-            .get(&tab)
-            .and_then(first)
-            .is_some_and(|to| to != origin(url))
-        {
+        let Some(attempt) = tries.get_mut(&tab) else {
+            return;
+        };
+        let first = std::mem::take(&mut attempt.ahead)
+            && address::secured(&attempt.http).is_some_and(|https| origin(&https) == origin(url));
+        if !first {
             tries.remove(&tab);
         }
     }
@@ -166,6 +188,14 @@ impl Plain {
     /// This tab went somewhere, or gave up.
     pub fn done(&self, tab: TabId) {
         self.tries.borrow_mut().remove(&tab);
+    }
+
+    /// The page of this tab goes away. Tells which address was meant, if that was
+    /// still open, and the https address that stands for it.
+    pub fn forget(&self, tab: TabId) -> Option<(Url, Url)> {
+        self.turns.borrow_mut().remove(&tab);
+        let http = self.tries.borrow_mut().remove(&tab)?.http;
+        Some((address::secured(&http)?, http))
     }
 
     /// When the next of these tabs has waited long enough for https.
@@ -195,18 +225,18 @@ mod tests {
             plain.aim(1, given.clone()).as_str(),
             "https://old.test:8080/a%20b?q=1&r=#part"
         );
-        assert!(plain.passes(1, &at("https://old.test:8080/")));
+        assert!(plain.passes(1, &at("https://old.test:8080/"), false));
         assert_eq!(plain.fall(1), Some(given.clone()));
         // Once, and never for another tab or for something else.
         assert_eq!(plain.fall(1), None);
         assert_eq!(plain.fall(2), None);
         // The site is known now, and only this site.
-        assert!(plain.passes(1, &given));
-        assert!(plain.passes(2, &at("http://old.test:8080/next")));
+        assert!(plain.passes(1, &given, false));
+        assert!(plain.passes(2, &at("http://old.test:8080/next"), false));
         assert_eq!(plain.aim(2, given.clone()), given);
-        assert!(!plain.passes(1, &at("http://old.test/")));
-        assert!(!plain.passes(1, &at("http://sub.old.test:8080/")));
-        assert!(!plain.passes(1, &at("http://other.test/")));
+        assert!(!plain.passes(1, &at("http://old.test/"), false));
+        assert!(!plain.passes(1, &at("http://sub.old.test:8080/"), false));
+        assert!(!plain.passes(1, &at("http://other.test/"), false));
     }
 
     #[test]
@@ -229,17 +259,23 @@ mod tests {
     #[test]
     fn a_site_that_answers_https_with_its_http_address_gets_that() {
         let plain = Plain::default();
+        let welcome = at("http://old.test/welcome");
         plain.aim(1, at("http://old.test/"));
-        assert!(!plain.passes(1, &at("http://other.test/")));
-        assert!(!plain.passes(2, &at("http://old.test/")));
-        assert!(plain.passes(1, &at("http://old.test/welcome")));
+        assert!(!plain.passes(1, &at("http://other.test/"), true));
+        assert!(!plain.passes(2, &welcome, true));
+        // Another page that asks for it in the meantime is not an answer.
+        assert!(plain.may(1, &welcome) && !plain.passes(1, &welcome, false));
+        assert!(plain.passes(1, &welcome, true));
         for text in [
             "http://user@old.test/",
             "file:///etc/hosts",
             "javascript:alert(1)",
             "ftp://old.test/",
         ] {
-            assert!(!plain.passes(1, &at(text)), "{text}");
+            for redirected in [false, true] {
+                assert!(!plain.passes(1, &at(text), redirected), "{text}");
+            }
+            assert!(!plain.may(1, &at(text)), "{text}");
         }
     }
 
@@ -247,31 +283,103 @@ mod tests {
     fn a_script_cannot_send_a_tab_back_and_forth_forever() {
         let plain = Plain::default();
         let (now, old) = (Instant::now(), at("http://old.test/"));
+        let secure = at("https://old.test/");
         for _ in 1..TURNS {
-            assert_eq!(plain.turn(1, old.clone(), now).scheme(), "https");
+            let to = plain.turn(1, old.clone(), Some(&secure), now);
+            assert_eq!(to.scheme(), "https");
         }
-        assert_eq!(plain.turn(1, old.clone(), now), old);
+        assert_eq!(plain.turn(1, old.clone(), Some(&secure), now), old);
         // Somebody who presses the same link now and then is not that.
-        let other = at("http://other.test/");
+        let (other, there) = (at("http://other.test/"), at("https://other.test/"));
         for n in 0..5 {
-            let then = now + ROUNDS * n;
-            assert_eq!(plain.turn(1, other.clone(), then).scheme(), "https");
+            let to = plain.turn(1, other.clone(), Some(&there), now + ROUNDS * n);
+            assert_eq!(to.scheme(), "https");
         }
+    }
+
+    #[test]
+    fn a_page_cannot_say_that_another_site_has_no_https() {
+        let plain = Plain::default();
+        let (now, bank) = (Instant::now(), at("http://bank.test/"));
+        for from in ["https://evil.test/", "http://bank.test/", "about:blank"] {
+            for _ in 0..3 * TURNS {
+                let to = plain.turn(1, bank.clone(), Some(&at(from)), now);
+                assert_eq!(to.scheme(), "https", "{from}");
+            }
+        }
+        assert_eq!(plain.turn(1, bank.clone(), None, now).scheme(), "https");
+        assert!(!plain.known(&bank));
+    }
+
+    #[test]
+    fn a_site_that_does_come_over_https_is_asked_for_it_again() {
+        let plain = Plain::default();
+        let old = at("http://old.test/");
+        plain.aim(1, old.clone());
+        plain.fall(1);
+        plain.came(1, &old);
+        plain.came(1, &at("https://other.test/"));
+        assert!(plain.known(&old));
+        plain.came(1, &at("https://old.test/welcome"));
+        assert_eq!(plain.aim(1, old).scheme(), "https");
     }
 
     #[test]
     fn only_a_page_that_was_asked_for_runs_out_of_time() {
         let plain = Plain::default();
         let now = Instant::now();
-        plain.aim(1, at("http://old.test/"));
+        let old = at("http://old.test/");
+        plain.aim(1, old.clone());
         assert_eq!(plain.next(|_| true), None);
         plain.depart(1, now);
         assert_eq!(plain.next(|_| true), Some((1, now + PATIENCE)));
         assert_eq!(plain.next(|tab| tab != 1), None);
-        plain.left(1, &at("https://old.test/next"));
+        plain.left(1, &at("https://old.test/"));
         assert!(plain.next(|_| true).is_some());
-        plain.left(1, &at("https://other.test/"));
+        plain.came(1, &at("https://old.test/"));
         assert_eq!(plain.next(|_| true), None);
         assert!(!plain.failed(1));
+    }
+
+    #[test]
+    fn whoever_goes_elsewhere_is_not_sent_back() {
+        let plain = Plain::default();
+        for elsewhere in ["https://old.test/next", "https://other.test/"] {
+            plain.aim(1, at("http://old.test/"));
+            plain.left(1, &at("https://old.test/"));
+            plain.left(1, &at(elsewhere));
+            assert_eq!(plain.fall(1), None, "{elsewhere}");
+        }
+        // Not even if the attempt had not begun.
+        plain.aim(1, at("http://old.test/"));
+        plain.left(1, &at("https://other.test/"));
+        assert_eq!(plain.fall(1), None);
+        // Loading it again is the same attempt.
+        plain.aim(1, at("http://old.test/"));
+        plain.left(1, &at("https://old.test/"));
+        plain.head(1, &mut "https://old.test/".to_owned());
+        plain.left(1, &at("https://old.test/"));
+        assert!(plain.fall(1).is_some());
+    }
+
+    #[test]
+    fn a_closed_tab_leaves_nothing_behind() {
+        let plain = Plain::default();
+        let (http, https) = (at("http://old.test/"), at("https://old.test/"));
+        plain.aim(1, http.clone());
+        plain.depart(1, Instant::now());
+        assert_eq!(plain.forget(1), Some((https, http.clone())));
+        assert_eq!(plain.next(|_| true), None);
+        assert_eq!((plain.forget(1), plain.fall(1)), (None, None));
+        assert!(!plain.known(&http));
+    }
+
+    #[test]
+    fn a_form_goes_over_http_only_from_a_page_that_did() {
+        assert!(sends(Some("http://old.test/"), false));
+        assert!(!sends(Some("http://old.test/"), true));
+        assert!(!sends(Some("https://safe.test/"), false));
+        assert!(!sends(Some("http://127.0.0.1:8000/"), false));
+        assert!(!sends(None, false));
     }
 }

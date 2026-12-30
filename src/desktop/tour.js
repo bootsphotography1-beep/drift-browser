@@ -892,7 +892,9 @@ const tour = (() => {
     stand();
     label();
     travel(calm);
-    (first(next) || one(".next")).focus({ preventScroll: true });
+    // The page can turn by itself, when an import is done. Somebody who is typing an
+    // address goes on with that.
+    if (!(document.activeElement === field() && field().value.trim())) (first(next) || one(".next")).focus({ preventScroll: true });
   }
   function travel(calm) {
     const x = scene_(at) * strokeArt.STEP;

@@ -841,7 +841,7 @@ fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBui
         .with_visible(false)
         .with_focused(false)
         .with_navigation_handler(move |url| {
-            url == BLANK || Url::parse(&url).is_ok_and(|u| plain.passes(id, &u))
+            url == BLANK || Url::parse(&url).is_ok_and(|u| plain.may(id, &u))
         })
         .with_document_title_changed_handler(move |s| {
             let _ = title.send_event(Event::Title(id, s.chars().take(180).collect()));
@@ -1296,9 +1296,20 @@ impl Shell {
         Ok(())
     }
 
+    /// The page of this tab goes away before it was known whether its site has
+    /// https. The tab keeps the address that was meant, for the next page.
+    fn let_go(&mut self, id: TabId) {
+        if let Some((https, http)) = self.proxy.plain.forget(id) {
+            if let Some(tab) = (self.model.tab_mut(id)).filter(|tab| tab.url == https.as_str()) {
+                tab.url = http.into();
+            }
+        }
+    }
+
     /// Let go of a page. One that still downloads stays, out of sight and empty.
     fn drop_page(&mut self, id: TabId) -> Result<()> {
         self.vault.forget(id);
+        self.let_go(id);
         let page = self.pages.remove(&id);
         #[cfg(target_os = "macos")]
         self.end_trip(id)?;
@@ -1402,7 +1413,8 @@ impl Shell {
         let Some(page) = self.pages.get_mut(&id).filter(|p| p.ready) else {
             return Ok(());
         };
-        let url = plain.turn(id, url, Instant::now());
+        let from = platform::shown(&page.view).and_then(|from| Url::parse(&from).ok());
+        let url = plain.turn(id, url, from.as_ref(), Instant::now());
         page.restore = None;
         page.going = page.occupied();
         #[cfg(windows)]
@@ -1440,7 +1452,9 @@ impl Shell {
     fn hurry(&mut self, now: Instant) -> Option<Instant> {
         loop {
             let plain = self.proxy.plain.clone();
-            let (id, until) = plain.next(|id| self.pages.contains_key(&id))?;
+            // The page of a closed tab is still there while it glides away.
+            let (id, until) =
+                plain.next(|id| self.pages.contains_key(&id) && self.model.tab(id).is_some())?;
             if until > now {
                 return Some(until);
             }
@@ -1722,6 +1736,7 @@ impl Shell {
             if page.closed.is_none() && self.model.tab(*id).is_none() {
                 page.closed = Some(Instant::now());
                 platform::silence(&page.view);
+                self.proxy.plain.forget(*id);
             }
         }
         self.snapshots.retain(|id, _| self.model.tab(*id).is_some());
@@ -2349,8 +2364,12 @@ impl Shell {
                 trace("chrome ready");
                 self.heard = true;
                 Self::send_font(&self.chrome, self.prefs.font)?;
+                // A link that started floe is what somebody wants to see now. The
+                // import waits for the next start.
                 #[cfg(target_os = "macos")]
-                self.resume_import()?;
+                if self.startup_url.is_none() && self.pages.is_empty() {
+                    self.resume_import()?;
+                }
                 if let Some(url) = self.startup_url.take() {
                     startup_tab(&mut self.model);
                     self.command(Command::Go(url))?;
@@ -2517,6 +2536,7 @@ impl Shell {
                 }
             }
             Command::MoveTab(id, workspace) => {
+                self.let_go(id);
                 if self.model.move_tab(id, workspace) {
                     self.sync()?;
                 }
@@ -3262,10 +3282,11 @@ impl Shell {
                 else {
                     return Ok(());
                 };
-                #[cfg(windows)]
-                self.proxy.plain.arrived(id);
                 #[cfg(target_os = "macos")]
-                self.proxy.plain.done(id);
+                if !finished {
+                    self.proxy.plain.came(id, &url);
+                    self.proxy.plain.done(id);
+                }
                 if finished {
                     // The engine is silent if two pages have the same title.
                     if let Some(title) = platform::title(&page.view) {

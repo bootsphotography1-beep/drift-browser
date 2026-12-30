@@ -23,6 +23,7 @@ MAC = sys.platform == "darwin"
 # floe trusts only localhost, 127.0.0.1 and [::1]. These are here as well.
 HOST = "old.localhost" if MAC else "127.0.0.2"
 BIND = "127.0.0.1" if MAC else "127.0.0.2"
+FORM = "document.body.insertAdjacentHTML('beforeend', `<form method=post action='%s'><input name=secret value=private></form>`); document.forms[0].submit()"
 WAYS = ("talk", "reset", "mute", "cert", "files")
 
 
@@ -110,16 +111,24 @@ def mac(old, root):
     for site in fresh:
         site.files = old["files"].root
     away.next = f"{link.root}/end"
-    sites = [old[way] for way in WAYS] + fresh
-    done = subprocess.run([exe, "--plain-http"] + [site.root for site in sites], env=env, timeout=150)
+    here = Old("talk", host="127.0.0.1")
+    here.files = old["files"].root + "/here"
+    slow = later, twice, shut = [Old("mute") for _ in range(3)]
+    for site in slow:
+        site.files = old["files"].root
+    sites = [old[way] for way in WAYS] + fresh + [here, *slow]
+    done = subprocess.run([exe, "--plain-http"] + [site.root for site in sites], env=env, timeout=200)
     assert done.returncode == 0, "a page did not come"
     for site in sites:
-        assert site.secure or site in (old["files"], form), (site.way, "was not asked for https")
-        assert not any("private" in hit or "POST" in hit or "https" in hit for hit in site.hits), site.hits
+        assert site.secure or site in (old["files"], form, here), (site.way, "was not asked for https")
+        assert not any("leak" in hit or "https" in hit for hit in site.hits), site.hits
+        assert site is link or not any("POST" in hit for hit in site.hits), site.hits
     assert old["talk"].hits == ["GET /a%20b?q=1&r=", "GET /again"], old["talk"].hits
     assert old["cert"].hits == ["GET /typed"], old["cert"].hits
-    assert link.hits == ["GET /linked", "GET /end"] and form.hits == [], (link.hits, form.hits)
+    assert link.hits == ["GET /linked", "GET /end", "POST /sent"] and form.hits == [], (link.hits, form.hits)
+    assert later.hits == [] and shut.hits == [] and twice.hits == ["GET /two"], (later.hits, shut.hits, twice.hits)
     assert old["files"].hits.count("GET /frame"), "a frame of the same kind"
+    assert here.hits and not any("/here" in hit for hit in old["files"].hits), old["files"].hits
 
 
 def windows(exe, old, root):
@@ -135,7 +144,10 @@ def windows(exe, old, root):
             for target in json.load(f):
                 if target["type"] != "page" or target["title"] == "floe" or target["url"].startswith("data:"):
                     continue
-                ws = websocket.create_connection(target["webSocketDebuggerUrl"], suppress_origin=True, timeout=5)
+                try:
+                    ws = websocket.create_connection(target["webSocketDebuggerUrl"], suppress_origin=True, timeout=5)
+                except websocket.WebSocketException:
+                    continue
                 try:
                     ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"returnByValue": True, "userGesture": True,
                                         "expression": "JSON.stringify([location.href, document.title, document.body?.innerText.trim() || '', document.visibilityState])"}}))
@@ -144,6 +156,8 @@ def windows(exe, old, root):
                     href, title, text, visible = json.loads(reply["result"]["result"]["value"])
                     if visible == "visible":
                         return [href, title, text, target["webSocketDebuggerUrl"]]
+                except websocket.WebSocketConnectionClosedException:
+                    continue  # its tab was closed just now
                 finally:
                     ws.close()
         return ["", "", "", ""]
@@ -197,13 +211,13 @@ def windows(exe, old, root):
         # Somebody who asks for https gets that or nothing.
         before = len(cert.hits)
         go(cert.root.replace("http:", "https:") + "/safe")
-        time.sleep(2.5)
+        time.sleep(6)
         # The engine drops the request, so the page before it is still there.
         assert cert.hits[before:] == [] and "/safe" not in seen()[2] and said()[0] == seen()[0], (cert.hits[before:], seen()[:3], said())
         assert app.js("!active().loading"), "it is over"
         print("PASS an https address stays one")
         go("http://nobody.invalid/")
-        time.sleep(3)
+        time.sleep(6)
         assert said()[0].startswith("https://nobody.invalid") and not said()[2], said()
         print("PASS a name that is not known says nothing about https")
 
@@ -214,13 +228,13 @@ def windows(exe, old, root):
         link, form, tab, away = fresh
         go(f"{talk.root}/start")
         opens("back on a page", f"{talk.root}/start", "OLD /start")
-        script(f"document.body.insertAdjacentHTML('beforeend', `<form method=post action='{form.root}/sent'><input name=secret value=private></form>`); document.forms[0].submit()")
+        script(FORM % f"{form.root}/sent")
         time.sleep(2)
         assert form.hits == [] and seen()[0] == f"{talk.root}/start", (form.hits, seen()[:2])
         print("PASS a form is not sent to a site that was never asked for https")
         script(f"const a = document.createElement('a'); a.href = '{link.root}/linked'; document.body.append(a); a.click()")
         opens("a link in a page", f"{link.root}/linked", "OLD /linked")
-        assert link.secure and link.hits == ["GET /linked"], link.hits
+        assert link.secure and set(link.hits) == {"GET /linked"}, link.hits
         tabs = app.js("state.tabs.length")
         script(f"const b = document.createElement('a'); b.href = '{tab.root}/tab'; b.target = '_blank'; document.body.append(b); b.click()")
         opens("a link that opens a tab", f"{tab.root}/tab", "OLD /tab")
@@ -228,6 +242,38 @@ def windows(exe, old, root):
         away.next = f"{link.root}/end"
         go(f"{away.root}/away")
         opens("a redirect between two of them", f"{link.root}/end", "OLD /end")
+
+        # A form of such a site still works on that site.
+        script(FORM % f"{link.root}/sent")
+        opens("a form of a site without https", f"{link.root}/sent", "OLD /sent")
+        assert link.hits[-1] == "POST /sent", link.hits
+
+        # Nobody else can say that a site has no https, or bring an old address back.
+        later, twice, shut = slow = [Old("mute") for _ in range(3)]
+        for site in slow:
+            site.files = files.root
+        tabs = app.js("state.tabs.length")
+        app.js("send('new')")
+        wait_for(lambda: app.js("state.tabs.length") == tabs + 1, 5)
+        go(shut.root)
+        wait_for(lambda: shut.secure, 5)
+        app.js("send({close: state.active})")
+        wait_for(lambda: app.js("state.tabs.length") == tabs and seen()[1] == "Old and more", 5)
+        go(f"{later.root}/first")
+        wait_for(lambda: later.secure, 5)
+        script(f"location.href = '{later.root.replace('http:', 'https:')}/next'")
+        time.sleep(7)
+        assert later.hits == [] and shut.hits == [], (later.hits, shut.hits)
+        print("PASS neither a tab that was closed nor an address that was left comes back over http")
+        go(f"{link.root}/end")
+        opens("back on a page again", f"{link.root}/end", "OLD /end")
+        for path in ("one", "two"):
+            script(f"location.href = '{twice.root}/{path}'")
+            time.sleep(1)
+        assert twice.hits == [], twice.hits
+        opens("a page asks twice, and https is still tried", f"{twice.root}/two", "OLD /two", patience=14)
+        # The engine may ask again for the same if a connection breaks off.
+        assert set(twice.hits) == {"GET /two"}, twice.hits
 
         # A page of this computer keeps out what comes in cleartext from elsewhere.
         here = Old("talk", bind="127.0.0.1", host="127.0.0.1")
@@ -238,6 +284,11 @@ def windows(exe, old, root):
         time.sleep(1)
         assert files.hits[count:] == [], files.hits[count:]
         print("PASS other pages bring nothing over http")
+        sent = len(link.hits)
+        script(FORM % f"{link.root}/leak")
+        time.sleep(2)
+        assert link.hits[sent:] == [] and seen()[0] == f"{here.root}/", (link.hits, seen()[:2])
+        print("PASS other pages send no form over http, not even to a site that is known")
         try:
             usual = Old("talk", port=80)
         except OSError:

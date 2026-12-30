@@ -51,6 +51,13 @@ fn favicon(
         core.FaviconUri(&mut uri)?;
         core.Source(&mut page)?;
         let page = take_pwstr(page);
+        // The icon of a site is kept by its name, so only https may bring one.
+        if !url::Url::parse(&page).is_ok_and(|url| floe::address::permitted(&url)) {
+            if finished {
+                let _ = proxy.send_event(Event::Icon(id, page, None));
+            }
+            return Ok(());
+        }
         if take_pwstr(uri).is_empty() {
             // It is also empty for a moment at the start of every navigation.
             if finished {
@@ -318,10 +325,17 @@ pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
     // A navigation that gives way to another also completes. Only the last one
     // says that the page stays where it is.
     let last = Rc::new(std::cell::Cell::new(0));
+    // The last one that was not refused, so the one a document can come from.
+    let coming = Rc::new(std::cell::Cell::new(0));
     let (begun, started, stopped) = (last.clone(), proxy.clone(), proxy.clone());
+    let let_go = coming.clone();
+    // Where it goes, and the last one that met a certificate nobody trusts.
+    let heading = Rc::new(std::cell::RefCell::new(String::new()));
+    let untrusted = Rc::new(std::cell::Cell::new(0));
+    let (to, met, refused_by) = (heading.clone(), coming.clone(), untrusted.clone());
     unsafe {
         view.webview().add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            &NavigationStartingEventHandler::create(Box::new(move |view, args| {
                 if let Some(args) = args {
                     let mut id = 0;
                     args.NavigationId(&mut id)?;
@@ -332,18 +346,25 @@ pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
                     let url = url::Url::parse(&take_pwstr(uri)).ok();
                     let plain = &started.plain;
                     let Some(url) = url else { return Ok(()) };
-                    if !plain.passes(tab, &url) {
+                    let (mut redirected, mut form) = Default::default();
+                    args.IsRedirected(&mut redirected)?;
+                    args.RequestHeaders()?
+                        .Contains(w!("Content-Type"), &mut form)?;
+                    let refused = !plain.passes(tab, &url, redirected.as_bool());
+                    let form = form.as_bool() && !floe::address::permitted(&url);
+                    if refused
+                        || form && !super::plain::sends(top_url(view).as_deref(), redirected.into())
+                    {
+                        // wry only knew the address, and may have let it through.
+                        args.SetCancel(true)?;
                         // Never send a form again, not even without what is in it.
-                        let mut form = BOOL::default();
-                        args.RequestHeaders()?
-                            .Contains(w!("Content-Type"), &mut form)?;
-                        if floe::address::viewable(&url) && !form.as_bool() {
+                        if refused && !form && floe::address::viewable(&url) {
                             let _ = started.send_event(Event::Plain(tab, url, false));
                         }
                         return Ok(());
                     }
-                    let mut redirected = BOOL::default();
-                    args.IsRedirected(&mut redirected)?;
+                    let_go.set(id);
+                    to.replace(whole(url.as_str()).to_owned());
                     if !redirected.as_bool() {
                         plain.left(tab, &url);
                     }
@@ -354,18 +375,43 @@ pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
         )?;
         let plain = proxy.plain.clone();
         view.webview().add_ContentLoading(
-            &webview2_com::ContentLoadingEventHandler::create(Box::new(move |_, args| {
-                let mut error = BOOL::default();
-                if let Some(args) = args {
-                    args.IsErrorPage(&mut error)?;
+            &webview2_com::ContentLoadingEventHandler::create(Box::new(move |view, args| {
+                let Some(args) = args else { return Ok(()) };
+                let (mut id, mut error) = Default::default();
+                args.NavigationId(&mut id)?;
+                args.IsErrorPage(&mut error)?;
+                if id != coming.get() {
+                    return Ok(());
                 }
                 if error.as_bool() {
                     plain.fail(tab);
+                } else if let Some(url) = top_url(view).and_then(|url| url::Url::parse(&url).ok()) {
+                    plain.came(tab, &url);
                 }
                 Ok(())
             })),
             &mut 0,
         )?;
+        // `block` cancels such a load, which then ends like any other that was
+        // called off.
+        view.webview()
+            .cast::<ICoreWebView2_14>()?
+            .add_ServerCertificateErrorDetected(
+                &webview2_com::ServerCertificateErrorDetectedEventHandler::create(Box::new(
+                    move |_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let mut uri = PWSTR::null();
+                        args.RequestUri(&mut uri)?;
+                        let page = url::Url::parse(&take_pwstr(uri))
+                            .is_ok_and(|url| whole(url.as_str()) == *heading.borrow());
+                        if page {
+                            untrusted.set(met.get());
+                        }
+                        Ok(())
+                    },
+                )),
+                &mut 0,
+            )?;
         view.webview().add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
@@ -376,7 +422,8 @@ pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
                         let mut arrived = BOOL::default();
                         args.WebErrorStatus(&mut status)?;
                         args.IsSuccess(&mut arrived)?;
-                        let missing = !arrived.as_bool() && no_https(status);
+                        let missing =
+                            !arrived.as_bool() && (no_https(status) || id == refused_by.get());
                         let _ = stopped.send_event(Event::Stopped(tab, None, missing));
                     }
                 }
@@ -403,12 +450,12 @@ pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
 }
 
 /// Whether a page that did not come says that there is no https. A name that is
-/// not known, or a computer that is offline, says nothing about the site.
+/// not known, or a computer that is offline, says nothing about the site. Nor does
+/// CONNECTION_ABORTED: a load that was replaced or became a download ends with it.
 fn no_https(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> bool {
     matches!(
         status,
         COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
-            | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
             | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
             | COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT
             | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE
@@ -448,19 +495,26 @@ fn top_url(view: Option<ICoreWebView2>) -> Option<String> {
     Some(take_pwstr(source))
 }
 
+/// `uri` without its fragment, which no request has.
+fn whole(uri: &str) -> &str {
+    uri.split_once('#').map_or(uri, |(uri, _)| uri)
+}
+
 /// Whether this cleartext request belongs to a page of a site without https: the
-/// page itself, on its way, or something in it.
+/// page itself, on its way, or something in it. `coming` is the page on its way.
 fn brings_http(
     proxy: &Proxy,
     uri: &str,
-    destination: Option<&str>,
+    coming: Option<&str>,
     view: Option<ICoreWebView2>,
     args: &ICoreWebView2WebResourceRequestedEventArgs,
 ) -> bool {
     let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
     let document = unsafe { args.ResourceContext(&mut context) }.is_ok()
         && context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
-    (document && proxy.plain.known(uri) && site(uri).as_deref() == destination)
+    (document
+        && coming == Some(whole(uri))
+        && url::Url::parse(uri).is_ok_and(|url| proxy.plain.known(&url)))
         || top_url(view)
             .is_some_and(|top| top.starts_with("http://") && floe::address::plaintext_remote(&top))
 }
@@ -528,12 +582,40 @@ pub fn block(view: &WebView, proxy: Proxy) -> Result<()> {
         // frame. Keep just its destination host through redirects and POSTs.
         let destination = Rc::new(std::cell::RefCell::new(None));
         let pending = destination.clone();
+        // The very address, and only until its document is there. A frame of the
+        // same site inside another page is not that.
+        let coming = Rc::new(std::cell::RefCell::new(None::<(u64, String)>));
+        let (next, here, over) = (coming.clone(), coming.clone(), coming.clone());
         core.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut uri = PWSTR::null();
                 args.Uri(&mut uri)?;
-                pending.replace(site(&take_pwstr(uri)));
+                let uri = take_pwstr(uri);
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                next.replace((uri.starts_with("http://")).then(|| (id, whole(&uri).to_owned())));
+                pending.replace(site(&uri));
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+        core.add_ContentLoading(
+            &webview2_com::ContentLoadingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                here.borrow_mut().take_if(|(of, _)| *of == id);
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+        core.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                over.borrow_mut().take_if(|(of, _)| *of == id);
                 Ok(())
             })),
             &mut 0,
@@ -552,7 +634,7 @@ pub fn block(view: &WebView, proxy: Proxy) -> Result<()> {
                     && !brings_http(
                         &proxy,
                         &uri,
-                        destination.borrow().as_deref(),
+                        coming.borrow().as_ref().map(|(_, uri)| uri.as_str()),
                         sender.clone(),
                         &args,
                     );

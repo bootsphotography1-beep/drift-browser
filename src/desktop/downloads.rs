@@ -481,8 +481,8 @@ mod native {
         NSURLResponse, NSURL,
     };
     use objc2_web_kit::{
-        WKDownload, WKDownloadDelegate, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-        WKNavigationDelegate, WKNavigationResponse, WKNavigationType, WKWebView,
+        WKDownload, WKDownloadDelegate, WKFrameInfo, WKNavigation, WKNavigationAction,
+        WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse, WKWebView,
     };
     use std::{cell::Cell, rc::Weak};
     use wry::WebViewExtMacOS;
@@ -645,6 +645,19 @@ mod native {
             })
     }
 
+    /// Whether a server sent the page on to this address. Without an answer it
+    /// counts as something that a page asks for, which may do less.
+    fn redirected(action: &WKNavigationAction) -> bool {
+        action.respondsToSelector(objc2::sel!(_isRedirect))
+            && unsafe { msg_send![action, _isRedirect] }
+    }
+
+    /// The document that asked for this. WebKit may not have one.
+    fn asker(action: &WKNavigationAction) -> Option<String> {
+        let frame: Option<Retained<WKFrameInfo>> = unsafe { msg_send![action, sourceFrame] };
+        text(unsafe { frame?.request() }.URL())
+    }
+
     fn text(url: Option<Retained<NSURL>>) -> Option<String> {
         Some(url?.absoluteString()?.to_string())
     }
@@ -675,29 +688,29 @@ mod native {
         /// yet. The shell does that then. wry decides on every other address.
         fn passes(&self, action: &WKNavigationAction) -> bool {
             let me = self.ivars();
-            let (frame, request, kind) = unsafe {
-                (
-                    action.targetFrame(),
-                    action.request(),
-                    action.navigationType(),
-                )
-            };
+            let (frame, request) = unsafe { (action.targetFrame(), action.request()) };
+            let redirected = redirected(action);
             let main = (frame.as_ref()).is_some_and(|frame| unsafe { frame.isMainFrame() });
             let tab = main && me.from.popup.is_none();
             let Some(url) = text(request.URL()).and_then(|url| url::Url::parse(&url).ok()) else {
                 return true;
             };
             if address::secured(&url).is_none() {
-                if tab && kind != WKNavigationType::Other {
+                if tab && !redirected {
                     me.proxy.plain.left(me.from.tab, &url);
                 }
                 return true;
             }
-            if tab && me.proxy.plain.passes(me.from.tab, &url) {
-                return true;
+            let form = (request.HTTPMethod()).is_some_and(|m| m.to_string() != "GET");
+            if tab && me.proxy.plain.passes(me.from.tab, &url, redirected) {
+                let from = asker(action);
+                let sent = !form || super::super::plain::sends(from.as_deref(), redirected);
+                if sent && !redirected {
+                    me.proxy.plain.left(me.from.tab, &url);
+                }
+                return sent;
             }
             // Never send a form again, not even without what is in it.
-            let form = (request.HTTPMethod()).is_some_and(|m| m.to_string() != "GET");
             if !form && (tab || frame.is_none()) {
                 let _ = (me.proxy).send_event(Event::Plain(me.from.tab, url, frame.is_none()));
             }
