@@ -95,7 +95,9 @@ function updateChoices() {
       slider.disabled = !glass;
       slider.setAttribute("aria-valuetext", clarityLabel(clarity));
     }
+    // Rows of the tour that are no preference (`data-from`) keep what is picked.
     for (const g of view?.querySelectorAll("[role=radiogroup]:not(.hues,.from)") || []) {
+      if (g.querySelector("[data-from]")) continue;
       const all = [...g.children],
         on = all.findIndex((r) => selected[r.dataset.k] === r.dataset.v);
       all.forEach((r, i) => {

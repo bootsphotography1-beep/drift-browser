@@ -828,6 +828,9 @@ def the_walk_through_safari_goes_one_step_at_a_time(browser, html):
         assert app.js(word) == "Next"
         app.page.keyboard.press("ArrowUp")
         app.until(word + (" === 'Done'" if alone else " === 'Open floe'"))
+        # The host may say something new at any time, and the answer stays.
+        app.render(mac(url="https://another.test/", setup=True, guide=alone, prefs={"onboarded": alone}))
+        assert app.js("[...tour.node.querySelectorAll('.which-way [role=radio]')].map(r => r.getAttribute('aria-checked'))") == ["false", "false", "true"]
         app.page.keyboard.press("ArrowUp")
         app.until(word + " === 'Ask my Mac'")
         app.page.keyboard.press("Enter")
