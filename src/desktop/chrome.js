@@ -234,7 +234,7 @@ function commandRows(query) {
     ["Pin Folder", { addFolder: [true, null] }],
     ["Downloads", "downloads", primary + "J"],
     ["Settings", "settings", primary + ","],
-    ...(state.mac && /^https?:/.test(active().url) ? [["Passkey help", "passkeys"]] : []),
+    ...(state.mac && /^https?:/.test(active().url) ? [["Passkey help", { passkeys: true }]] : []),
     ["Replay setup", "replay"],
     ...(state.containers ? [["New container", "createContainer"]] : []),
     [
@@ -469,8 +469,8 @@ function option(row, i) {
   b.setAttribute("role", "option");
   const icon =
     typeof action === "string"
-      ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings", passkeys: "key-round", downloads: "download", restore:"undo-2" }[action]
-      : action.dropTab || action.unsplit || action.tile ? "split" : action.addFolder ? "folder-plus" : action.go ? "external-link" : action.select ? "history" : action.workspace
+      ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings", downloads: "download", restore:"undo-2" }[action]
+      : action.passkeys ? "key-round" : action.dropTab || action.unsplit || action.tile ? "split" : action.addFolder ? "folder-plus" : action.go ? "external-link" : action.select ? "history" : action.workspace
         ? "layers"
         : action.removeSaved ? "trash-2" : action.shelve ? "folder" : action.pin
           ? "pin"
@@ -653,7 +653,6 @@ for (const key of [
   "new",
   "split",
   "settings",
-  "passkeys",
   "minimize",
   "maximize",
   "closeWindow",

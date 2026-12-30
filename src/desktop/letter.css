@@ -236,72 +236,72 @@
   color: var(--glass-muted);
 }
 
-/* Mac only: what a page that wants a passkey does to the address field. */
+/* Mac only: the field of a sign-in page, and the offer that hangs under it. */
 #letter .asks {
   position: relative;
-  height: 44px;
-  margin: 18px 12px 0;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--raised) 60%, transparent);
-  box-shadow: inset 0 0 0 var(--hair) var(--stroke);
+  height: 92px;
+  margin: 10px 12px 0;
   font: 600 13px/18px var(--fu);
 }
 #letter .asks + p {
-  margin-top: 18px;
+  margin-top: 14px;
   max-width: 36ch;
 }
 #letter .asks i {
   position: absolute;
-  inset: 5px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  left: 50%;
+  width: 224px;
+  margin-left: -112px;
   font-style: normal;
 }
-#letter .asks svg {
-  width: 14px;
-  height: 14px;
+#letter .spot {
+  top: 0;
+  height: 32px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--raised) 60%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--stroke));
 }
-#letter .site {
-  left: 14px !important;
-  color: var(--glass-muted);
-}
-#letter .site::after {
+#letter .spot::after {
   content: "";
-  width: 72px;
+  position: absolute;
+  left: 12px;
+  top: 13px;
+  width: 84px;
   height: 6px;
   border-radius: 3px;
-  background: currentColor;
+  background: var(--glass-muted);
   opacity: 0.4;
 }
-#letter .chip {
-  justify-content: flex-end;
-  padding-right: 10px;
-  color: var(--accent);
-}
 #letter .offer {
-  justify-content: center;
-  border-radius: 9px;
-  background: var(--accent);
-  color: var(--on-accent);
+  top: 38px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: 0 0 0 var(--hair) var(--stroke), 0 5px 14px rgb(0 0 0 / 0.16);
+  transform-origin: 50% -22px;
+}
+#letter .offer b {
+  font-weight: 600;
+}
+#letter .offer svg {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
 }
 #letter .pg:not([inert]) .offer {
   animation: offer 6s var(--s) infinite;
 }
-#letter .pg:not([inert]) .chip {
-  animation: chip 6s var(--s) infinite;
-}
 /* Each step eases on the same curve as the real one. It rests much longer than it moves. */
 @keyframes offer {
-  0%, 22% { clip-path: inset(3px 0 3px calc(100% - 118px) round 8px); opacity: 0; }
-  24% { opacity: 1; }
-  30%, 82% { clip-path: inset(0 round 9px); opacity: 1; }
-  88% { opacity: 1; }
-  90%, 100% { clip-path: inset(3px 0 3px calc(100% - 118px) round 8px); opacity: 0; }
-}
-@keyframes chip {
-  0%, 22%, 90%, 100% { opacity: 1; }
-  25%, 87% { opacity: 0; }
+  0%, 16% { transform: translateY(-38px) scaleY(0.73); opacity: 0; }
+  18% { opacity: 1; }
+  21%, 88% { transform: none; opacity: 1; }
+  91%, 100% { transform: translateY(-38px) scaleY(0.73); opacity: 0; }
 }
 
 /* The window in small, drawn to its own rules: icons in one column, a line for
@@ -571,7 +571,7 @@
   #letter .rows::before {
     transition: none;
   }
-  #letter .pg:not([inert]) :is(.offer, .chip) {
+  #letter .pg:not([inert]) .offer {
     animation: none;
   }
 }

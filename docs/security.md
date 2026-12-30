@@ -354,7 +354,8 @@ new secrets — are described above in their fixed form, not repeated here.
   https (or http on this computer), never a user name or password in it,
   and only the site's front page if the address carries a code or token.
   The sign-in stays in Safari; floe does not copy it back. A page can make
-  the offer appear once, but only you can accept it. Windows passkeys go
+  the offer appear, but not draw, cover or press it: it is a native card above
+  the page, kept inside it, and only you can accept it. Windows passkeys go
   through WebView2 and Windows Hello.
   <!-- Sources: docs/architecture.md:185-191,207; tools/macos-app.sh:9-13,63-96;
        README.md:94; src/address.rs (handoff); bundle-proof.md Not checked. -->

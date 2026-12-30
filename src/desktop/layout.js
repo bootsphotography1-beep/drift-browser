@@ -56,7 +56,7 @@ window.placed = () => {
 
 /* ---------- when the sidebar opens ---------- */
 function expanded() {
-  return !state.setup && (railMode === "wide" || hovering || containers.on || downloads.on || menus.on || passkeyUI.on || naming || mode === "url");
+  return !state.setup && (railMode === "wide" || hovering || containers.on || downloads.on || menus.on || naming || mode === "url");
 }
 function updateWidth() {
   if (!state || floating) return;

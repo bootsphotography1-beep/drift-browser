@@ -18,6 +18,9 @@ mod history;
 mod icons;
 mod import;
 mod keyboard;
+#[cfg(target_os = "macos")]
+#[path = "macos_offer.rs"]
+mod offer;
 // Run by `tests/mac_pages.rs`, which has the main thread. Unused elsewhere.
 #[cfg(all(test, target_os = "macos"))]
 #[allow(dead_code)]
@@ -239,15 +242,10 @@ impl std::fmt::Debug for Command {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Command {
-    /// Explain passkeys for the page in front, and offer Safari.
+    /// Offer Safari for the page in front. Says whether it was asked for with
+    /// the keyboard, which then goes to the offer. Only that can accept it.
     #[cfg(target_os = "macos")]
-    Passkeys,
-    #[cfg(target_os = "macos")]
-    DismissPasskeys(TabId),
-    /// Finish signing in to the page of this tab in Safari. The address is the
-    /// view's own, never one that comes with the command.
-    #[cfg(target_os = "macos")]
-    Safari(TabId),
+    Passkeys(bool),
     Password(passwords::Action),
     DetectBrowsers,
     Import(u64, import::Source),
@@ -456,6 +454,18 @@ enum Event {
     /// What became of handing this tab's page to Safari.
     #[cfg(target_os = "macos")]
     Safari(TabId, Passkey),
+    /// A window that the page of this tab opened wants a passkey.
+    #[cfg(target_os = "macos")]
+    PasskeyBehind(TabId),
+    /// The page wants one again, after somebody pressed something in it.
+    #[cfg(target_os = "macos")]
+    PasskeyAgain(TabId),
+    /// What was done with the offer over the page of this tab.
+    #[cfg(target_os = "macos")]
+    Offer(TabId, offer::Choice),
+    /// Where the offer over this page may hang.
+    #[cfg(target_os = "macos")]
+    Anchor(TabId, offer::Hint),
     Browsers(Vec<import::Profile>),
     Login(TabId, Box<passwords::Form>),
     Verified(uuid::Uuid, bool),
@@ -664,6 +674,11 @@ struct Page {
     playing: bool,
     #[cfg(target_os = "macos")]
     passkey: Passkey,
+    /// Who asked for that, and whether the offer has been seen here.
+    #[cfg(target_os = "macos")]
+    wish: offer::Wish,
+    #[cfg(target_os = "macos")]
+    met: bool,
     scroll: u32,
     restore: Option<Snapshot>,
 }
@@ -703,6 +718,10 @@ impl Page {
             playing: false,
             #[cfg(target_os = "macos")]
             passkey: Passkey::None,
+            #[cfg(target_os = "macos")]
+            wish: offer::Wish::default(),
+            #[cfg(target_os = "macos")]
+            met: false,
             scroll: 0,
             restore: None,
         })
@@ -851,6 +870,11 @@ struct Shell {
     prefs: Preferences,
     chosen: u32,
     menu: Option<Menu>,
+    #[cfg(target_os = "macos")]
+    offer: Option<offer::Offer>,
+    /// The paper of floe is a dark one.
+    #[cfg(target_os = "macos")]
+    dark: bool,
     material: Option<platform::Material>,
     startup_url: Option<String>,
     /// The chrome has loaded and asked for its state.
@@ -896,7 +920,7 @@ impl Shell {
         Ok(())
     }
 
-    /// Only a click in the chrome gets here, and only for the tab in front.
+    /// Only a press on floe's own offer gets here, and only for the tab in front.
     /// Safari gets an address and nothing else: no cookies, no request, no form.
     #[cfg(target_os = "macos")]
     fn open_in_safari(&mut self, id: TabId) -> Result<()> {
@@ -989,6 +1013,8 @@ impl Shell {
         let builder = page(builder.with_bounds(bounds.rect()), id, &route);
         let view = builder.build_as_child(&self.window)?;
         platform::verify_store(&view, profile)?;
+        #[cfg(target_os = "macos")]
+        offer::watch(&view, route.clone(), id)?;
         let from = downloads::Origin {
             tab: id,
             popup: None,
@@ -2094,14 +2120,10 @@ impl Shell {
         }
         match command {
             #[cfg(target_os = "macos")]
-            Command::Passkeys => {
+            Command::Passkeys(keys) => {
                 platform::ask_for_passkeys();
-                self.passkey(self.model.current().active, Passkey::Offered)?;
+                self.wish(active, offer::Wish::Person { keys })?;
             }
-            #[cfg(target_os = "macos")]
-            Command::DismissPasskeys(id) => self.passkey(id, Passkey::Dismissed)?,
-            #[cfg(target_os = "macos")]
-            Command::Safari(id) => self.open_in_safari(id)?,
             Command::Password(action) => return self.password_action(action),
             Command::Import(id, import::Source::Passwords) => return self.verify_import(id),
             Command::DetectBrowsers => self.detect_browsers()?,
@@ -2225,6 +2247,10 @@ impl Shell {
                 }
             }
             Command::Edge(rgb) => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.dark = platform::dark_paper(rgb);
+                }
                 if let Some(material) = &self.material {
                     material.edge(rgb);
                 }
@@ -2868,15 +2894,23 @@ impl Shell {
             Event::Begun(id) => id,
             #[cfg(target_os = "macos")]
             Event::Safari(id, now) => return self.passkey(id, now),
+            #[cfg(target_os = "macos")]
+            Event::PasskeyBehind(id) => return self.wanted(id, offer::Wish::Behind),
+            #[cfg(target_os = "macos")]
+            Event::PasskeyAgain(id) => return self.wanted_again(id),
+            #[cfg(target_os = "macos")]
+            Event::Anchor(id, hint) => return self.anchor(id, hint),
+            #[cfg(target_os = "macos")]
+            Event::Offer(id, choice) => {
+                return match choice {
+                    offer::Choice::Safari => self.open_in_safari(id),
+                    offer::Choice::Close => self.passkey(id, Passkey::Dismissed),
+                }
+            }
         };
         #[cfg(target_os = "macos")]
         if matches!(event, Event::Page(_, Observation::Passkey)) {
-            // A page can only ask once. What it is told about is decided here.
-            let quiet = (self.pages.get(&id)).is_none_or(|p| p.passkey != Passkey::None);
-            if quiet || !platform::passkeys().blocked() {
-                return Ok(());
-            }
-            return self.passkey(id, Passkey::Offered);
+            return self.wanted(id, offer::Wish::Page);
         }
         if matches!(
             event,
@@ -3069,14 +3103,12 @@ impl Shell {
                     page.scroll = 0;
                     page.playing = false;
                     page.dirty = false;
-                    #[cfg(target_os = "macos")]
-                    {
-                        page.passkey = Passkey::None;
-                    }
                     self.sound.release(id);
                     if page.ears.is_none() {
                         self.sound.hear(id, false);
                     }
+                    #[cfg(target_os = "macos")]
+                    self.leave_offer(id);
                 }
                 if finished {
                     self.search.update(&self.model, Some((id, true)));
@@ -3272,6 +3304,10 @@ fn new_shell(
         prefs,
         chosen: 0,
         material,
+        #[cfg(target_os = "macos")]
+        offer: None,
+        #[cfg(target_os = "macos")]
+        dark: false,
         menu: None,
         setup: !prefs.onboarded,
         startup_url,
@@ -3436,6 +3472,10 @@ pub fn run() -> Result<()> {
                 wake = wake.min(now + Duration::from_millis(16));
             }
             if let Some(next) = shell.bury(now) {
+                wake = wake.min(next);
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(next) = shell.show_offer(now) {
                 wake = wake.min(next);
             }
             if let Some(t) = &mut shell.transition {
@@ -3737,9 +3777,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn the_safari_handoff_is_chrome_only_and_accepts_no_destination() {
         for (sent, known) in [
-            (r#""passkeys""#, true),
-            (r#"{"safari":4}"#, true),
-            (r#"{"dismissPasskeys":4}"#, true),
+            (r#"{"passkeys":true}"#, true),
+            (r#"{"passkeys":false}"#, true),
+            // Nothing in a web view can accept or close the offer.
+            (r#"{"safari":4}"#, false),
+            (r#"{"dismissPasskeys":4}"#, false),
             (r#"{"passkeys":"https://example.org/"}"#, false),
             (r#"{"safari":"https://example.org/"}"#, false),
             (r#"{"safari":[4,"https://example.org/"]}"#, false),

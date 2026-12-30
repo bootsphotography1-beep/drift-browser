@@ -1373,6 +1373,29 @@ impl Frame {
         Ok(())
     }
 
+    /// Lay `over` on the part of the page that can be seen, cut to the same
+    /// shape. It lies right above this page and under everything else of floe.
+    pub fn cover(&self, over: &NSView) {
+        let frame = self.view.frame();
+        if over.frame() != frame {
+            over.setFrame(frame);
+        }
+        if let (Some(from), Some(to)) = (self.view.layer(), over.layer()) {
+            to.setMaskedCorners(from.maskedCorners());
+            to.setCornerRadius(from.cornerRadius());
+            to.setMasksToBounds(true);
+        }
+        if unsafe { over.superview() }.is_none() {
+            if let Some(parent) = unsafe { self.view.superview() } {
+                parent.addSubview_positioned_relativeTo(
+                    over,
+                    NSWindowOrderingMode::Above,
+                    Some(&self.view),
+                );
+            }
+        }
+    }
+
     /// `goal` is the size a page has once a running change has landed, and how
     /// much of its old layout is still seen.
     pub fn place(
@@ -1726,7 +1749,7 @@ impl Material {
     }
 }
 
-fn dark_paper(rgb: u32) -> bool {
+pub fn dark_paper(rgb: u32) -> bool {
     let [_, r, g, b] = rgb.to_be_bytes();
     u32::from(r) + u32::from(g) + u32::from(b) < 3 * 128
 }

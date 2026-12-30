@@ -160,6 +160,7 @@ impl Tour {
                 if let TaoEvent::UserEvent((_, event)) = event {
                     shell.handle(event).unwrap();
                 }
+                shell.show_offer(Instant::now());
                 was = was || done(shell);
                 if was || Instant::now() >= end {
                     *flow = ControlFlow::Exit;
@@ -262,19 +263,25 @@ fn passkeys(tour: &mut Tour, other: &str) {
         Passkey::Offered,
         &[],
     );
-    tour.shell.command(Command::DismissPasskeys(id)).unwrap();
+    tour.shell
+        .handle(Event::Offer(id, offer::Choice::Close))
+        .unwrap();
     ask(tour, "create");
     check(tour, "an offer that was put away", Passkey::Dismissed, &[]);
-    tour.shell.command(Command::Passkeys).unwrap();
+    tour.shell.command(Command::Passkeys(false)).unwrap();
     check(tour, "help that was asked for", Passkey::Offered, &[]);
-    tour.shell.command(Command::Safari(TabId::MAX)).unwrap();
+    tour.shell
+        .handle(Event::Offer(TabId::MAX, offer::Choice::Safari))
+        .unwrap();
     check(
         tour,
         "Safari for a tab that is not in front",
         Passkey::Offered,
         &[],
     );
-    tour.shell.command(Command::Safari(id)).unwrap();
+    tour.shell
+        .handle(Event::Offer(id, offer::Choice::Safari))
+        .unwrap();
     check(tour, "the page in Safari", Passkey::Sent, &[&at_b]);
     let private = format!("{other}/b?code=private");
     tour.go(&private);
@@ -289,7 +296,9 @@ fn passkeys(tour: &mut Tour, other: &str) {
         Passkey::Offered,
         &[&at_b],
     );
-    tour.shell.command(Command::Safari(id)).unwrap();
+    tour.shell
+        .handle(Event::Offer(id, offer::Choice::Safari))
+        .unwrap();
     let front = format!("{other}/");
     check(
         tour,
@@ -300,7 +309,9 @@ fn passkeys(tour: &mut Tour, other: &str) {
     // Not even an address that the engine shows gets out unless it is a web page.
     tour.shell.command(Command::New).unwrap();
     let blank = tour.shell.model.current().active;
-    tour.shell.command(Command::Safari(blank)).unwrap();
+    tour.shell
+        .handle(Event::Offer(blank, offer::Choice::Safari))
+        .unwrap();
     tour.run(0.4, |_| false);
     let ok = handed().len() == 2;
     println!(
@@ -308,6 +319,272 @@ fn passkeys(tour: &mut Tour, other: &str) {
         if ok { "PASS" } else { "FAIL" }
     );
     tour.failed += usize::from(!ok);
+}
+
+/// Where the native card hangs, for a page that plays along and one that does not.
+fn offers(tour: &mut Tour, other: &str) {
+    use floe::anchor::{field, place, Rect};
+    use offer::{test as card, Choice, Hint};
+    let id = tour.shell.model.current().active;
+    let at_b = format!("{other}/b");
+    let fresh = |tour: &mut Tour, url: &str| {
+        tour.go(url);
+        tour.run(6., |shell| {
+            shell.model.tab(id).unwrap().url == url && !shell.pages[&id].loading
+        });
+    };
+    let put = |tour: &mut Tour, [x, y, w, h]: [i32; 4], more: &str| {
+        tour.script(&format!(
+            "document.body.innerHTML = `<form><button type=button id=key style='position:fixed;margin:0;left:{x}px;top:{y}px;width:{w}px;height:{h}px'>Passkey</button></form>`;
+             {more}; key.focus(); 1"
+        ));
+    };
+    let ask = |tour: &mut Tour| {
+        tour.script("navigator.credentials.get({publicKey:{challenge:new Uint8Array(32),timeout:1000}}).catch(()=>0);1");
+        tour.run(3., |shell| {
+            card::seen(shell).is_some_and(|(.., at)| at >= 1.)
+        });
+        card::seen(&tour.shell)
+    };
+    let say = |tour: &mut Tour, name: &str, ok: bool, what: String| {
+        println!(
+            "{} {name}{}",
+            if ok { "PASS" } else { "FAIL" },
+            if ok {
+                String::new()
+            } else {
+                format!(": {what}")
+            }
+        );
+        tour.failed += usize::from(!ok);
+    };
+    let inside = |at: Rect, room: [f64; 2]| {
+        at.x >= 0. && at.y >= 0. && at.x + at.w <= room[0] && at.y + at.h <= room[1]
+    };
+
+    // Under the field, wherever that is, and never out of the page.
+    let (wide, high) = {
+        let bounds = tour
+            .shell
+            .placed
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .bounds;
+        (bounds.width as i32, bounds.height as i32)
+    };
+    for (name, at) in [
+        ("a card under its field", [340, 120, 220, 32]),
+        ("a field in the corner", [wide - 50, high - 40, 40, 30]),
+        ("a field that has left the page", [-900, -700, 200, 30]),
+    ] {
+        fresh(tour, &at_b);
+        put(tour, at, "");
+        let seen = ask(tour);
+        let left = f64::from(
+            tour.shell
+                .placed
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap()
+                .bounds
+                .clip[0],
+        );
+        let ok = seen.is_some_and(|(now, room, _)| {
+            let want = field(at.map(f64::from), 1.).unwrap().moved(-left, 0.);
+            now == place(want, room, [now.w, now.h], None).0 && inside(now, room)
+        });
+        say(
+            tour,
+            name,
+            ok,
+            format!("{seen:?} for {at:?}, {left} covered"),
+        );
+    }
+    // What a page can send later is still only a hint.
+    for at in [
+        [1e9, 0., 100., 30.],
+        [f64::NAN, 0., 100., 30.],
+        [0., 0., 9e6, 30.],
+        [9e6, -9e6, 80., 30.],
+    ] {
+        tour.shell
+            .handle(Event::Anchor(id, Hint::Moved(at)))
+            .unwrap();
+        tour.run(0.1, |_| false);
+        let seen = card::seen(&tour.shell);
+        say(
+            tour,
+            "a hint that is no place",
+            seen.is_some_and(|(now, room, _)| inside(now, room)),
+            format!("{seen:?} for {at:?}"),
+        );
+    }
+
+    // The page's own objects say nothing about it, and it cannot reach the script.
+    fresh(tour, &at_b);
+    put(tour, [340, 120, 220, 32], "
+        const lie = () => ({ x: 5, y: 500, left: 5, top: 500, width: 90, height: 20 });
+        Element.prototype.getBoundingClientRect = lie; key.getBoundingClientRect = lie;
+        Element.prototype.closest = () => null; Array.prototype.map = () => [1, 2, 3, 4];
+        Object.defineProperty(document, 'activeElement', { get: () => null });
+        document.forms[0].insertAdjacentHTML('beforeend', '<input name=getBoundingClientRect><input name=closest>')");
+    let seen = ask(tour);
+    let left = f64::from(
+        tour.shell
+            .placed
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .bounds
+            .clip[0],
+    );
+    say(
+        tour,
+        "a page that lies about its field",
+        seen.is_some_and(|(now, ..)| now.y == 158. && now.x == 340. - left),
+        format!("{seen:?}"),
+    );
+    let reach = tour.script("[typeof floeAnchor, typeof webkit.messageHandlers.floeAnchor, document.querySelectorAll('*').length, document.body.innerText.includes('Safari')].join()");
+    say(
+        tour,
+        "a page cannot reach or see the card",
+        reach.starts_with("\"undefined,undefined,") && reach.ends_with(",false\""),
+        reach,
+    );
+
+    // Whatever lies on the card belongs to floe. Beside it the page is as before.
+    let (now, ..) = seen.unwrap();
+    let hits = [
+        card::owns(&tour.shell, now.x + 60., now.y + 20.),
+        card::owns(&tour.shell, now.x + now.w - 16., now.y + 29.),
+        card::owns(&tour.shell, now.x + 2., now.y + 2.),
+        card::owns(&tour.shell, now.x - 3., now.y + 20.),
+        card::owns(&tour.shell, now.x + 60., now.y + now.h + 3.),
+        card::owns(&tour.shell, now.x + 60., now.y - 3.),
+    ];
+    say(
+        tour,
+        "clicks on the card and beside it",
+        hits == [true, true, true, false, false, false],
+        format!("{hits:?}"),
+    );
+
+    // Putting it away.
+    card::press(&tour.shell, false);
+    tour.run(3., |shell| card::seen(shell).is_none());
+    let gone =
+        card::seen(&tour.shell).is_none() && tour.shell.pages[&id].passkey == Passkey::Dismissed;
+    say(
+        tour,
+        "a card that was closed",
+        gone,
+        format!("{:?}", tour.shell.pages[&id].passkey),
+    );
+    ask(tour);
+    let quiet = card::seen(&tour.shell).is_none();
+    say(
+        tour,
+        "a page cannot bring it back by itself",
+        quiet,
+        String::new(),
+    );
+
+    // A click that was on its way to the page opens nothing.
+    platform::HANDED.with_borrow_mut(Vec::clear);
+    let handed = || platform::HANDED.with_borrow(Vec::clone);
+    fresh(tour, &at_b);
+    put(tour, [340, 120, 220, 32], "");
+    tour.script("navigator.credentials.get({publicKey:{challenge:new Uint8Array(32),timeout:1000}}).catch(()=>0);1");
+    tour.run(3., |shell| card::seen(shell).is_some());
+    card::press(&tour.shell, true);
+    tour.run(0.1, |_| false);
+    say(
+        tour,
+        "a click on a card that has only just come",
+        handed().is_empty(),
+        format!("{:?}", handed()),
+    );
+    tour.run(0.6, |_| false);
+    let line = card::says(&tour.shell);
+    say(
+        tour,
+        "the words on the card",
+        line[0] == "Sign in with Safari" && line[1].contains("finishes in Safari"),
+        format!("{line:?}"),
+    );
+    card::press(&tour.shell, true);
+    tour.run(3., |shell| card::seen(shell).is_none());
+    say(
+        tour,
+        "a click on the card",
+        handed() == [at_b.clone()] && card::seen(&tour.shell).is_none(),
+        format!("{:?}", handed()),
+    );
+
+    // A frame can ask. Neither its place nor its address counts.
+    platform::HANDED.with_borrow_mut(Vec::clear);
+    fresh(tour, &at_b);
+    tour.script("const f = document.createElement('iframe');
+        f.style.cssText = 'position:fixed;left:300px;top:300px;width:300px;height:200px';
+        f.srcdoc = `<button id=b>x</button><script>b.focus(); setTimeout(() => navigator.credentials.get({publicKey:{challenge:new Uint8Array(32)}}).catch(() => 0), 200)<\\/script>`;
+        document.body.append(f); f.onload = () => f.contentWindow.focus(); 1");
+    tour.run(6., |shell| {
+        card::seen(shell).is_some_and(|(.., at)| at >= 1.)
+    });
+    let seen = card::seen(&tour.shell);
+    say(
+        tour,
+        "a frame gets the card under the address field",
+        // It is in the sidebar here, so the card keeps to that edge of the page.
+        seen.is_some_and(|(now, room, _)| now.x == 8. && now.y < 200. && inside(now, room)),
+        format!("{seen:?}"),
+    );
+    tour.run(0.6, |_| false);
+    card::press(&tour.shell, true);
+    tour.run(1., |_| !handed().is_empty());
+    say(
+        tour,
+        "Safari gets the page of the tab, not of the frame",
+        handed() == [at_b.clone()],
+        format!("{:?}", handed()),
+    );
+
+    // It goes with its page and with its tab.
+    fresh(tour, &at_b);
+    put(tour, [340, 120, 220, 32], "");
+    let was = ask(tour).is_some();
+    fresh(tour, &format!("{other}/a"));
+    say(
+        tour,
+        "the next page has no card of the last one",
+        was && card::seen(&tour.shell).is_none(),
+        format!("{was}"),
+    );
+    put(tour, [340, 120, 220, 32], "");
+    let was = ask(tour).is_some();
+    tour.shell.command(Command::New).unwrap();
+    tour.run(0.1, |_| false);
+    say(
+        tour,
+        "another tab has no card",
+        was && card::seen(&tour.shell).is_none(),
+        format!("{was}"),
+    );
+    let new = tour.shell.model.current().active;
+    tour.shell.command(Command::Select(id)).unwrap();
+    tour.run(3., |shell| card::seen(shell).is_some());
+    let back = card::seen(&tour.shell);
+    say(
+        tour,
+        "the tab has it again",
+        back.is_some_and(|(now, _, at)| at == 1. && now.y == 158.),
+        format!("{back:?}"),
+    );
+    tour.shell.handle(Event::Offer(id, Choice::Close)).unwrap();
+    tour.run(1., |shell| card::seen(shell).is_none());
+    tour.shell.command(Command::Close(new)).unwrap();
+    platform::HANDED.with_borrow_mut(Vec::clear);
 }
 
 pub fn navigation() {
@@ -409,6 +686,7 @@ pub fn navigation() {
         "PAGE A",
         false,
     );
+    offers(&mut tour, other);
     passkeys(&mut tour, other);
     // Nothing was there before. The tab may name what it could not open.
     tour.shell.command(Command::New).unwrap();

@@ -3,7 +3,7 @@
 # with its own profile and clipboard. "pictures" runs only that part.
 # "live" also asks Google and Apple whether they accept the browser. It signs
 # in nowhere. "audio" closes tabs that play a tone and looks for what is left.
-# "passkeys" checks the public OpenAI login origin and the offer of Safari in an ad hoc build.
+# "passkeys" checks the offer of Safari, also on the public OpenAI login origin, in an ad hoc build.
 # macos-keystrokes.sh runs its own probe through this.
 set -eu
 cd "$(dirname "$0")/.."

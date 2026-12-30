@@ -265,7 +265,7 @@ mod native {
     use super::*;
     use crate::desktop::{
         dialogs::{site, Kind},
-        page, platform, Observation,
+        offer, page, platform, Observation,
     };
     use block2::DynBlock;
     use objc2::{
@@ -629,8 +629,8 @@ mod native {
             // for that page, and this is all that the window can say to it.
             let (opener, asks) = (me.opener, me.proxy.clone());
             let builder = platform::watch_passkeys(builder).with_ipc_handler(move |request| {
-                if let Ok(wish @ Observation::Passkey) = serde_json::from_str(request.body()) {
-                    let _ = asks.send_event(Event::Page(opener, wish));
+                if let Ok(Observation::Passkey) = serde_json::from_str(request.body()) {
+                    let _ = asks.send_event(Event::PasskeyBehind(opener));
                 }
             });
             let built = dress(builder, id, &me.proxy).build_as_child(&Anchor(content.clone()))?;
@@ -700,6 +700,7 @@ mod native {
                 });
             let built = page(builder, id, &me.proxy).build_as_child(&Anchor(content))?;
             platform::verify_store(&built, me.profile)?;
+            offer::watch(&built, me.proxy.clone(), id)?;
             let host = Self::attach(
                 &built,
                 me.popups.clone(),

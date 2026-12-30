@@ -80,14 +80,14 @@ const letterUI = (() => {
           {
             id: "passkeys",
             say: `I use passkeys<br><span class="phrase">in <span class="w">Safari</span><span class="tail">.</span></span>`,
-            pick: () => `${passkeyDemo}<p>floe can’t use passkeys on a Mac yet, so it offers Sign in with Safari when a page wants one. Passwords, your password manager and other 2FA still work right here.</p>`,
+            pick: () => `${passkeyDemo}<p>floe can’t use passkeys on a Mac yet, so it offers Sign in with Safari right under the sign-in field. Passwords, your password manager and other 2FA still work right here.</p>`,
           },
         ]
       : []),
     { id: "go" },
   ];
-  // An address field in small: the chip becomes the offer, and goes back.
-  const passkeyDemo = `<div class="asks" aria-hidden="true"><i class="site">${glyph("lock").outerHTML}</i><i class="chip">${glyph("key-round").outerHTML}Passkey help</i><i class="offer">Sign in with Safari</i></div>`;
+  // A sign-in page in small: the offer grows out of its field, and goes back.
+  const passkeyDemo = `<div class="asks" aria-hidden="true"><i class="spot"></i><i class="offer">${glyph("key-round").outerHTML}<b>Sign in with Safari</b></i></div>`;
   let PAGES = [],
     LAST = 0;
   // One petal lights with every page, and the blossom is whole on the last.

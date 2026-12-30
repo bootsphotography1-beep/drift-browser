@@ -213,20 +213,6 @@ button svg:not(.dab),
 #address::placeholder {
   color: var(--muted);
 }
-#bar #passkeys {
-  display: flex;
-  width: auto;
-  gap: 5px;
-  padding: 0 8px;
-  font-size: 12px;
-  color: var(--accent);
-}
-@media (max-width: 800px) {
-  #bar #passkeys {
-    font-size: 0;
-    gap: 0;
-  }
-}
 #message {
   position: absolute;
   /* Over the setup, which can be all there is after a loss. */

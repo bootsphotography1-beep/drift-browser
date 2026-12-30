@@ -553,143 +553,46 @@ def mac(passkey="none", url="https://github.com/sessions/two-factor/webauthn", a
     return state([tab(1, url=url) | {"passkey": passkey}, tab(2)], mac=True, passkeys=access, **more)
 
 
-OFFER = "document.getElementById('passkey')"
-SEEN = f"(n => !!n && !n.hidden && !n.inert && +getComputedStyle(n).opacity > .99)({OFFER})"
-BOX = "(n => (r => [r.x, r.y, r.right, r.bottom])(n.getBoundingClientRect()))"
-STILL = f"({OFFER}?.getAnimations() ?? []).length === 0"
-
-
-def a_passkey_page_offers_safari(browser, html):
-    """The chip in the field becomes the offer, on one shape and one curve."""
-    for top, width in ((True, 1220), (True, 760), (False, 1100)):
+def the_key_is_quiet_and_only_asks_the_host(browser, html):
+    """floe draws the offer natively. In here there is a key that asks for it, and no second prompt."""
+    for top in (True, False):
         prefs = {"tab_position": "top" if top else "side"}
-        app = Chrome(browser, html, mac(prefs=prefs), width=width)
-        assert app.js("!passkeys.hidden") and app.js(OFFER) is None
-        # Pressing the chip only asks the host.
+        app = Chrome(browser, html, mac(prefs=prefs), width=1220 if top else 1100)
+        asked = "calls.filter(c => c.passkeys !== undefined).map(c => c.passkeys)"
+        look = "(n => (s => [s.color, s.height, s.borderRadius])(getComputedStyle(n)))"
+        assert app.js("!passkeys.hidden && passkeys.textContent.trim() === '' && passkeys.getAttribute('aria-label') === 'Passkey help'")
+        assert app.js(look + "($('passkeys'))") == app.js(look + "($('find'))"), ("the key looks like its neighbor", app.js(look + "($('passkeys'))"), app.js(look + "($('find'))"))
         app.page.locator("#passkeys").click()
-        assert app.js("calls.at(-1)") == "passkeys"
-        chip = app.js(BOX + "(passkeys)")
-        app.js("s => { window.render(s); window.morph = passkey.getAnimations()[0]; morph.pause(); morph.currentTime = 0 }", mac("offered", prefs=prefs))
-        first = app.js("""(() => { const r = passkey.getBoundingClientRect(),
-          cut = getComputedStyle(passkey).clipPath.match(/inset\\(([^)]*?)(?: round|\\))/)[1].split(' ').map(parseFloat),
-          [t, right = t, b = t, l = right] = cut; return [r.x + l, r.y + t, r.right - right, r.bottom - b] })()""")
-        assert all(abs(a - b) <= 1 for a, b in zip(first, chip)), (top, "starts as the chip", first, chip)
-        assert app.js("[morph.effect.getTiming().easing, morph.effect.getTiming().duration]") == ["cubic-bezier(0.65, 0, 0.35, 1)", 300]
-        app.js("morph.play()")
-        app.until(SEEN + " && " + STILL)
-        field, offer = app.js(BOX + "(field)"), app.js(BOX + "(passkey)")
-        assert offer[0] >= field[0] - .5 and offer[2] <= field[2] + .5, (field, offer)
-        assert not top or offer[0] - field[0] >= 110, "the site's name is covered"
-        button = app.page.locator("#passkey .safari")
-        assert button.inner_text() == "Sign in with Safari"
-        inside = app.js(BOX + "(document.querySelector('#passkey .safari'))")
-        assert inside[0] >= offer[0] and inside[2] <= offer[2] and inside[3] <= offer[3], (offer, inside)
-        words = app.js("document.querySelector('#passkey p').textContent")
-        assert "can’t use passkeys on a Mac yet" in words and "finish in Safari" in words, words
-        assert app.js("[...document.querySelectorAll('#passkey :is(b, span)')].every(n => n.scrollWidth <= n.clientWidth + 1 || getComputedStyle(n).display === 'inline')")
-        # No address is ever sent. The host reads its own.
-        button.click()
-        assert app.js("calls.at(-1)") == {"safari": 1}
-        app.render(mac("sent", prefs=prefs))
-        words = app.js("document.querySelector('#passkey p').textContent")
-        assert "finishes in Safari and stays there" in words and "won’t carry back to floe" in words, words
-        app.page.locator("#passkey .later").click()
-        assert app.js("calls.at(-1)") == {"dismissPasskeys": 1}
-        app.render(mac("dismissed", prefs=prefs))
-        app.until("passkey.hidden && !passkeys.hidden && !passkeys.inert && +getComputedStyle(passkeys).opacity > .99")
+        assert app.js(asked) == [False]
+        spot = app.js("passkeySpot()")
+        app.js("passkeys.focus()")
+        app.page.keyboard.press("Enter")
+        assert app.js(asked) == [False, True]
+        # The offer is there: the key makes room and moves nothing.
+        place = app.js("$('find').getBoundingClientRect().x")
+        for kind in ("offered", "failed"):
+            app.render(mac(kind, prefs=prefs))
+            app.until("getComputedStyle(passkeys).visibility === 'hidden'")
+            assert app.js("$('find').getBoundingClientRect().x") == place and app.js("passkeySpot()") == spot
+            assert "Safari" not in app.js("document.body.innerText"), "a second prompt"
+        for kind in ("dismissed", "sent", "sentHome"):
+            app.render(mac(kind, prefs=prefs))
+            app.until("getComputedStyle(passkeys).visibility === 'visible' && +getComputedStyle(passkeys).opacity > .99")
         app.close()
 
 
-def every_word_of_an_offer_fits(browser, html):
-    # 420 is the smallest window of the app.
-    for top, width in ((True, 1220), (True, 1061), (True, 1060), (True, 881), (True, 880), (True, 741), (True, 740), (True, 600), (True, 599), (True, 420), (False, 1100)):
-        prefs = {"tab_position": "top" if top else "side"}
-        app = Chrome(browser, html, mac(prefs=prefs), width=width)
-        for kind, access in (("offered", "unsupported"), ("offered", "denied"), ("offered", "authorized"),
-                             ("sent", "unsupported"), ("sentHome", "unsupported"), ("failed", "unsupported")):
-            app.render(mac(prefs=prefs))
-            app.render(mac(kind, access=access, prefs=prefs))
-            app.until(SEEN + " && " + STILL)
-            wrong = app.js("""(() => { const box = n => n.getBoundingClientRect(), all = box(passkey), p = passkey.querySelector('p'),
-              cut = p.scrollWidth > p.clientWidth + 1 || p.scrollHeight > p.clientHeight + 1,
-              out = [...passkey.children].filter(n => box(n).x < all.x - 1 || box(n).right > all.right + 1
-                || box(n).y < all.y - 1 || box(n).bottom > all.bottom + 1).length;
-              return cut || out ? [p.textContent, p.scrollWidth, p.clientWidth, p.scrollHeight, p.clientHeight, out] : null })()""")
-            assert wrong is None, (top, width, kind, access, wrong)
-            # What can be seen, not what is in the document.
-            seen, box = app.js("passkey.querySelector('p').innerText"), app.js(BOX + "(passkey.querySelector('p'))")
-            assert box[2] - box[0] > 80 and box[3] - box[1] > 12, (top, width, kind, box)
-            assert {"offered": "asskeys", "failed": "Safari didn’t open", "sent": "in Safari and stays there",
-                    "sentHome": "in Safari and stays there"}[kind] in seen, (top, width, kind, seen)
-        app.close()
-
-
-def an_offer_can_change_its_mind_halfway(browser, html):
-    app = Chrome(browser, html, mac())
-    app.js("s => window.render(s)", mac("offered"))
-    app.js("(a => { a.pause(); a.currentTime = 150 })(passkey.getAnimations()[0])")
-    before = app.js("[getComputedStyle(passkey).clipPath, +getComputedStyle(passkey).opacity]")
-    app.js("s => { window.render(s); const a = passkey.getAnimations()[0]; a.pause(); a.currentTime = 0 }", mac("dismissed"))
-    after = app.js("[getComputedStyle(passkey).clipPath, +getComputedStyle(passkey).opacity]")
-    assert before == after, (before, after)
-    app.js("passkey.getAnimations()[0].play()")
-    app.until("passkey.hidden")
-    app.close()
-
-
-def an_offer_belongs_to_its_tab(browser, html):
-    app = Chrome(browser, html, mac("offered"))
-    app.until(SEEN)
-    app.render(mac("offered", active=2))
-    assert app.js("passkey.hidden && passkeys.hidden")
-    app.render(mac("offered"))
-    assert app.js(SEEN) and app.js(STILL), "it was here before and does not move again"
-    # A page that asks where no chip was shown still has one to grow from.
-    away = "https://example.org/account"
-    app.render(mac(url=away))
+def the_key_belongs_to_its_tab(browser, html):
+    app = Chrome(browser, html, mac("dismissed", url="https://example.org/account"))
+    assert app.js("!passkeys.hidden"), "a page that asked keeps the way back"
+    app.render(mac("dismissed", active=2))
     assert app.js("passkeys.hidden")
-    app.render(mac("offered", url=away))
-    app.until(SEEN)
-    assert app.js("!passkeys.hidden")
+    app.render(mac(url="https://example.org/account"))
+    assert app.js("passkeys.hidden")
+    # Without a key the offer hangs from the address field.
+    assert app.js("passkeySpot().join() === (r => [r.x, r.y, r.width, r.height])(field.getBoundingClientRect()).join()")
+    assert app.js("commandRows('passkey').map(row => row[1])") == [{"passkeys": True}]
     app.render(mac("offered", setup=True))
-    assert app.js("passkeys.hidden && passkey.inert")
-    app.close()
-
-
-def a_hidden_sidebar_comes_out_for_an_offer(browser, html):
-    prefs = {"sidebar_mode": "overlay"}
-    app = Chrome(browser, html, mac(prefs=prefs))
-    assert app.js("getComputedStyle(document.querySelector('aside')).visibility") == "hidden"
-    app.render(mac("offered", prefs=prefs))
-    app.until(SEEN + " && getComputedStyle(document.querySelector('aside')).visibility === 'visible'")
-    app.render(mac("dismissed", prefs=prefs))
-    app.until("getComputedStyle(document.querySelector('aside')).visibility === 'hidden'")
-    app.close()
-
-
-def the_keyboard_follows_the_offer(browser, html):
-    app = Chrome(browser, html, mac())
-    app.page.keyboard.press("Tab")
-    app.js("passkeys.focus()")
-    app.render(mac("offered"))
-    assert app.js("document.activeElement.className") == "safari"
-    app.page.keyboard.press("Escape")
-    assert app.js("calls.at(-1)") == {"dismissPasskeys": 1}
-    app.render(mac("dismissed"))
-    assert app.js("document.activeElement.id") == "passkeys"
-    # A page that asks by itself leaves the keyboard where it is.
-    app.js("address.focus()")
-    app.render(mac("offered"))
-    assert app.js("document.activeElement.id") == "address"
-    app.close()
-
-
-def without_motion_the_offer_only_fades(browser, html):
-    app = Chrome(browser, html, mac())
-    app.page.emulate_media(reduced_motion="reduce")
-    app.js("s => window.render(s)", mac("offered"))
-    assert app.js("passkey.getAnimations()[0].effect.getKeyframes().every(k => !k.clipPath || k.clipPath === 'none')")
-    app.until(SEEN)
+    assert app.js("passkeys.hidden")
     app.close()
 
 
@@ -701,7 +604,7 @@ def begin_setup(app):
 
 def windows_never_hears_of_safari(browser, html):
     app = Chrome(browser, html, state([tab(1, url="https://github.com/sessions/two-factor/webauthn")]))
-    assert app.js("passkeys.hidden") and app.js(OFFER) is None
+    assert app.js("passkeys.hidden")
     assert app.js("commandRows('passkey').length") == 0
     app.js("s => window.render(s)", state(setup=True))
     begin_setup(app)
@@ -724,6 +627,11 @@ def the_setup_of_a_mac_explains_passkeys(browser, html):
     for part in ("Sign in with Safari", "Passwords", "password manager", "2FA"):
         assert part in words, words
     assert words.count(". ") == 1, "two sentences at most"
+    # The same picture as the real thing: the offer hangs under the field.
+    app.js(f"{page}.querySelector('.offer').getAnimations().forEach(a => {{ a.pause(); a.currentTime = 3000 }})")
+    spot, offer = (app.js(f"(r => [r.x, r.bottom, r.y])({page}.querySelector('{n}').getBoundingClientRect())") for n in (".spot", ".offer"))
+    assert offer[0] == spot[0] and 4 <= offer[2] - spot[1] <= 8, (spot, offer)
+    assert app.js(f"{page}.querySelector('.offer').innerText.trim()") == "Sign in with Safari"
     # The text stays on the card, above the buttons.
     low = app.js(f"{page}.querySelector('p').getBoundingClientRect().bottom"), app.js("letterUI.node.querySelector('.foot').getBoundingClientRect().top")
     assert low[0] <= low[1], low
@@ -738,8 +646,7 @@ def the_setup_of_a_mac_explains_passkeys(browser, html):
     app.close()
 
 
-TESTS = [saved_rows_drag_close_remove_and_undo, a_passkey_page_offers_safari, every_word_of_an_offer_fits, an_offer_can_change_its_mind_halfway, an_offer_belongs_to_its_tab,
-         a_hidden_sidebar_comes_out_for_an_offer, the_keyboard_follows_the_offer, without_motion_the_offer_only_fades,
+TESTS = [saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
          windows_never_hears_of_safari, the_setup_of_a_mac_explains_passkeys, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,
          a_dragged_tab_lands_where_it_always_did, of_two_places_in_one_spot_the_first_is_taken,
          dragging_keeps_up_with_the_pointer, every_row_of_a_long_menu_can_be_read,

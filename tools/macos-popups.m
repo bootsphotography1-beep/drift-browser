@@ -287,7 +287,7 @@ static void pose(void) {
     });
 }
 static void editing(WKWebView *chrome) {
-    check(chrome, @"passkeyUI.hint('https://auth.openai.com/') && passkeyUI.hint('https://example.org/passkey') && !passkeyUI.hint('https://example.org/?next=login') && !passkeyUI.hint('http://auth.openai.com/') && commandRows('passkey').some(row=>row[1]==='passkeys')===/^https?:/.test(active().url)");
+    check(chrome, @"passkeyUI.hint('https://auth.openai.com/') && passkeyUI.hint('https://example.org/passkey') && !passkeyUI.hint('https://example.org/?next=login') && !passkeyUI.hint('http://auth.openai.com/') && commandRows('passkey').some(row=>row[1].passkeys)===/^https?:/.test(active().url)");
     onMain(^{
         board = [NSPasteboard pasteboardWithUniqueName];
         Class boards = object_getClass(NSPasteboard.class);
@@ -408,8 +408,122 @@ static void pictures(WKWebView *chrome) {
     printf("PASS no Live Text over pictures\n");
 }
 
+/* ---------- the offer of Safari ---------- */
+static WKWebView *shown(NSString *title);
+static NSView *ofClass(NSView *view, NSString *name, BOOL (^fits)(NSView *)) {
+    if ([NSStringFromClass(view.class) isEqual:name] && fits(view)) return view;
+    for (NSView *child in view.subviews) { NSView *hit = ofClass(child, name, fits); if (hit) return hit; }
+    return nil;
+}
+static NSView *offerButton(BOOL safari) {
+    return ofClass(mainWindow.contentView, @"FloeOfferButton", ^BOOL(NSView *v) { return (v.frame.size.width > 100) == safari; });
+}
+// The card, from the bottom left corner of the window. Empty while there is none.
+static NSRect card(void) {
+    NSView *body = ofClass(mainWindow.contentView, @"NSVisualEffectView", ^BOOL(NSView *v) {
+        return [NSStringFromClass(v.superview.class) isEqual:@"FloeOfferSheet"]; });
+    return body && body.alphaValue == 1 && offerButton(YES).superview.alphaValue == 1 ? [body convertRect:body.bounds toView:nil] : NSZeroRect;
+}
+static void noCard(NSString *what) { until(what, ^BOOL { return offerButton(YES) == nil; }); }
+// Through the queue of the app, so that everything in floe that listens hears it.
+static void click(NSPoint at) {
+    usleep(100000);
+    onMain(^{
+        for (NSNumber *type in @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)])
+            [NSApp postEvent:[NSEvent mouseEventWithType:type.integerValue location:at modifierFlags:0
+                timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:mainWindow.windowNumber
+                context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO];
+    });
+    usleep(100000);
+}
+static NSRect inWindow(WKWebView *page, NSString *node) {
+    NSArray *r = js(page, [NSString stringWithFormat:@"(r=>[r.x,r.y,r.width,r.height])(%@.getBoundingClientRect())", node]);
+    __block NSRect at;
+    onMain(^{
+        double y = [r[1] doubleValue], h = [r[3] doubleValue];
+        at = [page convertRect:NSMakeRect([r[0] doubleValue], page.flipped ? y : page.bounds.size.height - y - h, [r[2] doubleValue], h) toView:nil];
+    });
+    return at;
+}
+static NSPoint center(NSRect r) { return NSMakePoint(NSMidX(r), NSMidY(r)); }
+// Six points under the field, from its left edge, and all of it on the page.
+static void under(WKWebView *page, NSString *node, NSString *what) {
+    __block NSRect at = NSZeroRect; NSRect field = NSZeroRect;
+    for (int i = 0; i < 120; i++, usleep(25000)) {
+        field = inWindow(page, node);
+        __block BOOL in;
+        onMain(^{ at = card(); in = NSContainsRect([page convertRect:page.bounds toView:nil], at); });
+        if (at.size.width == 336 && in && fabs(NSMinY(field) - NSMaxY(at) - 6) <= 1 && fabs(NSMinX(field) - NSMinX(at)) <= 1) return;
+    }
+    fail([NSString stringWithFormat:@"%@: the card is at %@ and the field at %@", what, NSStringFromRect(at), NSStringFromRect(field)]);
+}
+static void offer(WKWebView *chrome) {
+    pose();
+    onMain(^{ keyboard(mainWindow); });
+    js(chrome, [NSString stringWithFormat:@"send({go:'http://localhost:%@/passkey'});0", port]);
+    check(chrome, @"active().title==='Passkey' && !active().loading");
+    WKWebView *page = shown(@"Passkey");
+    until(@"the page is still", ^BOOL { return page.superview.alphaValue == 1; });
+    void (^ask)(void) = ^{ click(center(inWindow(page, @"key"))); };
+    ask();
+    under(page, @"key", @"a press on the page's own button");
+    check(chrome, @"active().passkey==='offered' && getComputedStyle($('passkeys')).visibility==='hidden' && !document.body.innerText.includes('Safari')");
+    check(page, @"asked===1 && !document.documentElement.outerHTML.includes('Safari')");
+    expect(@"no window of its own", mainWindow.attachedSheet == nil && !mainWindow.childWindows.count);
+    __block NSString *said;
+    onMain(^{ said = [offerButton(YES).accessibilityLabel stringByAppendingFormat:@". %@", offerButton(YES).accessibilityHelp]; });
+    printf("PASS a card under the field: \"%s\"\n", said.UTF8String);
+    js(page, @"scrollBy({top:70,behavior:'instant'});0");
+    under(page, @"key", @"after scrolling");
+    __block NSSize was;
+    onMain(^{ was = [mainWindow contentRectForFrameRect:mainWindow.frame].size; [mainWindow setContentSize:NSMakeSize(was.width - 140, was.height - 60)]; });
+    check(page, @"scrollY===70");
+    under(page, @"key", @"after resizing");
+    onMain(^{ [mainWindow setContentSize:was]; });
+    under(page, @"key", @"after resizing back");
+    printf("PASS it follows the field while the page scrolls and the window is resized\n");
+    onMain(^{
+        [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+            timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:mainWindow.windowNumber context:nil
+            characters:@"\033" charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:53] atStart:NO];
+    });
+    noCard(@"Escape puts it away");
+    check(chrome, @"active().passkey==='dismissed' && getComputedStyle($('passkeys')).visibility==='visible'");
+    js(page, @"ask();0"); usleep(600000);
+    __block BOOL back; onMain(^{ back = offerButton(YES) != nil; });
+    expect(@"the page alone cannot bring it back", !back);
+    ask();
+    under(page, @"key", @"a press brings it back");
+    long before = [js(page, @"pressed") longValue];
+    NSRect field = inWindow(page, @"key");
+    click(NSMakePoint(NSMinX(field) - 60, NSMidY(field)));
+    noCard(@"a click beside it puts it away");
+    check(page, ([NSString stringWithFormat:@"pressed===%ld", before + 1]));
+    ask();
+    under(page, @"key", @"and again");
+    ask();
+    check(page, @"asked===5"); usleep(500000);
+    under(page, @"key", @"the same button while the card is there");
+    __block NSPoint cross;
+    onMain(^{ NSView *close = offerButton(NO); cross = center([close convertRect:close.bounds toView:nil]); });
+    before = [js(page, @"pressed") longValue];
+    click(cross);
+    noCard(@"its own button puts it away");
+    check(page, ([NSString stringWithFormat:@"pressed===%ld", before]));
+    check(chrome, @"active().passkey==='dismissed'");
+    js(page, @"swap();0");
+    ask();
+    under(page, @"retry", @"the button that takes the place of the pressed one");
+    click(center(inWindow(page, @"retry")));
+    check(page, @"asked===7"); usleep(500000);
+    under(page, @"retry", @"another try");
+    printf("PASS it moves on to the button that takes the place of the pressed one\n");
+    printf("PASS Escape, a click beside it and its own button put it away, and only a press brings it back\n");
+}
+
 // Public page only, in the probe's temporary store. Never initiate a sign-in.
 static void passkeys(WKWebView *chrome) {
+    offer(chrome);
     js(chrome, @"send({go:'https://auth.openai.com/'});0");
     __block WKWebView *page;
     until(@"the OpenAI HTTPS page", ^BOOL {
@@ -423,18 +537,18 @@ static void passkeys(WKWebView *chrome) {
     check(page, @"Array.isArray(window.probeCaps)");
     printf("PASS native WebAuthn on auth.openai.com, platform %d, conditional %d\n",
         [js(page, @"probeCaps[0]===true") boolValue], [js(page, @"probeCaps[1]===true") boolValue]);
-    check(chrome, @"!$('passkeys').hidden && !passkeyUI.on");
+    check(chrome, @"!$('passkeys').hidden && active().passkey==='none' && commandRows('passkey').some(row=>row[1].passkeys)");
     js(chrome, @"$('passkeys').click();0");
-    check(chrome, @"active().passkey==='offered' && passkeyUI.on && commandRows('passkey').some(row=>row[1]==='passkeys') && passkey.innerText.includes('Sign in with Safari')");
-    expect(@"no window of its own", mainWindow.attachedSheet == nil);
-    js(chrome, @"passkey.querySelector('.later').click();0");
-    check(chrome, @"active().passkey==='dismissed' && passkey.hidden && !$('passkeys').hidden");
+    check(chrome, @"active().passkey==='offered'");
+    until(@"the card", ^BOOL { return card().size.width == 336; });
     // The page asks by itself. Nothing is chosen and Safari is not opened.
     js(chrome, @"send('reload');0");
     check(chrome, @"active().passkey==='none' && !active().loading");
+    noCard(@"the card goes with its page");
     js(page, @"navigator.credentials.get({publicKey:{challenge:new Uint8Array(32),timeout:1000}}).catch(()=>{});0");
-    check(chrome, @"active().passkey==='offered' && passkeyUI.on");
-    printf("PASS the offer of Safari grows from the address bar, for a click and for the page\n");
+    check(chrome, @"active().passkey==='offered'");
+    until(@"the card", ^BOOL { return card().size.width == 336; });
+    printf("PASS the offer of Safari for a click on the key and for the page\n");
 }
 
 static void live(WKWebView *chrome) {
@@ -693,6 +807,7 @@ __attribute__((constructor)) static void begin(void) {
         lifecycle(chrome, @"work", @"a container");
         pose();
         editing(chrome);
+        offer(chrome);
         pictures(chrome);
         if ([mode isEqual:@"live"]) live(chrome);
         js(chrome, @"send({deleteContainer:state.current});0");

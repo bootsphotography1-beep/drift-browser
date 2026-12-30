@@ -36,6 +36,12 @@ pub fn palette(window: WindowId, open: bool) {
     });
 }
 
+/// Whether the palette has the keyboard in this window, and Escape with it.
+#[cfg(target_os = "macos")]
+pub fn in_palette(window: WindowId) -> bool {
+    FRONTS.with_borrow(|fronts| fronts.get(&window).is_some_and(|front| front.palette))
+}
+
 /// The name of the field that a shortcut opens, as `expect` in chrome.js knows it.
 fn field(command: &Command, palette: bool) -> Option<&'static str> {
     match command {
