@@ -7,7 +7,7 @@ function loginButton(label, action) {
   return b;
 }
 
-function showLoginOffer({ site, user, users, save, token }) {
+function showLoginOffer({ site, user, users, save, token, name }) {
   const box = el('<section class="login-offer" role="dialog" aria-labelledby="login-title"></section>');
   const header = el('<div><strong id="login-title"></strong></div>');
   const close = button("Dismiss", () => finish());
@@ -24,7 +24,6 @@ function showLoginOffer({ site, user, users, save, token }) {
     const fields = el('<div class="login-fields"><label>Username<input placeholder="Email or username" autocomplete="off" spellcheck="false"></label><div>Password<span aria-label="Masked password" role="img">&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;</span></div></div>');
     const field = fields.querySelector("input");
     field.value = user;
-    field.readOnly = !!user;
     const actions = el('<footer></footer>');
     const commit = loginButton("", () => pick({ save: [token, field.value.trim()] }));
     commit.className = "verify";
@@ -38,7 +37,8 @@ function showLoginOffer({ site, user, users, save, token }) {
     actions.append(loginButton("Never for this site", () => pick({ never: token })), commit);
     box.append(fields, actions);
   } else {
-    title.textContent = "Fill with " + verifierName;
+    // A name alone is no secret and needs no verification.
+    title.textContent = name ? "Choose an account" : "Fill with " + verifierName;
     const choices = el('<div class="login-choices"></div>');
     users.forEach((name, i) => {
       const b = loginButton("", () => pick({ fill: [token, i] }));

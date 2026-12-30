@@ -29,6 +29,7 @@ csv = "1"
 keyring = { version = "3.6", features = ["windows-native", "apple-native"] }
 rusqlite = { version = "0.44", features = ["bundled", "hooks", "serialize"] }
 plist = "1"
+psl = "2"
 rfd = { version = "0.17", default-features = false }
 scraper = { version = "0.25", default-features = false }
 tao = "0.38"

@@ -140,6 +140,262 @@ pub fn login_redirect() {
     println!("PASS WKWebView login, two redirects, save and update on the submitting origin only");
 }
 
+/// Sign-ins that ask for the name first and for the password later, driven by
+/// tests/sign_in_steps.py in a disposable home with a mock keyring.
+pub fn sign_in_steps() {
+    const NAME: &str = "fixture-ada@yahoo.test";
+    const OTHER: &str = "fixture-bob@yahoo.test";
+    const SECRET: &str = "fixture-secret";
+    keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let [site, other] = &args[..] else {
+        panic!("run tests/sign_in_steps.py")
+    };
+    let events = EventLoopBuilder::<Message>::with_user_event().build();
+    NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
+        .setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    let shield = Rc::new(shield::Shield::default());
+    platform::prepare_rules(&shield).unwrap();
+    let prefs = Preferences {
+        onboarded: true,
+        ..Default::default()
+    };
+    let mut shell = new_shell(
+        &events,
+        events.create_proxy(),
+        shield,
+        Browser::first_run(),
+        prefs,
+        Some(format!("{site}/elsewhere")),
+    )
+    .unwrap();
+    shell.motion = Some(true); // keep the test window off screen
+    shell.launch().unwrap();
+    let mut tour = Tour {
+        events,
+        shell,
+        failed: 0,
+    };
+    let mut passed = 0;
+    let mut say = |tour: &mut Tour, name: &str, got: serde_json::Value, want: serde_json::Value| {
+        let ok = got == want;
+        println!(
+            "{} {name}{}",
+            if ok { "PASS" } else { "FAIL" },
+            if ok {
+                String::new()
+            } else {
+                format!(" -> {got}, not {want}")
+            }
+        );
+        passed += usize::from(ok);
+        tour.failed += usize::from(!ok);
+    };
+    let titled = |tour: &mut Tour, title: &str| {
+        let there = tour.run(8., |shell| {
+            let id = shell.model.current().active;
+            shell.model.tab(id).is_some_and(|t| t.title == title)
+                && shell.pages.get(&id).is_some_and(|p| !p.loading)
+                && shell.on_screen(id)
+        });
+        assert!(there, "no page called {title}");
+    };
+    let go = |tour: &mut Tour, url: String, title: &str| {
+        tour.go(&url);
+        titled(tour, title);
+    };
+    // Real mouse events, because a page can tell them from its own.
+    let press = |tour: &mut Tour, selector: &str| {
+        let at = tour.script(&format!(
+            "(()=>{{const r=document.querySelector({}).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}})()",
+            json!(selector)
+        ));
+        let [x, y]: [f64; 2] = serde_json::from_str(&at).unwrap();
+        let id = tour.shell.model.current().active;
+        let view = tour.shell.pages[&id].view.webview();
+        let at = view.convertPoint_toView(NSPoint::new(x, y), None);
+        let number = view.window().unwrap().windowNumber();
+        for (kind, down) in [(1usize, true), (2, false)] {
+            let event: Retained<objc2_app_kit::NSEvent> = unsafe {
+                objc2::msg_send![objc2::class!(NSEvent),
+                    mouseEventWithType: kind, location: at, modifierFlags: 0usize,
+                    timestamp: 0f64, windowNumber: number,
+                    context: std::ptr::null::<objc2::runtime::AnyObject>(),
+                    eventNumber: 0isize, clickCount: 1isize, pressure: 1f32]
+            };
+            if down {
+                view.mouseDown(&event);
+            } else {
+                view.mouseUp(&event);
+            }
+        }
+        tour.run(0.2, |_| false);
+    };
+    let fill = |tour: &mut Tour, selector: &str, text: &str| {
+        tour.script(&format!(
+            "document.querySelector({}).focus();document.execCommand('insertText',false,{});1",
+            json!(selector),
+            json!(text)
+        ));
+    };
+    let step_one = "[autocomplete^=username]";
+    let next = "#login-signin, #next";
+    let name_step = |tour: &mut Tour, path: &str, name: &str| {
+        go(tour, format!("{site}{path}"), "Name");
+        tour.shell.hide_palette().unwrap();
+        fill(tour, step_one, name);
+        press(tour, next);
+        titled(tour, "Password");
+    };
+    let card = |tour: &mut Tour, seconds: f64| {
+        tour.run(seconds, |shell| {
+            shell.vault.has_offer() && shell.palette.as_ref().is_some_and(|p| p.ready && p.shown)
+        });
+        tour.shell.vault.prompt().unwrap_or_default()
+    };
+    let password_step = |tour: &mut Tour| {
+        tour.shell.hide_palette().unwrap();
+        fill(tour, "[type=password]", SECRET);
+        press(tour, next);
+        titled(tour, "Complete");
+        let card = card(tour, 5.);
+        assert!(!card.to_string().contains(SECRET));
+        card
+    };
+    for path in ["yahoo", "google"] {
+        for keeps in ["field", "nothing"] {
+            name_step(&mut tour, &format!("/{path}?keeps={keeps}"), NAME);
+            if keeps == "nothing" {
+                let seen = tour.script("JSON.stringify([document.documentElement.outerHTML,document.cookie,{...localStorage},{...sessionStorage},Object.keys(window)])");
+                assert!(seen.contains("password"));
+                say(
+                    &mut tour,
+                    &format!("{path}: the next step cannot read the name that floe remembers"),
+                    json!(seen.contains(NAME)),
+                    json!(false),
+                );
+            }
+            let card = password_step(&mut tour);
+            say(
+                &mut tour,
+                &format!("{path}: typed in step one, step two keeps {keeps}"),
+                json!([card["save"], card["user"]]),
+                json!([true, NAME]),
+            );
+        }
+    }
+    let text = format!("{site}/yahoo/password?keeps=text");
+    let nothing = format!("{site}/yahoo/password?keeps=nothing");
+    let elsewhere = format!("{other}/elsewhere");
+    go(&mut tour, text.clone(), "Password");
+    let shown = password_step(&mut tour);
+    say(
+        &mut tour,
+        "yahoo: nothing typed, the account is only text",
+        json!([shown["save"], shown["user"]]),
+        json!([true, NAME]),
+    );
+    name_step(&mut tour, "/yahoo?keeps=nothing", NAME);
+    go(&mut tour, elsewhere.clone(), "Elsewhere");
+    go(&mut tour, nothing.clone(), "Password");
+    let shown = password_step(&mut tour);
+    say(
+        &mut tour,
+        "forgotten after another site",
+        json!([shown["save"], shown["user"]]),
+        json!([true, ""]),
+    );
+    name_step(&mut tour, "/yahoo?keeps=nothing", NAME);
+    let old = tour.shell.model.current().active;
+    tour.shell.command(Command::New).unwrap();
+    tour.shell.command(Command::Close(old)).unwrap();
+    go(&mut tour, nothing, "Password");
+    let shown = password_step(&mut tour);
+    say(
+        &mut tour,
+        "forgotten with its tab",
+        json!([shown["save"], shown["user"]]),
+        json!([true, ""]),
+    );
+    // Two accounts, one of them after a correction in the card.
+    for (typed, saved) in [(NAME, NAME), ("fixture-typo", OTHER)] {
+        name_step(&mut tour, "/yahoo?keeps=nothing", typed);
+        let shown = password_step(&mut tour);
+        say(
+            &mut tour,
+            "an account to save",
+            shown["user"].clone(),
+            json!(typed),
+        );
+        if let Some(token) = shown["token"].as_str() {
+            tour.shell
+                .password_action(passwords::Action::Save(token.into(), saved.into()))
+                .unwrap();
+        }
+    }
+    let store = import::Store::for_profile(tour.shell.model.current().profile).unwrap();
+    let both = json!([[site, NAME], [site, OTHER]]);
+    say(
+        &mut tour,
+        "both are saved, one with its name corrected",
+        json!(store.accounts(None).unwrap()),
+        both,
+    );
+    go(&mut tour, elsewhere, "Elsewhere");
+    go(&mut tour, format!("{site}/yahoo?keeps=nothing"), "Name");
+    tour.shell.hide_palette().unwrap();
+    press(&mut tour, step_one);
+    let shown = card(&mut tour, 3.);
+    say(
+        &mut tour,
+        "later: the first step offers both names",
+        shown["users"].clone(),
+        json!([NAME, OTHER]),
+    );
+    if let Some(token) = shown["token"].as_str() {
+        tour.shell
+            .password_action(passwords::Action::Fill(token.into(), 1))
+            .unwrap();
+    }
+    let value = format!("document.querySelector('{step_one}').value");
+    let mut filled = String::new();
+    for _ in 0..5 {
+        filled = tour.script(&value);
+        if filled.len() > 2 {
+            break;
+        }
+        tour.run(0.2, |_| false);
+    }
+    say(
+        &mut tour,
+        "later: the chosen name is filled in",
+        serde_json::from_str(&filled).unwrap(),
+        json!(OTHER),
+    );
+    press(&mut tour, next);
+    titled(&mut tour, "Password");
+    press(&mut tour, "[type=password]");
+    let shown = card(&mut tour, 3.);
+    say(
+        &mut tour,
+        "later: the second step offers the login for that name",
+        shown["users"].clone(),
+        json!([OTHER]),
+    );
+    go(&mut tour, text, "Password");
+    tour.shell.hide_palette().unwrap();
+    press(&mut tour, "[type=password]");
+    let shown = card(&mut tour, 3.);
+    say(
+        &mut tour,
+        "later: a typed name goes before one in the page",
+        shown["users"].clone(),
+        json!([OTHER]),
+    );
+    println!("{passed} passed, {} failed", tour.failed);
+    std::process::exit((tour.failed > 0).into());
+}
+
 /// The real shell, driven by tests/navigation.py in a disposable home.
 struct Tour {
     events: EventLoop<Message>,

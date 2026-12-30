@@ -1230,6 +1230,7 @@ impl Shell {
 
     /// Let go of a page. One that still downloads stays, out of sight and empty.
     fn drop_page(&mut self, id: TabId) -> Result<()> {
+        self.vault.forget(id);
         let Some(page) = self.pages.remove(&id) else {
             return Ok(());
         };
@@ -1515,6 +1516,7 @@ impl Shell {
             .idle
             .reconcile(Instant::now(), &live, &visible, &protected);
         for id in &stale {
+            self.vault.forget(*id);
             if let Some(page) = self.pages.remove(id) {
                 self.snapshots.insert(
                     *id,

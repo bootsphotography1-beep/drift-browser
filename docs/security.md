@@ -114,8 +114,11 @@ blocks, snapshots or backups.
 Saved **passwords themselves** and your current Canvas token are not in
 those files. They live in separate entries in the system credential store.
 Confirming a new or updated login grants no read capability; each import,
-fill, manager unlock, reveal, copy and deletion asks your device to verify
-you again.
+password fill, manager unlock, reveal, copy and deletion asks your device to
+verify you again. Filling in only a saved username, on a page that asks for it
+before the password, does not. floe remembers a username you type on such a
+page in memory for up to five minutes, for that tab and site only. It never
+writes it down unless you save the login.
 <!-- Sources: docs/architecture.md:264-268; crypto-proof.md security statement. -->
 
 What stays visible even with the files sealed: filenames, file sizes,

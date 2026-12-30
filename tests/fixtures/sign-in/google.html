@@ -1,0 +1,34 @@
+<!doctype html><meta charset=utf-8><title>Name</title>
+<!-- Made up. The shape of Google's flow: one document that swaps its steps,
+     changes its own address, and has buttons that never submit the form. -->
+<style>.away { position: absolute; left: -9999px; opacity: 0 }</style>
+<div id="step">
+  <form method="post" novalidate>
+    <input type="email" id="identifierId" name="identifier" autocomplete="username webauthn">
+    <button type="button" id="next"><span>Next</span></button>
+  </form>
+</div>
+<script>
+  const keeps = new URLSearchParams(location.search).get("keeps");
+  document.querySelector("#next").onclick = () => {
+    const name = document.querySelector("#identifierId").value;
+    const step = document.createElement("form");
+    step.method = "post";
+    step.noValidate = true;
+    if (keeps === "field") {
+      const kept = document.createElement("input");
+      Object.assign(kept, { type: "email", name: "identifier", tabIndex: -1, className: "away", value: name });
+      kept.setAttribute("aria-hidden", "true");
+      step.append(kept);
+    }
+    const password = document.createElement("input");
+    Object.assign(password, { type: "password", name: "Passwd", autocomplete: "current-password" });
+    const next = document.createElement("button");
+    Object.assign(next, { type: "button", id: "next", innerHTML: "<span>Next</span>" });
+    next.onclick = () => { document.title = "Complete"; document.querySelector("#step").replaceChildren(); };
+    step.append(password, next);
+    history.pushState(0, "", "/google/pwd?keeps=" + keeps);
+    document.querySelector("#step").replaceChildren(step);
+    document.title = "Password";
+  };
+</script>

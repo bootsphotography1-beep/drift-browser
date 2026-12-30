@@ -11,7 +11,10 @@ use super::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -19,12 +22,26 @@ type Secret = Zeroizing<String>;
 type Account = (String, String);
 const SAVE_LIFETIME: Duration = Duration::from_secs(300);
 const LIFETIME: Duration = Duration::from_secs(60);
+const NAME_LIFETIME: Duration = Duration::from_secs(300);
 
 fn origin(raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
     (address::permitted(&url)
         && (url.scheme() == "https" || matches!(url.host_str(), Some("localhost" | "127.0.0.1"))))
     .then(|| url.origin().ascii_serialization())
+}
+
+/// The scheme and registrable domain of a page, by the Public Suffix List. A
+/// name typed on login.example.co.uk belongs to example.co.uk, never to co.uk.
+/// A host without one, such as localhost or an IP address, stands for itself.
+fn registrable(raw: &str) -> Option<String> {
+    origin(raw)?;
+    let url = Url::parse(raw).ok()?;
+    let host = match url.host()? {
+        url::Host::Domain(name) => psl::domain_str(name).unwrap_or(name).to_owned(),
+        address => address.to_string(),
+    };
+    Some(format!("{}://{host}", url.scheme()))
 }
 
 fn valid_user(user: &str) -> bool {
@@ -40,6 +57,8 @@ pub(super) struct Form {
     key: String,
     kind: Kind,
     user: String,
+    /// An address that the page only shows. It can stand in for a name.
+    hint: String,
     secret: Secret,
 }
 
@@ -53,19 +72,31 @@ impl std::fmt::Debug for Form {
 #[serde(rename_all = "camelCase")]
 enum Kind {
     Focus,
+    /// The first step of a sign-in, which asks for a name and nothing else.
+    Account,
+    /// A name that somebody typed into one.
+    Name,
     Save,
     Dismiss,
     Cancel,
 }
+
+#[derive(Deserialize)]
+struct Message(
+    String,
+    String,
+    Kind,
+    String,
+    #[serde(deserialize_with = "secret")] Secret,
+    #[serde(default)] String,
+);
 
 pub(super) fn form(source: &str, body: &str, channel: &str) -> Option<Form> {
     if body.len() > 36 * 1024 {
         return None;
     }
     let data = body.strip_prefix(channel)?.strip_prefix(':')?;
-    let (site, key, kind, user, password): (String, String, Kind, String, String) =
-        serde_json::from_str(data).ok()?;
-    let secret = Secret::new(password);
+    let Message(site, key, kind, user, secret, mut hint) = serde_json::from_str(data).ok()?;
     if site != origin(source)?
         || Uuid::parse_str(key.strip_prefix("_floe_")?).is_err()
         || (!user.is_empty() && (!valid_user(&user) || user == *secret))
@@ -75,13 +106,81 @@ pub(super) fn form(source: &str, body: &str, channel: &str) -> Option<Form> {
     {
         return None;
     }
+    // A bad guess is no reason to lose the password.
+    if !valid_user(&hint) || !hint.contains('@') || hint == *secret {
+        hint.clear();
+    }
     Some(Form {
         site,
         key,
         kind,
         user,
+        hint,
         secret,
     })
+}
+
+struct Typed {
+    site: String,
+    user: Secret,
+    since: Instant,
+}
+
+/// Names typed into the first step of a sign-in, one per tab. They stay in the
+/// memory of this process, are never written down or sent to a page, and are gone
+/// with the tab, its page, the site they were typed on, or after a few minutes.
+#[derive(Default)]
+struct Names(HashMap<TabId, Typed>);
+
+impl Names {
+    fn note(&mut self, tab: TabId, page: &str, user: &str) {
+        self.0.remove(&tab);
+        let Some(site) = registrable(page).filter(|_| valid_user(user)) else {
+            return;
+        };
+        self.0.insert(
+            tab,
+            Typed {
+                site,
+                user: Secret::new(user.into()),
+                since: Instant::now(),
+            },
+        );
+    }
+
+    fn get(&self, tab: TabId, page: &str) -> Option<&str> {
+        let typed = self.0.get(&tab)?;
+        (typed.since.elapsed() < NAME_LIFETIME && registrable(page).as_ref() == Some(&typed.site))
+            .then_some(typed.user.as_str())
+    }
+
+    /// `shown` is the address in a tab, or nothing for a tab without a page.
+    fn expire(&mut self, shown: impl Fn(TabId) -> Option<String>) {
+        self.0.retain(|&tab, typed| {
+            typed.since.elapsed() < NAME_LIFETIME
+                && shown(tab).and_then(|url| registrable(&url)).as_ref() == Some(&typed.site)
+        });
+    }
+
+    /// Whose login a form is about: what its own fields say, then what was typed
+    /// before it in the same tab, then what the page shows.
+    fn whose(&self, tab: TabId, form: &Form) -> String {
+        if !form.user.is_empty() {
+            return form.user.clone();
+        }
+        self.get(tab, &form.site)
+            .filter(|user| *user != form.secret.as_str())
+            .unwrap_or(&form.hint)
+            .to_owned()
+    }
+}
+
+/// Only the login for `user`, if there is one. Any of them otherwise.
+fn matching(users: Vec<String>, user: &str) -> Vec<String> {
+    match users.iter().find(|u| u.eq_ignore_ascii_case(user)) {
+        Some(one) => vec![one.clone()],
+        None => users,
+    }
 }
 
 fn secret<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Secret, D::Error> {
@@ -201,6 +300,7 @@ impl Request {
 
 #[derive(Default)]
 pub(super) struct Vault {
+    names: Names,
     offer: Option<Offer>,
     list: Option<List>,
     pending: Option<(Request, native::Prompt)>,
@@ -210,11 +310,15 @@ impl Vault {
     pub fn clear_offer(&mut self) {
         self.offer = None;
     }
+    /// The page of this tab is gone.
+    pub fn forget(&mut self, tab: TabId) {
+        self.names.0.remove(&tab);
+    }
     pub fn prompt(&self) -> Option<serde_json::Value> {
         let o = self.offer.as_ref()?;
         Some(
             json!({"site":o.form.site, "user":o.form.user, "users":o.users,
-            "save":o.form.kind==Kind::Save, "token":o.token}),
+            "save":o.form.kind==Kind::Save, "name":o.form.kind==Kind::Account, "token":o.token}),
         )
     }
     pub fn has_offer(&self) -> bool {
@@ -228,6 +332,16 @@ impl Vault {
             128 + o.users.len().min(4) as u32 * 38
         })
     }
+}
+
+/// ExecuteScript is asynchronous. Guard inside the destination too, before
+/// resolving the per-document callback.
+fn fill_script(site: &str, key: &str, args: &str) -> Secret {
+    Secret::new(format!(
+        "if(window===top && location.origin==={} ) window[{}]?.(...{args});",
+        json!(site),
+        json!(key),
+    ))
 }
 
 impl Shell {
@@ -257,6 +371,11 @@ impl Shell {
     }
 
     pub(super) fn expire_passwords(&mut self, navigation: Option<TabId>) {
+        let (model, pages) = (&self.model, &self.pages);
+        self.vault.names.expire(|tab| {
+            model.tab(tab)?;
+            super::platform::shown(&pages.get(&tab)?.view)
+        });
         let ws = self.model.current();
         let (active, current) = (ws.active, ws.id);
         let gone = |tab, space, since: Instant| {
@@ -291,14 +410,27 @@ impl Shell {
         }
     }
 
-    pub(super) fn offer_password(&mut self, tab: TabId, form: Form) -> Result<()> {
+    pub(super) fn offer_password(&mut self, tab: TabId, mut form: Form) -> Result<()> {
+        if form.kind == Kind::Name {
+            // The address may have moved on within the site by now. Any other
+            // one means that the page that sent this is gone.
+            let shown = (self.pages.get(&tab)).and_then(|p| super::platform::shown(&p.view));
+            if self.model.tab(tab).is_some()
+                && shown.and_then(|u| registrable(&u)) == registrable(&form.site)
+            {
+                self.vault.names.note(tab, &form.site, &form.user);
+            }
+            return Ok(());
+        }
         if self.vault.pending.is_some()
             || self.vault_url(tab).and_then(|u| origin(&u)).as_ref() != Some(&form.site)
         {
             return Ok(());
         }
         if let Some(o) = &self.vault.offer {
-            if o.form.kind == Kind::Save && matches!(form.kind, Kind::Focus | Kind::Dismiss) {
+            if o.form.kind == Kind::Save
+                && matches!(form.kind, Kind::Focus | Kind::Account | Kind::Dismiss)
+            {
                 return Ok(());
             }
             self.hide_palette()?;
@@ -313,15 +445,23 @@ impl Shell {
         if form.kind == Kind::Save && store.blocked(&form.site)? {
             return Ok(());
         }
-        let users: Vec<_> = store
+        let mut users: Vec<_> = store
             .accounts(Some(&form.site))?
             .into_iter()
             .map(|a| a.1)
             .filter(|u| valid_user(u))
             .collect();
-        if form.kind == Kind::Focus && users.is_empty() {
+        if form.kind != Kind::Save && users.is_empty() {
             return Ok(());
         }
+        form.user = match form.kind {
+            Kind::Save => self.vault.names.whose(tab, &form),
+            Kind::Focus => {
+                users = matching(users, &self.vault.names.whose(tab, &form));
+                String::new()
+            }
+            _ => String::new(),
+        };
         self.vault.offer = Some(Offer {
             tab,
             space: ws.id,
@@ -395,15 +535,16 @@ impl Shell {
         let site = o.form.site;
         match action {
             Action::Never(token) if token == o.token && o.form.kind == Kind::Save => {
+                self.vault.forget(tab);
                 Store::for_profile(self.model.current().profile)?.never_save(&site)
             }
             Action::Save(token, user)
                 if token == o.token
                     && o.form.kind == Kind::Save
                     && valid_user(&user)
-                    && user != *o.form.secret
-                    && (o.form.user.is_empty() || o.form.user == user) =>
+                    && user != *o.form.secret =>
             {
+                self.vault.forget(tab);
                 // This write can only consume the submitted secret. It grants
                 // no Verified capability to read an existing credential.
                 let store = Store::for_profile(self.model.current().profile)?;
@@ -422,6 +563,19 @@ impl Shell {
                     return Ok(());
                 };
                 self.verify_password(Operation::Fill(o.form.key), (site, user.clone()))
+            }
+            Action::Fill(token, i) if token == o.token && o.form.kind == Kind::Account => {
+                let (Some(user), Some(page)) = (o.users.get(i), self.pages.get(&tab)) else {
+                    return Ok(());
+                };
+                // Chosen in floe's own view. No secret is read, so there is
+                // nothing to verify. The next step offers the login for it.
+                let args = serde_json::to_string(&(user,))?;
+                page.view
+                    .evaluate_script(&fill_script(&site, &o.form.key, &args))?;
+                page.view.focus()?;
+                self.vault.names.note(tab, &site, user);
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -544,15 +698,7 @@ impl Shell {
                 };
                 let secret = store.read_login(&proof, site, user)?;
                 let args = Secret::new(serde_json::to_string(&(user, &*secret))?);
-                // ExecuteScript is asynchronous. Guard inside the destination
-                // too, before resolving the per-document callback.
-                let script = Secret::new(format!(
-                    "if(window===top && location.origin==={} ) window[{}]?.(...{});",
-                    json!(site),
-                    json!(key),
-                    *args
-                ));
-                page.view.evaluate_script(&script)?;
+                page.view.evaluate_script(&fill_script(site, &key, &args))?;
                 page.view.focus()?;
             }
         }
