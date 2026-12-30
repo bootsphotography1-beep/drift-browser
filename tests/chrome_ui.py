@@ -905,7 +905,12 @@ def the_walk_through_safari_goes_one_step_at_a_time(browser, html):
 
 def the_tour_of_a_mac_opens_the_window_of_safari(browser, html):
     app = begin_tour(browser, html, mac(setup=True))
-    turn(app, app.js("[...tour.node.querySelectorAll('.pg')].findIndex(p => p.dataset.page === 'signin')"))
+    # The walk is not among the steps before somebody asks for it.
+    count = "tour.node.querySelector('.steps').getAttribute('aria-label')"
+    ask = app.js("[...tour.node.querySelectorAll('.pg')].findIndex(p => p.dataset.page === 'signin')")
+    assert app.js(count) == f"Step 1 of {ask + 1}", app.js(count)
+    turn(app, ask)
+    assert app.js(count) == f"Step {ask + 1} of {ask + 5}", app.js(count)
     words = app.js("tour.node.querySelector('[data-page=signin]').innerText")
     assert "Safari" in words and "Windows" not in app.js("tour.node.textContent"), words
     play = "tour.node.querySelector('.play').click()"

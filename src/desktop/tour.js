@@ -320,7 +320,7 @@ const tour = (() => {
       <div class="hold"></div>
       <div class="col">${PAGES.map(
         // The answers carry the question already. Where there are none, the step does.
-        (p, i) => `<section class="pg" data-page="${p.id}" role="group" aria-label="Step ${i + 1} of ${PAGES.length}${p.tells ? `. ${p.say.join(" ")}` : ""}">${say(p.id, ...p.say)}<div class="pick">${p.pick()}</div></section>`,
+        (p, i) => `<section class="pg" data-page="${p.id}" role="group" aria-label="Step ${i + 1} of ${guided() && !state.guide && !WALK.includes(p.id) ? PAGES.length - WALK.length : PAGES.length}${p.tells ? `. ${p.say.join(" ")}` : ""}">${say(p.id, ...p.say)}<div class="pick">${p.pick()}</div></section>`,
       ).join("")}
         <footer><button type="button" class="txt back"><span></span></button><span class="steps" role="img">${PAGES.map(
           () => `<svg viewBox="0 0 30 12" aria-hidden="true"><path d="${DASH}"/></svg>`,
@@ -915,11 +915,14 @@ const tour = (() => {
     node.classList.toggle("walking", guided() && scene_(at) > 4);
     next.setAttribute("aria-disabled", busy);
     change(one(".back").firstChild, at ? "Back" : state.guide ? "Close" : "Skip the tour");
-    const steps = one(".steps");
-    steps.setAttribute("aria-label", `Step ${at + 1} of ${final() + 1}`);
+    const steps = one(".steps"),
+      asks = PAGES.findIndex((p) => p.id === "signin"),
+      // The walk isn't counted before somebody was asked about it.
+      last = at < asks ? asks : final();
+    steps.setAttribute("aria-label", `Step ${at + 1} of ${last + 1}`);
     [...steps.children].forEach((d, i) => {
       d.classList.toggle("on", i <= at);
-      d.classList.toggle("off", i > final());
+      d.classList.toggle("off", i > last);
     });
   }
   // How far the brush gets while page i is open.

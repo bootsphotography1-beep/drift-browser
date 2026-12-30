@@ -402,9 +402,9 @@ def verify(app):
     ]
     assert all(abs(a - b) <= 0.1 for a, b in zip(actual, expected)), (actual, expected)
     assert app.js(
-        "Object.keys(LUCIDE).length===45 && !scenic"
+        "Object.keys(LUCIDE).length===47 && !scenic"
     )
-    print("PASS sidebar 24 dimensions, 45 icons and no scenery", actual)
+    print("PASS sidebar 24 dimensions, 47 icons and no scenery", actual)
 
 
 def stress(app, url, rounds, soak):
