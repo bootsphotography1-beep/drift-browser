@@ -831,11 +831,11 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
         "a click that comes with the card does nothing",
         there && quiet,
     );
+    let before = tour.script(cookies);
     // Somebody else's tab is in front by now.
     tour.shell.command(Command::New).unwrap();
     let elsewhere = tour.shell.model.current().active;
     FOLDER.set(Some(dir.path().into()));
-    let before = tour.script(cookies);
     let pressed = again(tour);
     tour.run(3., |_| imported().starts_with("closed"));
     let state = tour.shell.pages[&id].passkey;
