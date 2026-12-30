@@ -411,7 +411,7 @@ pub fn raise(view: &WebView) -> Result<()> {
 
 pub fn shortcuts(chrome: &WebView, proxy: Proxy) -> Result<()> {
     menu()?;
-    answer(chrome)?;
+    host(chrome)?;
     trackpad(proxy.clone())?;
     rim(proxy.clone())?;
     // The app-local monitor follows the focused Tao window.
@@ -660,13 +660,26 @@ thread_local! {
     static OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// tao's content view is made for an app that reads the keys itself. Here the web
+/// views in it do that, and two of its methods get in their way.
+///
 /// When a page has no use for an offered key, WebKit sends `noop:` up the
-/// responder chain and gives the key back only if nobody there takes it. tao's
-/// content view takes every command and does nothing with it, so the key would
-/// be lost. For an offered key it passes the question on.
-fn answer(chrome: &WebView) -> Result<()> {
-    use objc2::{runtime::Sel, sel};
+/// responder chain and gives the key back only if nobody there takes it. The view
+/// takes every command and does nothing with it, so the key would be lost. For an
+/// offered key it passes the question on.
+///
+/// A plain key that a page left unused also comes up to this view, after the web
+/// view had it. The view hands it to the text input of the window once more, and
+/// that writes into whatever has the keyboard, which is the page. Editors such as
+/// the one on X cancel the letter and write it themselves, which counts as unused,
+/// so every letter came twice. floe reads no keys from tao, so the way ends here.
+fn host(chrome: &WebView) -> Result<()> {
+    use objc2::{
+        runtime::{Imp, Sel},
+        sel,
+    };
     use objc2_app_kit::NSView;
+    extern "C-unwind" fn end(_: &NSView, _: Sel, _: &NSEvent) {}
     extern "C-unwind" fn pass(view: &NSView, _: Sel, command: Sel) {
         if !OFFERED.get() || command != sel!(noop:) {
             return;
@@ -678,20 +691,23 @@ fn answer(chrome: &WebView) -> Result<()> {
     }
     let host = unsafe { chrome.webview().superview() }.ok_or("Missing WebKit parent")?;
     let class = objc2::runtime::AnyObject::class(&host);
-    let method = class
-        .instance_methods()
-        .iter()
-        .copied()
-        .find(|m| m.name() == sel!(doCommandBySelector:));
-    // Only tao's own method is replaced, never the one that AppKit's views share.
-    if let Some(method) = method {
-        // `pass` has the signature of the method it stands in for.
-        unsafe {
-            method.set_implementation(std::mem::transmute::<
-                extern "C-unwind" fn(&NSView, Sel, Sel),
-                objc2::runtime::Imp,
-            >(pass))
-        };
+    // Only tao's own methods are replaced, never those that AppKit's views share.
+    let methods = class.instance_methods();
+    let replace = |name: Sel, with: Imp| {
+        if let Some(method) = methods.iter().find(|m| m.name() == name) {
+            // Both functions have the signature of the method they stand in for.
+            unsafe { method.set_implementation(with) };
+        }
+    };
+    unsafe {
+        replace(
+            sel!(doCommandBySelector:),
+            std::mem::transmute::<extern "C-unwind" fn(&NSView, Sel, Sel), Imp>(pass),
+        );
+        replace(
+            sel!(keyDown:),
+            std::mem::transmute::<extern "C-unwind" fn(&NSView, Sel, &NSEvent), Imp>(end),
+        );
     }
     Ok(())
 }

@@ -6,7 +6,7 @@ uv run --with websocket-client --with psutil python tests/keystrokes.py [--exe p
 
 The keys go to whatever window is in front, so floe has to be. Before each word
 this checks that it is, and stops otherwise. Do not use the PC for the
-minute and a half that it takes. tools/macos-keystrokes.sh is the same for WebKit.
+two minutes that it takes. tools/macos-keystrokes.sh is the same for WebKit.
 """
 import argparse
 import contextlib
@@ -280,6 +280,45 @@ def pasted(desk):
                 yield f"{open_ or 'page'}, gap {gap}", text, typed(desk, open_, text, gap, [chord(VK["v"], CTRL)])
 
 
+def editors(desk):
+    """The kinds of editors that sites have. One like that of X cancels the letter and writes it itself."""
+    page, text = desk.page, "floe.test/github"
+
+    def written(start, editor, keys, want, gap):
+        desk.rest()
+        page.js(f"rest('{start}')")
+        time.sleep(.12)
+        desk.send(*keys, gap=gap)
+        return settled(lambda: page.js(f"read({editor})"), want)
+
+    page.js("location.href='/composer'")
+    page.check("document.title==='Composer' && document.readyState==='complete' && typeof rest==='function'")
+    try:
+        for one in ("draft", "modern", "drawn", "simple", "plain"):
+            for gap, word in ((60, "Github"), (0, "github")):
+                yield f"{one}, {word}, gap {gap}", word, written(one, one, letters(word), word, gap)
+            yield f"{one}, key presses that the page hears", 6, page.js("downs")
+            yield f"{one}, é and kana", "éあb", written(one, one, letters("éあb"), "éあb", 40)
+            with Clipboard(text):
+                yield f"{one}, pasted, then go", text + "go", written(one, one, [chord(VK["v"], CTRL), *letters("go")], text + "go", 60)
+            desk.rest()
+            page.js(f"rest('{one}')")
+            for part in ("ｎ", "に", "にほ", "にほん"):
+                page.rpc("Input.imeSetComposition", text=part, selectionStart=len(part), selectionEnd=len(part))
+            page.rpc("Input.insertText", text="日本")
+            time.sleep(.06)
+            desk.send(*letters("go"), gap=40)
+            yield f"{one}, composition, then go", "日本go", settled(lambda: page.js(f"read({one})"), "日本go")
+        for gap in (60, 0):
+            yield f"page shortcuts write nothing, gap {gap}", "", written("", "draft", letters("jkljk"), "", gap)
+            yield f"page shortcuts, once each, gap {gap}", "jkljk", page.js("moves.join('')")
+            yield f"n opens the composer, gap {gap}", "jkl", written("", "draft", letters("njkl"), "jkl", gap)
+            yield f"no shortcuts while writing, gap {gap}", "", page.js("moves.join('')")
+    finally:
+        page.js("location.href='/fields'")
+        page.check("document.title==='Fields' && document.readyState==='complete'")
+
+
 class Clipboard:
     """Holds a text for a moment, and then puts back everything that was there."""
     TEXT, MADE = 13, {1, 7, 16}  # Windows makes these from the text
@@ -323,7 +362,7 @@ class Clipboard:
         self.swap(self.old)
 
 
-TESTS = [cold, words, busy, composed, nowhere, pasted, paces]
+TESTS = [cold, words, busy, composed, nowhere, pasted, editors, paces]
 
 
 def main():
@@ -332,18 +371,20 @@ def main():
     parser.add_argument("only", nargs="*")
     args = parser.parse_args()
 
+    composer = (Path(__file__).parent.parent / "tools/fixtures/composer.html").read_bytes()
+
     class Site(Fixture):
         def do_GET(self):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write(b"<title>Fields</title><input id=plain><p>floe")
+            self.wfile.write(composer if self.path == "/composer" else b"<title>Fields</title><input id=plain><p>floe")
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     front, wrong = user32.GetForegroundWindow(), 0
     apps = []
-    limit = threading.Timer(110, lambda: (print("FAIL took too long", flush=True), [a.proc.kill() for a in apps], os._exit(1)))
+    limit = threading.Timer(150, lambda: (print("FAIL took too long", flush=True), [a.proc.kill() for a in apps], os._exit(1)))
     limit.daemon = True
     limit.start()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
