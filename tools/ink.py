@@ -19,7 +19,6 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 STROKE = (ROOT / "src/desktop/stroke.js").read_text(encoding="utf8")
 FONT = base64.b64encode((ROOT / "assets/fonts/junicode.woff2").read_bytes()).decode()
-STEP = 1.36
 INK = "#0D2B52"
 DAWN = dict(ink=INK, first="#2B4EA7", second="#922F0A", third="#2C6427", dusk=0, time=3, gone=0, seed=4, bloom=1, shown=[1, 1, 1], parted=0, ring=0)
 
@@ -89,8 +88,9 @@ def disk(browser, scale):
     # tab bar and people pull it larger, so the painting goes on past that.
     # The icons stand at 170 and 490, 170 from the top. packaging/macos/dmg.py says so too.
     width, height, unit, below = 660, 400, 225, 200
-    scene = dict(DAWN, paper="#FEF8EC", view=[0, below - 36, unit], focus=[width / unit / 2 - .06, 2.2], quiet=[-9, -1, 9, -1])
-    scene.update(cam=4.12, tip=99)
+    scene = dict(DAWN, paper="#FEF8EC", view=[0, below - 36, unit], focus=[width / unit / 2 - .36, 5], quiet=[-9, -1, 9, -1])
+    # Before the first question of the tour the shore is one plain dark stroke.
+    scene.update(cam=-3.4, tip=99)
     words = ("Drag floe to Applications", 38, width)
     return paint(browser, 1000, height + below, scale, scene, words, [268, height + below - 170, 124])
 
@@ -98,9 +98,9 @@ def disk(browser, scale):
 def side(browser, width, height):
     # The panel beside it is white, and the paper runs over into it.
     unit = height
-    scene = dict(DAWN, paper="#FFFFFF", view=[0, 0, unit], focus=[width / unit * .40, width / unit * .62], quiet=[-9, -1, 9, -1])
+    scene = dict(DAWN, paper="#FFFFFF", view=[0, 0, unit], focus=[width / unit * .08, width / unit * 1.15], quiet=[-9, -1, 9, -1])
     # The stroke runs dry before the picture ends.
-    scene.update(cam=STEP * 3.1, tip=STEP * 3.1 + width / unit - .03)
+    scene.update(cam=-1, tip=width / unit - 1.02)
     return paint(browser, width, height, 1, scene)
 
 
