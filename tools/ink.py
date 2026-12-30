@@ -71,7 +71,7 @@ def paint(browser, width, height, scale, scene, words="", arrow=None):
           if (arrow) strokeArt.make(front, { keep: true, fragment: strokeArt.FRAGMENT.split('void main()')[0] + main })
             .paint({ ink: scene.ink, tip: 9, box: arrow.map((n) => n * scale) });
           const p = document.querySelector('p');
-          p.textContent = words[0] || ''; p.style.top = (words[1] || 0) + 'px';
+          p.textContent = words[0] || ''; p.style.top = (words[1] || 0) + 'px'; p.style.width = (words[2] || innerWidth) + 'px';
           await document.fonts.load('400 27px L'); await document.fonts.ready;
           await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         }""",
@@ -85,24 +85,28 @@ def paint(browser, width, height, scale, scene, words="", arrow=None):
 
 
 def disk(browser, scale):
+    # The window shows 660 by 400 from the top left. Finder makes it wider for its
+    # tab bar and people pull it larger, so the painting goes on past that.
     # The icons stand at 170 and 490, 170 from the top. packaging/macos/dmg.py says so too.
-    width, height, unit = 660, 400, 225
-    scene = dict(DAWN, paper="#FEF8EC", view=[0, -36, unit], focus=[width / unit / 2 - .06, 2.2], quiet=[-9, -1, 9, -1])
+    width, height, unit, below = 660, 400, 225, 200
+    scene = dict(DAWN, paper="#FEF8EC", view=[0, below - 36, unit], focus=[width / unit / 2 - .06, 2.2], quiet=[-9, -1, 9, -1])
     scene.update(cam=4.12, tip=99)
-    return paint(browser, width, height, scale, scene, ("Drag floe to Applications", 38), [268, height - 170, 124])
+    words = ("Drag floe to Applications", 38, width)
+    return paint(browser, 1000, height + below, scale, scene, words, [268, height + below - 170, 124])
 
 
 def side(browser, width, height):
     # The panel beside it is white, and the paper runs over into it.
     unit = height
     scene = dict(DAWN, paper="#FFFFFF", view=[0, 0, unit], focus=[width / unit * .40, width / unit * .62], quiet=[-9, -1, 9, -1])
-    scene.update(cam=STEP * 3.1, tip=99)
+    # The stroke runs dry before the picture ends.
+    scene.update(cam=STEP * 3.1, tip=STEP * 3.1 + width / unit - .03)
     return paint(browser, width, height, 1, scene)
 
 
 def corner(size):
     mark = Image.open(ROOT / "assets/floe-mark.png").convert("RGBA")
-    mark.thumbnail((round(size * .98), size), Image.Resampling.LANCZOS)
+    mark.thumbnail((round(size * .8), size), Image.Resampling.LANCZOS)
     tile = Image.new("RGB", (size, size), "white")
     tile.paste(mark, ((size - mark.width) // 2, (size - mark.height) // 2), mark)
     return tile
