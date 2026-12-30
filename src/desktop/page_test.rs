@@ -540,6 +540,8 @@ fn passkeys(tour: &mut Tour, other: &str) {
         .unwrap();
     check(tour, "the page in Safari", Passkey::Sent, &[&at_b]);
     comes_back(tour, id, &at_b);
+    led_there(tour, &at_b);
+    tour.shell.command(Command::Select(id)).unwrap();
     let private = format!("{other}/b?code=private");
     tour.go(&private);
     tour.run(6., |shell| {
@@ -578,6 +580,132 @@ fn passkeys(tour: &mut Tour, other: &str) {
     tour.failed += usize::from(!ok);
 }
 
+/// Cookies that WebKit wrote for localhost.
+fn jar() -> Vec<u8> {
+    let mut jar = include_bytes!("../../tests/fixtures/webkit.binarycookies").to_vec();
+    // The fixture has run out by now. Its cookies all end at the same moment.
+    let end = 1_798_749_076_f64 - 978_307_200.;
+    let later = (end + 1e9).to_le_bytes();
+    let mut renewed = 0;
+    for i in 0..jar.len() - 8 {
+        if jar[i..i + 8] == end.to_le_bytes() {
+            jar[i..i + 8].copy_from_slice(&later);
+            renewed += 1;
+        }
+    }
+    assert_eq!(renewed, 8);
+    jar
+}
+
+/// The same way, one screen at a time, for somebody who came from Settings.
+fn led_there(tour: &mut Tour, at: &str) {
+    use guide::{test::SAID, Ask};
+    use trip::test::{ASKED, CHOSEN, FOLDER};
+    let say = |tour: &mut Tour, name: &str, ok: bool| {
+        let said = SAID.with_borrow(|all| all.join(", "));
+        println!(
+            "{} {name}{}",
+            if ok { "PASS" } else { "FAIL" },
+            if ok {
+                String::new()
+            } else {
+                format!(": {said}")
+            }
+        );
+        tour.failed += usize::from(!ok);
+    };
+    let heard = || SAID.with_borrow(|all| all.last().cloned().unwrap_or_default());
+    let ask = |tour: &mut Tour, ask: Ask, want: &str| {
+        SAID.take();
+        tour.shell.command(Command::Guide(ask)).unwrap();
+        tour.run(6., |_| heard() == want);
+        tour.run(0.2, |_| false);
+        heard() == want
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("Cookies.binarycookies"), jar()).unwrap();
+    trip::test::forget();
+    FOLDER.set(Some(dir.path().into()));
+    CHOSEN.set(None);
+    let (asked, gone) = (ASKED.get(), platform::HANDED.with_borrow(Vec::len));
+    let handed = || platform::HANDED.with_borrow(Vec::len) - gone;
+    let tabs = |tour: &Tour| tour.shell.model.current().tabs.len();
+
+    SAID.take();
+    tour.shell
+        .command(Command::Guide(Ask::Open(at.into())))
+        .unwrap();
+    tour.run(0.5, |_| false);
+    let quiet = SAID.with_borrow(Vec::is_empty) && handed() == 0 && tour.shell.trip.is_none();
+    say(tour, "nothing starts the walk while no tour is open", quiet);
+
+    let before = tabs(tour);
+    tour.shell.command(Command::BringSignIns).unwrap();
+    let ok = ask(tour, Ask::Open("how to bake bread".into()), "unknown ");
+    say(
+        tour,
+        "words are no site",
+        ok && handed() == 0 && tabs(tour) == before,
+    );
+    let ok = ask(tour, Ask::Back, "stopped ") && ask(tour, Ask::Folder, "stopped ");
+    say(
+        tour,
+        "no step can be skipped",
+        ok && ASKED.get() == asked && tour.shell.trip.is_none(),
+    );
+    let ok = ask(tour, Ask::Open(at.into()), "open localhost");
+    let id = tour.shell.guide.as_ref().and_then(|g| g.waits());
+    say(
+        tour,
+        "Safari gets the site, and floe opens no page of its own for it",
+        ok && handed() == 1 && id.is_some_and(|id| !tour.shell.pages.contains_key(&id)),
+    );
+    let Some(id) = id else { return };
+    let ok = ask(tour, Ask::Back, "folder localhost");
+    say(
+        tour,
+        "the tour shows the picture before the dialog",
+        ok && ASKED.get() == asked,
+    );
+    let ok = ask(tour, Ask::Folder, "cancelled localhost");
+    say(tour, "a closed dialog", ok && ASKED.get() == asked + 1);
+    CHOSEN.set(Some("/tmp".into()));
+    let ok = ask(tour, Ask::Folder, "wrong localhost");
+    say(tour, "another folder", ok && ASKED.get() == asked + 2);
+    CHOSEN.set(Some(dir.path().into()));
+    let ok = ask(tour, Ask::Folder, "done localhost");
+    tour.run(6., |shell| {
+        shell.pages.get(&id).is_some_and(|p| !p.loading) && shell.model.current().active == id
+    });
+    let cookies =
+        "document.cookie.split('; ').filter(c => /^(plain|httponly|lax)=/.test(c)).sort().join()";
+    let there = tour.script(cookies);
+    say(
+        tour,
+        "the sign-in is in the tab that waited for it",
+        ok && ASKED.get() == asked + 3 && there == "\"lax=1,plain=1\"",
+    );
+    // The folder is open now. A second site needs no dialog, and a step back ends it.
+    let ok = ask(tour, Ask::Open(at.into()), "open localhost");
+    tour.shell.command(Command::Guide(Ask::Stop)).unwrap();
+    say(
+        tour,
+        "a step back calls it off",
+        ok && tour.shell.trip.is_none(),
+    );
+    let before = tabs(tour);
+    let ok = ask(tour, Ask::Open(at.into()), "open localhost");
+    tour.shell.guide_over().unwrap();
+    tour.shell.setup = false;
+    say(
+        tour,
+        "a tab that got no sign-in goes with the tour",
+        ok && tour.shell.trip.is_none() && tabs(tour) < before,
+    );
+    platform::HANDED.with_borrow_mut(|all| all.truncate(gone));
+    tour.shell.command(Command::Select(id)).unwrap();
+}
+
 /// From Safari to the tab, by the card that floats over Safari. The page is in
 /// Safari already. Its cookies are those that WebKit wrote for the fixture.
 fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
@@ -608,18 +736,7 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
     let cookies =
         "document.cookie.split('; ').filter(c => /^(plain|httponly|lax)=/.test(c)).sort().join()";
     let dir = tempfile::tempdir().unwrap();
-    let mut jar = include_bytes!("../../tests/fixtures/webkit.binarycookies").to_vec();
-    // The fixture has run out by now. Its cookies all end at the same moment.
-    let end = 1_798_749_076_f64 - 978_307_200.;
-    let later = (end + 1e9).to_le_bytes();
-    let mut renewed = 0;
-    for i in 0..jar.len() - 8 {
-        if jar[i..i + 8] == end.to_le_bytes() {
-            jar[i..i + 8].copy_from_slice(&later);
-            renewed += 1;
-        }
-    }
-    assert_eq!(renewed, 8);
+    let jar = jar();
     trip::test::forget();
     // Safari was opened again for this, because the card is older than that.
     tour.shell.departed(id, Passkey::Sent).unwrap();

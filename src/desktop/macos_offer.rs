@@ -1306,7 +1306,7 @@ fn the_offer_says_where_the_sign_in_goes() {
     let private = "https://github.com/login?code=private";
     assert!(line(Passkey::Offered, Unsupported, plain).contains("back to floe"));
     for now in [Passkey::Sent, Passkey::SentHome] {
-        assert!(line(now, Unsupported, private).contains("only github.com’s"));
+        assert!(line(now, Unsupported, private).contains("only your github.com sign-in"));
     }
     let stayed = words(Passkey::Offered, Unsupported, Some(&url(plain)), true);
     assert!(stayed.1.contains("stayed in Safari"));

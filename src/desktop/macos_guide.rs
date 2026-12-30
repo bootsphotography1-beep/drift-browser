@@ -35,6 +35,13 @@ pub struct Guide {
     tab: Option<TabId>,
 }
 
+#[cfg(test)]
+impl Guide {
+    pub fn waits(&self) -> Option<TabId> {
+        self.tab
+    }
+}
+
 impl Shell {
     pub(super) fn guided(&self) -> bool {
         self.guide.is_some()
@@ -110,6 +117,8 @@ impl Shell {
 
     pub(super) fn guide_says_of(&self, word: &str, site: &str) -> Result<()> {
         if self.guided() {
+            #[cfg(test)]
+            test::SAID.with_borrow_mut(|all| all.push(format!("{word} {site}")));
             self.chrome
                 .evaluate_script(&format!("window.safariGuide('{word}',{})", json!(site)))?;
         }
@@ -170,5 +179,13 @@ pub fn word(step: &trip::Step, right: bool) -> &'static str {
         Step::Haul(Haul::Cookies(all)) if all.is_empty() => "empty",
         Step::Haul(Haul::Cookies(_)) => "busy",
         Step::Landed(_) => "done",
+    }
+}
+
+#[cfg(test)]
+pub mod test {
+    thread_local! {
+        /// Everything the tour was told.
+        pub static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 }
