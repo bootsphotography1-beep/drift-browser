@@ -844,9 +844,18 @@ def the_walk_through_safari_goes_one_step_at_a_time(browser, html):
         picked = "tour.node.querySelectorAll('.which-site [aria-checked=true]').length"
         app.page.locator(".other input").focus()
         assert app.js(picked) == 1
+        # One was typed, and then another picked after all. That one stays too.
+        app.page.locator(".other input").fill("example.net")
+        app.js("tour.node.querySelector('.which-site [role=radio]').click()")
+        app.page.locator(".other input").focus()
+        assert app.js(picked) == 1
         # A site of their own.
         app.page.locator(".other input").fill("example.org")
         assert app.js("tour.node.querySelectorAll('.which-site [aria-checked=true]').length") == 0
+        # Of a whole address the pictures show the name only.
+        app.page.locator(".other input").fill("https://example.org/account?token=secret")
+        assert app.js("[...new Set([...tour.node.querySelectorAll('.where')].map(n => n.textContent))]") == ["example.org"]
+        app.page.locator(".other input").fill("example.org")
         app.page.keyboard.press("Enter")
         assert asked() == [{"open": "example.org"}] and app.js("tour.page") == "site", "it waits for the host"
         says("unknown")

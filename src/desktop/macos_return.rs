@@ -365,9 +365,16 @@ impl Shell {
             t.busy
                 .is_some_and(|b| now.saturating_duration_since(b) > PATIENCE)
         };
-        if let Some(no) = self.trip.as_ref().filter(|t| stuck(t)).map(Trip::no) {
-            // What still comes of it has the number of a trip that is over.
-            let _ = self.returned(no, Step::Haul(Haul::Nothing));
+        if let Some(id) = self.trip.as_ref().filter(|t| stuck(t)).map(|t| t.tab) {
+            // What still comes of it has the number of a trip that is over. Some of
+            // it may be there by now, so nobody is told that nothing was copied.
+            self.guide_minds();
+            let _ = self.guide_ends("unread");
+            let _ = self.end_trip(id);
+            let _ = self.tell(
+                "That took too long. Look at the site again, or use a password or a code here.",
+                10_000,
+            );
         }
         let over = |t: &mut Trip| t.back.is_none() && t.until <= now;
         if let Some(trip) = self.trip.take_if(over) {
@@ -395,12 +402,14 @@ impl Shell {
     /// macOS has opened Safari for the trip with this number, or not. The number is
     /// zero where the site cannot come back.
     pub(super) fn departed(&mut self, id: TabId, no: u64, now: Passkey) -> Result<()> {
-        // An answer for a trip that another one has replaced since.
-        if (self.trip.as_ref()).is_some_and(|t| t.tab == id && t.no != no) {
+        // An answer for a trip that is over, or that another one has replaced since.
+        let its = self.trip.as_ref().map(|t| t.no);
+        let late = no != 0 && its != Some(no);
+        if late && (now == Passkey::Failed || self.trip.as_ref().is_some_and(|t| t.tab == id)) {
             return Ok(());
         }
         if now == Passkey::Failed {
-            if self.guide_leads() && self.trip.as_ref().is_some_and(|t| t.no == no) {
+            if self.guide_leads() && its == Some(no) {
                 self.guide_ends("failed")?;
             }
             self.end_trip(id)?;
@@ -517,10 +526,11 @@ impl Shell {
             .and_then(|()| self.take_step(id, &site, no, step))
             .is_err()
         {
-            // Whatever it was, nobody is left waiting for it.
+            // Whatever it was, nobody is left waiting for it. A sign-in that is here
+            // is here, also if the page could not be loaded again.
             self.guide_lets_go();
             self.end_trip(id)?;
-            return self.guide_says_of("unread", &site);
+            return self.guide_says_of(if word == "done" { word } else { "unread" }, &site);
         }
         // A trip that ended on the way has been called off already.
         if last || self.guide_leads() {

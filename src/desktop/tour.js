@@ -778,8 +778,8 @@ const tour = (() => {
       showSites();
       label();
     };
-    // Whoever only passes through the empty field keeps the site that is picked.
-    field.onfocus = () => field.value.trim() && taken();
+    // Whoever only passes through the field keeps the site that is picked.
+    field.onclick = () => field.value.trim() && taken();
     field.oninput = () => {
       told("site", "");
       taken();
@@ -824,8 +824,12 @@ const tour = (() => {
     dress();
   }
   // The pictures show the site that it is about.
-  function dress(name = site || typed || "example.com") {
-    for (const n of node.querySelectorAll(".where")) n.textContent = on("signin") ? "example.com" : name;
+  let visited = ""; // the site that Safari has, as the host calls it
+  function dress() {
+    // Of an address only the name of the site, whatever else was pasted with it.
+    const typed_ = typed.replace(/^\w+:\/\//, "").split(/[/?#]/)[0].split("@").at(-1),
+      name = on("signin") ? "" : (!on("site") && visited) || site || typed_;
+    for (const n of node.querySelectorAll(".where")) n.textContent = name || "example.com";
   }
   function peek(yes) {
     if (node.classList.contains("peeking") === yes) return;
@@ -872,7 +876,8 @@ const tour = (() => {
       };
     if (now === "open") {
       walk = "away";
-      dress(name || undefined);
+      visited = name;
+      dress();
       told("back", "");
       if (here === "site") go("back");
     } else if (now === "unknown") {
@@ -1049,7 +1054,7 @@ const tour = (() => {
     at = 0;
     source = -1;
     brought = asked = null;
-    demo = walk = site = typed = "";
+    demo = walk = site = typed = visited = "";
     way = "now";
     came = [];
     hang();

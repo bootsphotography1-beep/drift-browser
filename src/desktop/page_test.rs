@@ -724,6 +724,14 @@ fn led_there(tour: &mut Tour, at: &str) {
         "the tour hears of it when the tab is gone",
         heard() == "stopped " && tour.shell.trip.is_none(),
     );
+    // Called off before macOS answers that Safari did not open.
+    let state = tour.shell.pages.get(&id).map(|p| p.passkey);
+    tour.shell.departed(id, no, Passkey::Failed).unwrap();
+    say(
+        tour,
+        "a failure of a trip that is over is not shown",
+        tour.shell.pages.get(&id).map(|p| p.passkey) == state && state != Some(Passkey::Failed),
+    );
     // In the whole tour nothing has begun yet when the first site is asked for.
     tour.shell.guide_over().unwrap();
     let before = tabs(tour);
