@@ -91,8 +91,12 @@ class Windows:
         print("PASS" if got == want else "FAIL", name, "" if got == want else f"-> {got!r}, not {want!r}", flush=True)
 
     def go(self, path, title, at=None):
-        self.app.js("send({go:" + json.dumps((at or source) + path) + "})")
-        self.app.check(f"active().title==={json.dumps(title)} && !active().loading")
+        url = json.dumps((at or source) + path)
+        self.app.js("send({go:" + url + "})")
+        try:
+            self.app.check(f"active().url==={url} && active().title==={json.dumps(title)} && !active().loading")
+        except TimeoutError as error:
+            raise TimeoutError(self.app.js("JSON.stringify([state.active,state.tabs])")) from error
 
     def page(self, at=None):
         view = self.Beside(self.app, lambda p: p["url"].startswith(at or source))
