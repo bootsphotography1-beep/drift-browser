@@ -19,7 +19,7 @@ function boxForm(item, close) {
     <div class="hues" role="radiogroup" aria-label="Color">${Object.keys(COLORS)
       .map((c) => `<button type="button" role="radio" data-hue="${c}" aria-label="${c}" title="${c}">${dab(`var(--box-${c})`)}${I.check}</button>`)
       .join("")}</div>
-    <p>Tabs and sign-ins stay separate.</p>
+    <p role="alert"></p>
     <div class="acts"><button type="button" class="erase">Delete</button><button type="button" class="cancel">Cancel</button><button class="save"></button></div></form>`);
   const one = (s) => form.querySelector(s),
     [who, input, hues, note, erase, save] = [".who .ic", "input", ".hues", "p", ".erase", ".save"].map(one);
@@ -60,7 +60,7 @@ function boxForm(item, close) {
   erase.onclick = () => {
     erasing = true;
     form.classList.add("erasing");
-    note.textContent = `Delete “${name}”? This closes its tabs and erases its sign-ins and site data.`;
+    note.textContent = `Delete “${name}”? This closes its tabs and erases its sign-ins, site data, imported history and saved passwords.`;
     save.textContent = "Delete container";
     save.disabled = false;
     sharpen(note);
@@ -77,6 +77,13 @@ function boxForm(item, close) {
 }
 
 /* ---------- the menu ---------- */
+// What lies under an open slab goes a little out of focus and away.
+const hushed = {};
+function hush(who, t) {
+  hushed[who] = t;
+  const most = Math.max(...Object.values(hushed));
+  put($("scroll"), { filter: most ? `blur(${(2.4 * most).toFixed(2)}px)` : "", opacity: 1 - 0.5 * most });
+}
 /* The panel is cut to the label it came from and opens from there, so there is
    never a second surface that appears out of nowhere. "New container" does the
    same inside the panel: its row travels to the top and the form unfolds below. */
@@ -105,11 +112,14 @@ const containers = (() => {
     const v = p.value,
       f = morph.value,
       t = clamp(v),
+      // The row sits inside six pixels of padding and a one-pixel border.
+      radius = mix(8, 8 + PAD + 1, t).toFixed(1) + "px",
       tall = mix(size.list, size.form, f),
       full = Math.max(size.list, size.form);
     put(n, { visibility: v > 0.004 ? "visible" : "hidden" });
     if (v <= 0.004) {
-      if (!floating) put($("scroll"), { filter: "", opacity: 1 });
+      if (!floating) hush("boxes", 0);
+      else if (state?.menu && !state.menu.about && !state.menu.downloads) underlay(0, 0, 0, 0, 0, 0);
       return;
     }
     const cut = [
@@ -118,18 +128,21 @@ const containers = (() => {
       full - mix(from.y + from.h, tall, t),
       mix(from.x, 0, t),
     ];
-    // What lies under the slab goes a little out of focus and away.
-    if (!floating) put($("scroll"), { filter: t ? `blur(${(2.4 * t).toFixed(2)}px)` : "", opacity: 1 - 0.5 * t });
+    if (!floating) hush("boxes", t);
     put(slab, {
       transform: at2(cut[3], cut[0]),
       width: Math.max(0, size.w - cut[1] - cut[3]) + "px",
       height: Math.max(0, full - cut[0] - cut[2]) + "px",
-      borderRadius: mix(8, 14, t).toFixed(1) + "px",
+      borderRadius: radius,
     });
+    if (floating) {
+      const w = size.w - cut[1] - cut[3], h = full - cut[0] - cut[2];
+      underlay(6 + cut[3], 2 + cut[0], Math.max(0, w), Math.max(0, h), parseFloat(radius), clamp(reduced() ? t : t * 6));
+    }
     slab.style.setProperty("--on", reduced() ? t : clamp(t * 6).toFixed(3));
     put(panel, {
       height: full + "px",
-      clipPath: `inset(${cut.map((c) => Math.max(0, c).toFixed(2) + "px").join(" ")} round ${mix(8, 14, t).toFixed(1)}px)`,
+      clipPath: `inset(${cut.map((c) => Math.max(0, c).toFixed(2) + "px").join(" ")} round ${radius})`,
       opacity: reduced() ? t : clamp(t * 6),
     });
     // The name travels between the label and its row. It is never there twice.
@@ -352,6 +365,7 @@ function openTopMenu(create = false) {
 window.editContainer = () => {
   if (!state.containers) return;
   if (views.some((v) => v.kind === "settings" && !v.leaving)) {
+    settingsPart("boxes");
     const row = settings.querySelector('[data-box=""]');
     openRow(row, true);
   } else if (TOP()) openTopMenu(true);
@@ -370,10 +384,34 @@ const UNITS = 1000;
 let plates = [],
   asked = null, // a container this window switched to, until the host confirms it
   held = false; // fingers are on it
-const swipe = S(0, () => {
-  tabDirty = true;
-  drawLater();
-});
+const swipe = (() => {
+  const draw = () => {
+      tabDirty = true;
+      drawLater();
+    },
+    spring = S(0, draw), // carries the speed of the fingers on
+    curve = floeCurve.make(0, draw); // a step from rest: slow in, slow out
+  let now = spring;
+  return {
+    get value() { return now.value; },
+    get target() { return now.target; },
+    get velocity() { return now === curve ? +curve.moving : spring.velocity; },
+    set(v) {
+      curve.set(v);
+      spring.set(v);
+      now = spring;
+    },
+    to(v, token, speed) {
+      if (now === curve ? speed === undefined : token === "pane" && still(spring)) {
+        if (now !== curve) curve.set(spring.value);
+        now = curve;
+        return curve.to(v, floeCurve.MS.page);
+      }
+      if (now === curve) this.set(curve.value);
+      return spring.to(v, token, speed);
+    },
+  };
+})();
 const boxAt = () => state.spaces.findIndex((s) => s[0] === state.current);
 const last = () => state.spaces.length - 1;
 const pitch = () => clamp(200 / Math.max(1, last()), 16, 30);
@@ -432,7 +470,7 @@ function goTo(i, speed) {
     id = state.spaces[to][0];
   // Nothing beyond the ends. A key press there nudges the strip and lets go.
   if (to !== i && speed === undefined) speed = Math.sign(i - to) * 1600;
-  swipe.to(to * UNITS, speed === undefined ? "pane" : "snap", speed);
+  if (across()) swipe.to(to * UNITS, speed === undefined ? "pane" : "snap", speed);
   if (id !== (asked ?? state.current)) {
     asked = id;
     send({ workspace: id });
@@ -463,7 +501,13 @@ function syncDock(first) {
 
 /* ---------- swiping ---------- */
 // The strip follows the fingers one to one and gives way softly past the ends.
-let raw = 0;
+let raw = 0,
+  origin = 0; // where the strip was when the fingers took it, maybe on its way
+function take() {
+  held = true;
+  raw = origin = swipe.value;
+  measureTabs();
+}
 function pull(d) {
   raw += d;
   const end = last() * UNITS,
@@ -472,22 +516,34 @@ function pull(d) {
 }
 function letGo(from, speed) {
   held = false;
-  const far = raw - from * UNITS,
+  const far = raw - origin,
     flick = Math.abs(speed) > 700 && Math.sign(speed) === Math.sign(far),
     step = Math.abs(far) > 420 ? Math.round(far / UNITS) || Math.sign(far) : flick || Math.abs(far) > 200 ? Math.sign(far) : 0,
-    to = clamp(from + step, 0, last());
+    to = clamp(from + step, 0, last()),
+    rest = to * UNITS - raw;
+  // `snap` passes its goal when it arrives faster than 22 times what is left.
+  // Between containers that would show as a bounce.
+  if (rest && Math.sign(speed) === Math.sign(rest)) speed = Math.sign(rest) * Math.min(Math.abs(speed), Math.abs(rest) * 22);
   goTo(to, clamp(speed, -6000, 6000));
+  return step;
 }
-const wheel = { on: false, spent: false, from: 0, peak: 0, was: 0, speed: 0, t: 0, idle: 0 };
+const wheel = { on: false, spent: false, from: 0, peak: 0, top: 0, low: 0, since: 0, size: 0, speed: 0, t: 0, idle: 0 };
 function wheelEnd() {
   clearTimeout(wheel.idle);
   if (wheel.on) {
     wheel.on = false;
-    letGo(wheel.from, wheel.speed);
+    // Without a step the fingers may only have paused, and what comes counts.
+    if (letGo(wheel.from, wheel.speed)) spend();
   }
 }
+// This stroke has switched. What is left of it is only momentum.
+function spend() {
+  Object.assign(wheel, { spent: true, top: wheel.peak, low: wheel.size, since: wheel.t });
+  wheel.idle = setTimeout(() => (wheel.spent = false), 600);
+}
 function onWheel(e) {
-  if (last() < 1 || drag) return;
+  if (state.mac && (e.deltaX || e.deltaMode === 0)) return; // AppKit owns precise horizontal gestures.
+  if (last() < 1 || drag || naming) return;
   const upright = Math.abs(e.deltaY) > Math.abs(e.deltaX) && !e.shiftKey,
     d = upright ? 0 : e.deltaX || e.deltaY;
   if (upright) {
@@ -509,37 +565,61 @@ function onWheel(e) {
   clearTimeout(wheel.idle);
   // What is left of a flick after it has switched is only momentum.
   if (wheel.spent) {
-    const again = size > wheel.was * 1.7 + 6;
-    wheel.was = size;
-    wheel.idle = setTimeout(() => (wheel.spent = false), 110);
+    // It may still grow for a while, and a busy page gets it with gaps. A new
+    // stroke picks up again after the last had clearly faded, and not right
+    // away. After a gap it only has to be more than what was left.
+    wheel.top = Math.max(wheel.top, size);
+    const { top, low } = wheel,
+      again =
+        now - wheel.t > 85
+          ? size > low + 2 || size >= top * 0.5
+          : low < top * 0.5 && now - wheel.since > 180 && size > low * 1.7 + 6;
+    wheel.low = Math.min(low, size);
+    wheel.t = now;
+    wheel.idle = setTimeout(() => (wheel.spent = false), 600);
     if (!again) return;
     clearTimeout(wheel.idle);
     wheel.spent = false;
   }
   if (!wheel.on) {
     Object.assign(wheel, { on: true, from: clamp(Math.round(swipe.target / UNITS), 0, last()), peak: 0, speed: 0, t: now - 16 });
-    held = true;
-    raw = swipe.value;
-    measureTabs();
+    take();
   }
   const units = (d / Math.max(240, strip.parentNode.clientWidth)) * UNITS,
     dt = Math.max(4, now - wheel.t);
   wheel.speed = mix(wheel.speed, (units / dt) * 1000, 0.4);
   wheel.t = now;
+  wheel.size = size;
   wheel.peak = Math.max(wheel.peak, size);
   pull(units);
-  const far = Math.abs(raw - wheel.from * UNITS);
+  const far = Math.abs(raw - origin);
   // The fingers have left, or the next container already fills most of the bar.
   if ((size < wheel.peak * 0.55 && far > 40) || far > 620) {
     wheel.on = false;
-    wheel.spent = true;
-    wheel.was = size;
-    wheel.idle = setTimeout(() => (wheel.spent = false), 110);
+    spend();
     letGo(wheel.from, wheel.speed);
   } else wheel.idle = setTimeout(wheelEnd, 90);
 }
 // Only the top bar swipes. The list at the side scrolls without waiting for this.
 const swipes = (on) => (on ? sidebar.addEventListener : sidebar.removeEventListener).call(sidebar, "wheel", onWheel, { passive: false });
+
+/* One finished stroke on a Mac trackpad. The host leaves momentum out. No hand
+   makes two strokes within STROKE ms, so a second one there is an echo. At the
+   side nothing moves until the host has switched: `renderTabs` then slides both
+   lists at once. */
+const STROKE = 120;
+let stroke = -Infinity;
+window.containerStep = (step) => {
+  if (!state || state.setup || state.menu || containers.on || menus.on || naming || tileDrag || mode || drag || held || last() < 1) return;
+  const now = performance.now();
+  if (now - stroke < STROKE) return;
+  // A quick second stroke counts from where the first one is going.
+  const going = state.spaces.findIndex((s) => s[0] === asked),
+    next = (going < 0 ? boxAt() : going) + step;
+  if (next < 0 || next > last()) return;
+  stroke = now;
+  goTo(next);
+};
 // With a mouse or a finger, the highlight itself can be dragged.
 let grab = null;
 dock.onpointerdown = (e) => {
@@ -551,11 +631,10 @@ dock.onpointermove = (e) => {
   const dx = e.clientX - grab.x;
   if (!grab.moved) {
     if (Math.abs(dx) < 5) return;
-    grab.moved = held = true;
+    grab.moved = true;
     grab.last = e.clientX;
-    raw = swipe.value;
+    take();
     dock.setPointerCapture(e.pointerId);
-    measureTabs();
   }
   pull(((e.clientX - grab.last) / Math.max(24, pitch() * 1.6)) * UNITS);
   grab.last = e.clientX;
@@ -627,7 +706,8 @@ function clearStrips() {
   strips.clear();
 }
 
-let currentSpaces = "";
+let currentSpaces = "",
+  marked = "";
 function showContainers(first) {
   const item = state.spaces.find((s) => s[0] === state.current);
   root.style.setProperty("--container", `var(--box-${item[2]})`);
@@ -638,16 +718,20 @@ function showContainers(first) {
   const named = currentSpaces && space.textContent !== item[1];
   currentSpaces = key;
   space.innerHTML = dab("var(--container)") + text("span", item[1]).outerHTML + I.chev;
-  $("marks").replaceChildren(
-    ...state.spaces.map(([id, name, color]) => {
-      const b = button(name, () => send({ workspace: id }));
-      b.style.setProperty("--dot", `var(--box-${color})`);
-      b.setAttribute("aria-pressed", id === state.current);
-      return b;
-    }),
-  );
+  // The dots stay, so the long one can shrink while the next one grows.
+  const spaces = JSON.stringify(state.spaces.map((s) => s.slice(0, 3)));
+  if (spaces !== marked) {
+    marked = spaces;
+    $("marks").replaceChildren(
+      ...state.spaces.map(([id, name, color]) => {
+        const b = button(name, () => send({ workspace: id }));
+        b.style.setProperty("--dot", `var(--box-${color})`);
+        return b;
+      }),
+    );
+  }
+  state.spaces.forEach(([id], i) => $("marks").children[i].setAttribute("aria-pressed", id === state.current));
   space.title = "Container, " + item[1];
   space.setAttribute("aria-label", space.title);
-  space.disabled = state.detached;
   if (named) sharpen(space.querySelector("span"), 1);
 }

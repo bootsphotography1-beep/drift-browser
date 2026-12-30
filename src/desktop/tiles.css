@@ -1,0 +1,56 @@
+/* ---------- the three dots of a pane ---------- */
+/* They lie in a row of their own above the page, because a native page covers
+   whatever is drawn under it. At rest they are barely there. */
+.knob { position: absolute; left: 0; top: 0; z-index: 2; display: flex; align-items: center; justify-content: center; gap: 4px; width: 48px; height: 17px; border-radius: 8px; color: var(--ink); touch-action: none; cursor: grab; transition: gap .24s var(--s) }
+.knob:active { transform: none; cursor: grabbing }
+.knob i { width: 4px; height: 4px; border-radius: 2px; background: currentColor; opacity: .26; transition: opacity .24s var(--s), background-color .24s var(--s) }
+.knob:is(:hover, :focus-visible, .held) { gap: 6px }
+.knob:is(:hover, :focus-visible) i { opacity: .8 }
+.knob.held i { opacity: 1; background: var(--accent) }
+.knob:focus-visible { outline-offset: -2px }
+.knob.pressed { outline: 0 }
+.tiling, .tiling * { cursor: grabbing !important }
+.divider { transition: opacity .2s var(--s) }
+.tiling .divider { opacity: 0; pointer-events: none }
+/* The sheet of glass a page leaves while it is carried. */
+.aim { position: absolute; inset: 0; z-index: 2; isolation: isolate; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 16px; border-radius: inherit; color: var(--ink); pointer-events: none }
+.aim .ice { --tint: color-mix(in srgb, color-mix(in srgb, var(--raised), var(--accent) 12%) calc(66% + var(--tint-shift)), transparent); --fog: 22px }
+.aim > :not(.ice) { opacity: var(--on, 0) }
+.aim b { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--fw-on) 16px/24px var(--fu) }
+.aim .mark { flex: 0 0 20px; width: 20px; height: 20px }
+.aim .mark :is(img, svg) { width: 20px !important; height: 20px }
+
+/* ---------- folders in the list ---------- */
+.folder { position: absolute; top: 0; left: 0; height: 36px }
+.fold { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border-radius: 8px; text-align: left; outline-offset: -2px; font: var(--fw) 14px/20px var(--fu); transition: background-color .14s var(--s) }
+.fold:active { transform: none }
+.fold .mark { flex: 0 0 16px; width: 16px; height: 16px }
+.fold .label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--secondary) }
+.fold .count { flex: none; font: var(--fw) 12px/16px var(--fu); font-variant-numeric: tabular-nums; color: var(--secondary) }
+.folder .hint { position: absolute; left: 36px; right: 8px; top: 38px; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--fw) 12px/24px var(--fu); color: var(--secondary); pointer-events: none }
+.folder.aimed .fold { background: var(--selected) }
+.folder.aimed :is(.label, .mark) { color: var(--accent) }
+.folder.naming .label { visibility: hidden }
+.rename { position: absolute; left: 32px; right: 4px; top: 4px; height: 28px; padding: 0 4px; min-width: 0; border-radius: 6px; outline: 0; background: var(--raised); box-shadow: 0 0 0 2px var(--focus); font: var(--fw) 14px/20px var(--fu); color: var(--ink); -webkit-user-select: text; user-select: text }
+.top .fold .count, .top .folder .hint { display: none }
+.top .rename { left: 30px }
+
+/* ---------- menus that grow out of what they are about ---------- */
+.pick .ls { outline: 0 }
+.pick .o { cursor: default }
+.pick .o > svg { width: 16px; height: 16px; flex: none; color: var(--secondary) }
+.pick .o > span { flex: 1; min-width: 0 }
+.pick .o.apart { margin-top: 9px }
+.pick .o.apart::before { content: ""; position: absolute; left: 10px; right: 10px; top: -5px; height: 1px; background: var(--stroke) }
+
+/* ---------- a page on its way ---------- */
+.skel.bare .sk { display: none }
+.skel.soft { animation: paper .2s var(--s) .22s backwards }
+.skel.stay { animation: none; opacity: 0 }
+@keyframes paper { from { opacity: 0 } }
+@media (hover: hover) and (pointer: fine) {
+  .fold:hover { background: var(--hover) }
+}
+@media (prefers-reduced-motion: reduce) {
+  .knob, .knob i { transition: none }
+}

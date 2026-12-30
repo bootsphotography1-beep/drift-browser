@@ -15,6 +15,10 @@
   color: var(--ink);
   font-synthesis: none;
 }
+body.mac {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
 * {
   box-sizing: border-box;
 }
@@ -201,28 +205,8 @@ svg {
   transition-duration: var(--spring-ink-ms);
   transition-timing-function: var(--spring-ink);
 }
-.inking * {
-  transition: transform var(--spring-press-ms) var(--spring-press) !important;
-}
-.wm {
-  position: relative;
-  aspect-ratio: 412/182;
-}
-.wm svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  fill: var(--wordmark);
-  mask-repeat: no-repeat;
-  mask-size: 300% 140%;
-}
-.wm .out {
-  mask-image: linear-gradient(90deg, transparent 42%, #000 56%);
-}
-.wm .in {
-  mask-image: linear-gradient(90deg, #000 44%, transparent 58%);
+:root.inking:has(body.setting-up) {
+  transition-duration: 0ms;
 }
 /* onboarding */
 .stage {
@@ -237,18 +221,6 @@ svg {
   justify-items: center;
   overflow: hidden auto;
   scrollbar-width: none;
-}
-.beat {
-  /* Placed by the journey in screens.js. A layer of its own is drawn once and
-     then only moved. */
-  will-change: transform, opacity;
-  grid-area: 1/1;
-  width: min(560px, calc(100% - 48px));
-  pointer-events: none;
-  visibility: hidden;
-}
-.beat.cur {
-  pointer-events: auto;
 }
 h1,
 .disp {

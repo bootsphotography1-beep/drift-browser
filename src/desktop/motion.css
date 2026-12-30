@@ -33,6 +33,7 @@
   --spring-release-ms: 253ms;
   --spring-snap: linear(0, 0.0504, 0.1564, 0.2809, 0.4041, 0.516, 0.6129, 0.694, 0.7603, 0.8137, 0.8561, 0.8914, 0.9169, 0.9367, 0.9519, 0.9635, 0.9724, 0.9792, 0.9843, 0.9882, 0.9911, 0.9934, 1);
   --spring-snap-ms: 331ms;
-  --spring-drop: linear(0, 0.0428, 0.1391, 0.2599, 0.3863, 0.5065, 0.6143, 0.7066, 0.7829, 0.8442, 0.8919, 0.9282, 0.955, 0.9741, 0.9874, 0.9962, 1.0016, 1.0047, 1.0062, 1.0067, 1.0064, 1.0058, 1);
-  --spring-drop-ms: 330ms;
 }
+
+/* The old words of a line that has just changed. See reword() in motion.js. */
+.ghosted { position: absolute !important; margin: 0 !important; pointer-events: none; white-space: nowrap }

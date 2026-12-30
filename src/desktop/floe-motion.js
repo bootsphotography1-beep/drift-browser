@@ -20,13 +20,11 @@ const floeMotion = (() => {
     wash:      { kind: "glide",  k: 60, z: 0.75 },
     write:     { kind: "glide",  k: 26, z: 0.75 },
     dive:      { kind: "glide",  k: 4.4, z: 0.75 },
-    gust:      { kind: "glide",  k: 5, z: 0.75 },
     arrive:    { kind: "glide",  k: 90, z: 0.75 },
     brush:     { kind: "glide",  k: 70, z: 0.75 },
     press:     { kind: "settle", k: 2400, z: 1 },
     release:   { kind: "settle", k: 900,  z: 1 },
     snap:      { kind: "settle", k: 520,  z: 1 },
-    drop:      { kind: "settle", k: 420,  z: 0.84 },
   };
   for (const t of Object.values(TOKENS)) { t.m = 1; t.c = 2 * t.z * Math.sqrt(t.k * t.m); t.lead = 2 * Math.sqrt(t.k * t.m); }
   const H = 1 / 1000;                                 // fixed physics step; coarser steps visibly over-damp the stiff springs

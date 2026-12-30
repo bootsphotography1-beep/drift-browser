@@ -8,7 +8,7 @@ The Rust/Tao browser uses the original first-run film and an editable onboarding
 
 The 256 px sidebar gives the page 248 px back when hidden. An 8 px target remains. A peek leaves the viewport at its expanded width. The sidebar uses cubic-bezier(.65,0,.35,1) and keeps the current position on reversal. Blank tabs request just the selected WebP from the host. The CSS background fades for 480 ms and releases its image. A native sibling page can cover that fade as soon as it is ready.
 
-The local icon table matches the approved Prototype C file byte-for-byte. SHA-256 was `4CD606CB6344661B6E895B97950579796EBC82BFA0261B213BE56956BA3E1443`. The supplied reference credits Laris Lite by Thestudios, Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), for 15 Lucide icons and the measurements. The split and maximize outlines are Lucide columns-2 and square. See [license](assets/LUCIDE-LICENSE.txt).
+At the time, the local icon table matched the approved Prototype C file byte-for-byte. Icons have been added since. SHA-256 was `4CD606CB6344661B6E895B97950579796EBC82BFA0261B213BE56956BA3E1443`. The supplied reference credits Laris Lite by Thestudios, Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), for 15 Lucide icons and the measurements. The split and maximize outlines are Lucide columns-2 and square. See [license](assets/LUCIDE-LICENSE.txt).
 
 ## Windows release results
 
@@ -457,3 +457,327 @@ Windows GNU release, fresh WebView2 profiles, 1220 by 800, loopback fixture. Tim
 Summed RSS double-counts shared pages. A second run recorded setup 12.55 / 39.4 / 342.2 and a 125.3 ms handoff maximum. Large spikes remain. An earlier candidate measured setup 7.0 / 8.4 / 31.2. The baseline completed ten stress rounds with peak sampled host / tree RSS 26.27 / 880.58 MiB. The final build closed 96 blank and 18 native tabs through round six, with host / tree RSS 25.06 / 596.11 MiB at that checkpoint. The seventh round timed out waiting for a local page. No long-soak or leak-free claim.
 
 Formatting, Clippy with warnings denied, 74 library and 9 binary tests, and Ruff passed. Five concurrent suites passed together before the last setup refinements. The final release passed standalone setup and handoff. Parallel reruns under heavy load had startup, navigation, film and swipe failures. The ink check passed in both parallel reruns. It now waits for expansion and verifies the exact Bengara hit target and persisted choice. Further Windows testing stopped at Fin's request. Mac installation evidence is recorded separately.
+
+## Solid borders and native tiling, 27 December 2026
+
+Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `7377ffc`
+
+- Borders use the `--stroke` tokens. Their opacity follows Glass Clarity: as clear as before at 0, halfway at 50, opaque and one pixel wide at 100 and on solid paper.
+- The Wield integration is gone, with the separate windows that existed only for it. Split View always tiles inside the window. New: ⌘/Ctrl + D, a split button on each tab's row, "Split with …" in the palette, taking out one pane, a visible grip and a focus ring. The old ring never showed around web pages.
+- Tiles and dividers move on cubic-bezier(.65,0,.35,1). A dropped tab no longer carries the speed of the pointer.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (71 + 11 on Windows, 71 + 13 on macOS 27). `--setup`, `--handoff`, `--icons`, `--stores`, `--ui`, `--craft`, `--lifecycle` and the new `--borders` and `--tiling` pass on the Windows release build.
+
+Dragging the clarity slider got slower, because the borders now repaint too: median frame 7.8 to 12.1 ms against 7.0 to 9.5 ms at `7377ffc`, p95 14.6 to 16.0 ms against 10.5 to 11.8 ms.
+
+Not checked: ⌘/Ctrl + D through a physical keyboard, dragging a tab onto the page in this pass, screen readers, screens above 100% scaling, the live Google suite and the memory soak.
+
+## Time of day and the Frosted search bar, 27 December 2026
+
+Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `cdebbcb`
+
+- **Band in the search bar.** The frost under the field was masked to fade over 22 px from each edge. The field is 62 px high, so only a strip of about 18 px had full frost, and at Frosted that strip was nearly opaque. The frost now fills the field without a mask. The spread between the brightest and darkest row, light at 0 / 50 / 100, was 14 / 48 / 64 and is 6 / 4 / 2. Dark was 14 / 48 / 63 and is 3 / 3 / 4.
+- **Time of day.** The landscape follows the local clock through dawn, morning, afternoon, golden hour, dusk and night, eased in between. Clouds, trees, petals, birds, fireflies, stars and the light on the water move. The headline does not.
+
+`cargo fmt --check`, clippy with `-D warnings` and 78 + 11 tests pass on Windows. `--setup`, `--handoff`, `--icons`, `--stores`, `--ui`, `--craft`, `--lifecycle`, `--borders`, `--tiling` and the new `--scenery` pass on the release build.
+
+| Windows, against `cdebbcb` | Before | Now |
+| --- | ---: | ---: |
+| Release executable, bytes | 2,438,656 | 2,785,792 |
+| Idle new tab, CPU % of one core, all processes | 107 to 122 | 43 to 78 |
+| Idle new tab, GPU % | 1.9 to 3.0 | 1.2 to 1.9 |
+| New tab, tree private, MiB (3 runs) | about 285 | about 334 |
+| After moving to a web page, tree private, MiB (3 runs) | about 341 | about 380 |
+| Clarity drag median / p95 / max, ms (1 run) | 13.0 / 16.7 / 36.4 | 15.9 / 27.7 / 46.6 |
+| First blank handoff p95, ms (2 runs) | 20.6, 20.0 | 27.2, 31.8 |
+| Setup page turn max, ms (2 runs) | 63.8, 55.7 | 159.6, 186.9 |
+| Median CDP ready, ms (3 starts) | 1148.73 | 1118.39 |
+
+The new background costs about 49 MiB on a new tab and 39 MiB after leaving it, mostly in the GPU process. CPU was measured on the release build just before a last change to how its canvases are drawn, and memory on a debug build after it. Dragging the clarity slider, the first handoff and the worst setup page turn are slower than before.
+
+Not checked: screens above 100% scaling, screen readers, a real clock running through a whole day, the live Google suite and the memory soak.
+
+## Four macOS findings, 27 December 2026
+
+Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `85d416c`
+
+- **Pink line on closing a tab.** A CSS blur that changes every frame makes WebKit leave a magenta strip along the blurred row: 6 of 60 captured frames at `85d416c`. The pink landscape also showed through the gutter while it faded. macOS now animates only opacity and position there. Frames with such a blur, same script: 109 before, 0 now.
+- **Glass.** On macOS 27 every `NSVisualEffectView` material came out flat gray in a capture, with floe's own tint removed. `NSGlassEffectView` showed the blurred desktop. It now lies under the window, the peeking sidebar, the palette and the container menu, with vibrancy as the fallback before macOS 26. The tints over it follow Glass Clarity.
+- **Setup text.** 10 words or lines appeared or left within one frame on the Mac. Now 0. `--setup` checks this from now on.
+- **Page frame.** A single web page reaches the window's edges. It used to be resized abruptly once the sidebar had stopped (1204 to 956 px). It now takes its final size once, at the start, under a picture of the old layout that dissolves with the slide. Switching containers cross-fades.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (78 + 12 on Windows, 78 + 16 on macOS 27). `--setup`, `--handoff`, `--icons`, `--stores`, `--ui`, `--craft`, `--lifecycle`, `--borders`, `--tiling`, `--scenery` and `--google` pass on the Windows release build. The first `--setup` run failed on the new check's own frame timing. After that was corrected it passed three times.
+
+Not checked: the finished build on the Mac's real screen, which was locked. Its glass was judged from floe's web views drawn over colors captured from the system's glass, and the pink line from the blur count, not from new captures. Also not checked: macOS before 26, reduced transparency, a physical trackpad and VoiceOver.
+
+## Sign-in popups, 27 December 2026
+
+Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `36202d8`
+
+"Sign in with Google" and "Sign in with Apple" did nothing because every page refused `window.open()`. Popups now open as described in `docs/architecture.md`.
+
+On both systems, in Personal and in a container, a page signs in with a page on another host: the popup has an opener and the container's cookie, its message arrives from the right window and origin, `window.close()` closes it and the page sees `popup.closed`. Also covered: an address set after opening, no size, closing by hand, closing the tab, a plain link, and no window without a click. On the Mac this also checks the store, the user agent, Command + W and that the closed view is released.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (78 + 15 on Windows, 78 + 19 on macOS 27). All 12 UI suites pass on the Windows release build. `tools/macos-popups.sh` passed three times on macOS 27, once with `live`: Google showed its sign-in form without `disallowed_useragent`, and Apple's sign-in page loaded.
+
+Not checked: signing in with a real account, a real site's "Sign in with Apple" button, passkeys and security keys, popups on the Mac's real screen (it was locked), several screens and full screen.
+
+## Setup, splits, edit keys and passkeys on the Mac, 27 December 2026
+
+Branch `feat/floe-glass-clarity-slider-2026-12-26` · parent `30e2e61`
+
+- **Setup** starts at the ink. The old word was laid over the new one from the wrong corner, and a late answer from the host could bring it back for a moment. Now neither moves (0 px in four changes on the Mac, about 40 frames each) and choices are numbered. The blossom lights 1, 3, 4 and 5 petals.
+- **Dark bar at the bottom.** Not reproduced on this build or on `30e2e61`, at any glass level or window size tried. The film now has an opaque ground of its own, so the dark surface of the window can no longer show under it.
+- **Top left corner.** A single page or Settings fills the window to its edges. Tiles begin below the traffic lights when the sidebar is hidden, and native pages have the same round corners as local ones.
+- **Splits.** The dark pane after closing Settings came from the floating sidebar on the Mac, which hid every pane that was not a web page. Tabs of a split share one card. Tabs can be dragged in the sidebar and the top bar. Real drags of a divider and a tab on the Mac marked no text.
+- **Edit keys.** ⌘A, C, V, X, Z and ⇧⌘Z work in a page, a password field, a popup and floe's own field, and a page sees each once. The first version did nothing in pages, because tao's view answered for the page. `tools/macos-popups.sh` found that.
+- **Google's second step.** The Bluetooth error needs an entitlement from Apple to fix fully. Until then floe says that it has no passkeys. See `docs/architecture.md`.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (79 + 15 on Windows, 79 + 20 on macOS 27). All 13 UI suites pass on the Windows release build, `--arrange` being new. `--setup` failed now and then under load until choices were numbered, and then passed three times. `tools/macos-popups.sh` passes, also with `live`.
+
+Not checked: a real Google account with 2-Step Verification, the dark bar on the screen where it was seen, the keys in an active window with a physical keyboard, a physical trackpad and VoiceOver.
+
+## Moving panes, folders, calm loading and passkeys, 27 December 2026
+
+Branch `feat/floe-splits-folders-skeleton-passkeys-2026-12-27` · parent `9d0546f`
+
+- **Dots.** Three dots above every pane drag it to a side of the window or onto another pane, with a preview, and open a menu to swap, turn, unsplit or close.
+- **Splits.** A new tab opens alone and the split stays in the list. Any of its tabs brings it back. Closing one of two leaves a full page, one of three a split of two.
+- **Folders.** Create Folder and Pin Folder on a tab, a folder and empty space. Tabs go in and out by dragging or from the menu. Pinned folders outlast their tabs and a restart, in their own container.
+- **Loading.** A fast page shows no skeleton lines at all. A slow one shows them after about 220 ms, one after the other, and then cross-fades. Pages with a dark color scheme used to flash white for one frame on the way. Every captured frame now stays between the start and the end.
+- **Passkeys.** Windows already passed the first two checks at `9d0546f` and still does. macOS is ready for the entitlement and waits for Apple's approval. See `docs/architecture.md`.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (89 + 22 on Windows, 89 + 27 on macOS 27). The UI suites pass on a Windows debug build, `--tiles`, `--folders` and `--arrival` being new. The PC was compiling other work at the time, and the usual limit of 10 seconds per wait was too short for the older build as well, so the final runs allowed 60. Under that load `--setup` failed once in four runs and `--arrival` once in five, each on frames that were not captured in time.
+
+`--passkeys` passed completely once, with the request reaching the Windows dialog and being called back. That last step could not be repeated: a dialog left by an earlier, interrupted run was still open, and Windows shows one at a time. `tools/macos-popups.sh` passes on macOS 27, now with a page fading in, panes moved by dots and menu, the life of a split and a pinned folder. Links handed over by macOS opened in new tabs, both when they started floe and while it ran.
+
+Not checked: passkeys on a Mac with the real entitlement, signing with a certificate and a profile, making a passkey with a real face, finger or PIN, screens above 100% scaling, a physical trackpad and screen readers.
+
+## No Live Text over pictures on the Mac, 27 December 2026
+
+Branch `feat/floe-thumbnail-livetext-2026-12-27` · parent `9d0546f`
+
+Clicking a YouTube thumbnail marked the words inside the picture. WebKit has VisionKit read the picture under the pointer and lays text over it. None of WebKit's preferences, public or private, turns that off for pictures, so floe turns off the system's Live Text setting inside its own process. See `docs/architecture.md`.
+
+| macOS 27, double click after hovering | Before | After |
+| --- | --- | --- |
+| Picture in floe | "WATERFALL" | nothing |
+| Picture in a link in floe | "MOUNTAIN" | nothing |
+| Paragraph in floe | "Paragraph" | "Paragraph" |
+| Live YouTube thumbnail in a plain web view: text returned to WebKit | 1 of 1 | 0 of 1 |
+
+The YouTube row hides the video preview that otherwise covers a hovered thumbnail. `tools/macos-popups.sh pictures` repeats the first three.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (81 + 19 on Windows, 81 + 24 on macOS 27). All 14 UI suites pass on the Windows release build. Seven of them failed at first, four at a time while other builds ran (six on timing or focus, `--setup` on printing 流氷 without `PYTHONUTF8=1`), and passed two at a time.
+
+`tools/macos-popups.sh` without an argument stops early on this Mac, at the parent revision as well: the popup comes out a pixel or more off its size (501 × 600 for 500 × 600, once 723 × 391). With that one comparison left out in a temporary copy, every part passes.
+
+Not checked: a thumbnail on YouTube inside floe with a real pointer, text in paused videos, macOS before 27, and a Mac whose Live Text setting was changed by hand.
+
+## Swiping between containers, 27 December 2026
+
+Branch `feat/floe-container-swipe-smooth-2026-12-27` · parent `9d0546f`
+
+- **Side tabs, the stutter on the Mac.** One swipe played two unrelated movements. The list that was about to leave jumped 12 px the wrong way and glided back. When the host answered, the old rows left by 28 px while the new ones faded in from another 28 px, on top of the first movement. Now nothing moves until the host has switched. Then both lists slide side by side by exactly one sidebar width, on one cubic-bezier(.65, 0, .35, 1) of 300 ms. A second swipe on the way adds to the first and nothing jumps.
+- The list can no longer scroll sideways. `scrollIntoView` could have done that while the rows were still off to one side.
+- The dots at the bottom stay the same elements, so their transition plays.
+- **Top tabs, where the page gets the wheel events (Windows).** Momentum with a gap of more than 110 ms counted as a new swipe, and it was measured from the wrong place, so the strip turned round: next, back, next. Two events merged into one could switch twice. A stroke is now measured from where it took the strip, and what is left of one that has switched is ignored until it clearly picks up again. A strip that is let go does not pass its goal.
+- A second native stroke within 120 ms is ignored. AppKit momentum was already left out.
+
+| Windows, release build | `9d0546f` | Now |
+| --- | --- | --- |
+| First movement of the old list on a swipe back | 12 px the wrong way | none before the switch |
+| Late momentum after one swipe, samples moving backwards | 25 | 0 |
+| Merged events, one swipe from container 1 of 3 | container 3 | container 2 |
+| Same flick repeated on a busy machine, wrong or late | 7 of 92 | 0 of 95 |
+
+The new `--swipe` checks every frame of both lists, the curve, echoes, turning round, reduced motion and momentum. It fails on `9d0546f`. `cargo fmt --check`, clippy with `-D warnings` and tests pass (81 + 19 on Windows). All 14 offline UI suites pass on the release build. Some failed at first under the load of other builds and passed when repeated. `--setup` and `--craft` were compared with `9d0546f`, and `--craft` failed there too.
+
+Not checked: anything on a Mac, including the real trackpad, WebKit's drawing of the slide and macOS tests (no Rust changed). Swipes at the side were sent through `containerStep`, the function that the Mac host calls. Also not checked: a physical Windows touchpad, very long lists, `--google` and the memory soak.
+
+## Closed tabs and the mini player, 27 December 2026
+
+Branch `feat/floe-audio-mini-player-2026-12-27` · parent `9d0546f`
+
+- **Closed tabs.** On `9d0546f`, closing a tile of a split while the Mac window was covered left its page playing for as long as it was watched (6 s), view and web process alive. The host waited for a frame that a covered window never draws. Now that page is silent in 0.01 s, its view gone in 0.61 s and its process in 0.64 s. The other closes on the Mac are silent within 0.02 s. They were already released on `9d0546f`.
+- **On Windows** closed pages are gone in 0.23 to 0.43 s, and in 0.79 s when the chrome draws nothing.
+- **Mini player.** Play, pause, next, mute and the jump to the tab work from another tab and another container, and in a player from another site. Its limits are in `docs/architecture.md`.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (85 + 20 on Windows, 85 + 25 on macOS 27). All 15 UI suites pass on the Windows debug build, `--sound` being new. `--ui`, `--tiling` and `--scenery` each failed at least once with others running beside them. `--ui` did so on `9d0546f` too. `tools/macos-popups.sh audio` passes. `tools/macos-popups.sh` stops at the size of the popup, on `9d0546f` as well; past that line everything passes.
+
+Not checked: the everyday case in which the sound was noticed, closing during picture in picture or full screen, next on the live YouTube and Spotify sites, runtimes without native mute, the player's look on the Mac, VoiceOver and the Windows release build.
+
+## Downloads, 27 December 2026
+
+Branch `feat/floe-downloads-system-2026-12-27` · parent `9d0546f`
+
+Files now arrive in Downloads, with a ring in the sidebar and a list that opens from it. `docs/architecture.md` describes how.
+
+- **Covered on both systems with real files:** an attachment, the `download` attribute, `blob:`, `data:`, a second file of the same name, a hostile name, a known and an unknown length, cancel, a broken connection, a closed tab, a new tab and a popup that only bring a file, open, show in the folder, a missing file, clear completed, and the history after a restart.
+- **Found by the suite and fixed:** WebView2 tries a broken download again, which made several rows. A popup that only brought a file never finished it. "Show in Explorer" held up the window and reported an error when Explorer was closed quickly.
+- **Looked at on Windows:** the list at the side and on top, light and dark, at clarity 0, 50 and 100. On top at 0 in the dark its words were hard to read, so it has more paper there.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (89 + 20 on Windows, 89 + 25 on macOS). `tools/macos-downloads.sh` and `tools/macos-popups.sh` pass on the Mac. On the Windows release build the default run and all 15 UI suites pass, `--downloads` being new.
+
+Three things failed now and then:
+
+- `--setup` counts a word that has not left yet. It failed 3 of 10 times here and 2 of 10 times on the unchanged parent, run side by side.
+- `tools/macos-popups.sh` sometimes found a popup of the wrong size, also on the unchanged parent. The last two runs passed.
+- Earlier in the work the first download of `--downloads` ended several times with WebView2's reason 1, a file error, although every byte had arrived. The cause was not found. It has not come back in the last 14 or more runs, nine of them directly after a build. floe shows such a file as "Didn't finish".
+
+Not checked: the look of the list on the Mac's screen, a download that needs a sign-in on a real site, very large files, a full disk, a Downloads folder moved to another drive or to OneDrive, macOS before 26, reduced transparency, VoiceOver and Narrator.
+
+## Popup or tab, 27 December 2026
+
+Branch `feat/floe-popup-vs-tab-routing-2026-12-27` · parent `836f3d1`
+
+On macOS every `window.open()` without a size became a bare window, YouTube Studio among them. Now only a page that asks for a popup, or the answering step of a sign-in at Google, Apple, Microsoft or GitHub, gets one. The rest are tabs in the same container that keep their opener. See `docs/architecture.md`.
+
+- **Before the change** the new tests failed on both systems: on macOS a plain `window.open()` made no tab, on Windows `popup` without a size made no window.
+- **Tabs**, in Personal and in a container on both systems: `window.open(url)`, an address set after `open("")`, and a page written into. The first two sign in through `window.opener` with the container's cookie, close themselves and lead back.
+- **Windows**, the same way: `popup,width=500,height=600`, an empty one with a later address, and `popup` alone.
+- **Found on the way.** WebKit gives a page that was written into the address of the page that wrote it. floe would have shown that address and later loaded it over the written page.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (90 + 25 on Windows, 90 + 30 on macOS 27). `tools/macos-popups.sh live` passes: Google's sign-in opened as a window without asking for a size and showed its form. 17 of the 18 UI suites pass on a Windows debug build.
+
+Not checked: YouTube Studio itself and a real account, the popup on the Mac's real screen, `--passkeys` (a Windows Security dialog of an earlier run was open, and Windows shows one at a time), and a release build.
+
+## Four places, own pictures and a steady background, 27 December 2026
+
+Branch `feat/floe-realistic-themes-icons-widgets-2026-12-27` · parent `5b71901`
+
+- **The background zoomed out.** It shrank from 105% with a transition, and the pointer's lean set the same property, so moving the pointer held the zoom up and let it go later. From Settings it shrank from 114%. Measured on every frame of a debug build, still pointer, moving pointer and from Settings: 7, 142 and 163 different sizes before, one size now. Only the opacity has a transition.
+- **Four places**, each with its own light at dawn, day, dusk and night: Sakura, Bamboo Mist, Alpine Snow and Coastal Tide. The pictures are path traced (`tools/skies`, 2.2 MB in all, 0.5 MB before). The sky, clouds, mist, water light, petals, leaves, snow, fireflies and lanterns are drawn live.
+- **A picture of one's own** is made smaller, kept beside the preferences, survives a restart and can be removed. A file that is no picture is refused.
+- **The mark in front of "New tab"** follows the place, is hidden over one's own picture, and can be chosen by itself.
+- **The Canvas To-Do card** says what it does. The made-up assignments are gone.
+- **After the UI and motion references of 27 December:** larger views in one flat grid with one's own picture in a row below, one slab that glides between the marks, no mark shown twice, the current mark on the closed row, gaps on a 4 px rhythm, and a widget card with a soft shadow for its gray line, a sign in its own color and one solid button.
+- **Mistakes of this branch that the suites found, now fixed:** the opening film stopped with an error once the camera had arrived, and "That picture can't be opened" stayed up after the next picture had worked.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (105 + 27 on Windows). 19 of the 22 UI suites pass on a Windows debug build, `--places` being new. The new zoom check fails on `5b71901`. `--arrange` and `--downloads` failed once with others running beside them and pass alone. The other three do the same on `5b71901`, run on the same evening:
+
+- `--tiles` stops at the veil of a pane that is being dragged, every time.
+- `--arrival` finds a new tab 5 to 6 of 255 steps lighter for a moment before a dark page, in the light look. It passed 1 of 4 times here, where one of the failures was a step of 1.5 on a fast page, and 0 of 2 times there.
+- `--passkeys` cannot start while a Windows Security window of an earlier run is open.
+
+Not checked: anything on a Mac, which means WebKit's drawing of the places, the blur behind Settings and the Mac's file picker, and macOS tests. Also not checked: a release build, memory and battery over a long time, HEIC photos, photos with a rotation from a phone, screens above 2560 pixels, and VoiceOver and Narrator on the new pickers.
+
+## Settings commands and browser import, 27 December 2026
+
+Branch `feat/floe-settings-commands-import-2026-12-27` · parent `origin/staging` at `5b71901`
+
+Windows GNU debug build, WebView2. `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --locked` (102 library and 38 desktop tests), `cargo build --locked` and `git diff --cached --check` passed. The app and tests also passed `cargo check --locked --tests --target aarch64-apple-darwin` from Windows using Zig for Objective-C.
+
+- The 11 import tests cover the six browsers with temporary profiles, including a binary Safari plist, Firefox Places, Arc's saved sidebar and a live SQLite writer. The reader saw committed WAL data only. The database and WAL bytes were unchanged and the temporary snapshot was removed. Unreadable history still allowed valid bookmarks through.
+- `tools/perf.py --exe target/debug/floe.exe --migration` searched by command, key and alias, checked the two Ctrl+K keycaps and cleared an empty result with Escape. It exercised empty detection, the HTML and CSV choices, switching Chrome and Edge profiles, and a disabled history checkbox for a bookmarks-only profile.
+- With Chrome's fixture database open, the first import produced one sleeping pin and zero history entries. Selecting both types added zero pins and one history entry. Repeating added zero of each. Searching the palette returned the history entry in Personal and no match in Work.
+- 19 of 22 Windows UI suites passed, including `--arrange` and `--arrival` on rerun. `--tiles` failed the same pane veil assertion on this branch and a fresh build of `5b71901`. `--passkeys` passed the virtual authenticator steps but found an existing Windows Security dialog. `--google` reached Google's verification page.
+
+Not checked: native macOS execution, Full Disk Access prompts, real browser profiles, native file selection and credential-store writes. The CSV test used a mock writer and verified that the password stayed out of the local database. Password autofill is outside this import flow.
+
+## Setup, calm turns and living scenery, 28 December 2026
+
+Branch `polish/floe-onboarding-interactive-backgrounds-2026-12-28` · parent `origin/staging` at `d0db3d8`
+
+- **Setup looks out on the real places.** It has a new first question, the place, and every place and ink shows at once at full size beside the card. Choices are aligned rows with one slab that glides between them.
+- **Nothing flies across the window between pages.** A question fades out in 460 ms, the card rests for 70 ms and the next fades in over 640 ms, on `cubic-bezier(.65, 0, .35, 1)`. Reduced motion has one fade of 160 ms. The petals in the opening film and on a change of container are gone too. The native petals when a window opens and closes stay.
+- **The scenery has more depth.** Clouds from noise, rays, a halo, mist, fine grain and light on the water are drawn on this device. Layers lean with the pointer by their depth: clouds 3 pixels, land 8, mist 13, trees 21. Light, ripples and flakes answer it.
+- **It rests.** Nothing is drawn in a hidden window or one without the focus. A quiet new tab used 42.4% of one core with the focus and 1.8% without it, in a debug build. `d0db3d8` used 40.7% and 42.7%.
+- **A dark window flashed** when the place changed, because the old picture lay above the dimming sheet. It lies below it now, and `--setup` checks it.
+- Small text on the card has a contrast of at least 4.5:1, measured over four places, four hours, both looks and three settings of the glass.
+- Security: no change to `chrome.html` and its CSP, `mod.rs`, import, transport, credentials, sessions or sign-in. `build.rs` lost one line, the removed `leaves.js`. `--setup` checks that the setup loads nothing but `data:`.
+
+`cargo fmt --check`, clippy with `-D warnings` and tests pass (113 + 61 on Windows, 1 ignored). 22 of 25 UI suites pass on a Windows debug build, `--calm` being new. The other three also fail on a build of `d0db3d8`: `--widgets` finds no assignment row, `--pins` loses the focus after a background pin is closed, and `--arrival` sees a new tab about 6 of 255 steps lighter for a moment before a dark page (4 of 4 runs here, 3 of 4 there).
+
+Not checked: anything on a Mac, which means WebKit's drawing of the scenery and the setup. Also not checked: a release build, battery over a long time, screen readers, and the suites `--stores`, `--google` and `--passkeys`.
+
+## Native WebAuthn and passkey help, 28 December 2026
+
+Branch `fix/floe-passkey-webauthn-support-2026-12-28` from `origin/staging` at `416d278`. Tests used temporary profiles. The installed Mac app was left in place.
+
+- Fin's MacBook Air ran macOS 27.0 (26A5416b). `codesign -dv` on the installed floe reported `Identifier=org.floe.browser`, `Signature=adhoc` and `TeamIdentifier=not set`. No browser credential entitlement was present.
+- A localhost button in the original debug build saw `typeof PublicKeyCredential === "undefined"`. Both methods rejected with floe's own `NotSupportedError`. The all-frame preload removed the interfaces and short-circuited requests before WebKit. The same preload was used for tabs, popups and tabs opened by a page.
+- In an ad hoc bundle with the preload removed, both methods were native. Focused, secure pages on localhost and https://example.org returned false for platform and conditional availability. Synthetic button clicks for get, create, platform-only creation and cross-platform creation all returned `NotAllowedError`. Unfocused attempts were excluded. These are context denials and do not establish which individual RP check ran. No WKPreferences, content rules, user agent, CSP or TLS changes were necessary to expose the native API.
+- `sh tools/macos-app.sh debug` built and verified the ad hoc bundle and warned about the missing entitlement. `sh tools/macos-popups.sh` passed the native-method and unrelated RP checks in a tab and popup. With `FLOE_EXE=target/debug/floe.app/Contents/MacOS/floe sh tools/macos-popups.sh passkeys` the public page reported `PASS native WebAuthn on auth.openai.com, platform 0, conditional 0` and `PASS passkey help opens and stays in floe`. The sheet defaults to staying in floe. Opening Safari is optional and sends no site or sign-in information.
+- On Windows, `tools/perf.py --passkeys-virtual --exe target/debug/floe.exe` reported Windows Hello and conditional availability true. The virtual CTAP2 authenticator registered and signed in, both client data origins matched the localhost origin including its port, and an unrelated RP ID produced `SecurityError` for both methods. The physical prompt test reached Windows Security and the page received `AbortError`. The broker window remained visible beyond the cleanup timeout, so the full `--passkeys` run failed. No prompt screenshot was taken.
+- Debug builds and `cargo clippy --locked --all-targets -- -D warnings` passed on both systems. `cargo test --locked` passed 203 on Mac (1 ignored) and 190 on Windows (2 ignored). The ignored Windows `webview_privacy` test passed separately. Formatting passed.
+
+Not checked: completing OpenAI's account-specific challenge, an Apple-approved profile, real Touch ID, system password, iCloud Keychain sync, a physical security key, Windows Hello enrollment or PIN, a Safari sign-in, Google's account-specific second step, or release builds. Sites that only test for the API can offer an unusable option on unprovisioned Macs. See [Apple's signing requirements and the fallback](docs/architecture.md#edit-keys-and-passkeys-on-macos).
+
+## Rapid search, 28 December 2026
+
+The largest measured typing cost was the command palette. A broad prefix matched hundreds of split actions. Each reply rebuilt every button and icon, then selected a row by walking all buttons and forcing layout. The palette now caches normalized commands for one opening, renders a window of options and keeps unchanged hits. Keyboard navigation still reaches the entire list. New Tab search keeps focus when a background pin closes.
+
+The original host matched local history in memory, lowercased every entry and sorted all hits on the event loop. Separate imported-history requests could spawn overlapping SQLite scans. A window now has one worker with cached lowercase history, bounded stable ranking, cancellation during matching and a 100 ms idle delay before imported history. SQLite checks cancellation every 512 VM operations. The host and chrome reject stale replies. The SQLite read-only, no-follow and untrusted-schema protections remain in place.
+
+Navigation previously serialized and wrote the full session, pins and history synchronously. The worker retains the latest pending session snapshot and records visits separately with their original owner. Writes coalesce over 80 ms and drain on normal close. A crash can lose pending changes. Page metadata updates now refresh the affected tab, address and shield without redoing the whole tab layout. The blocking rules, CSP, command channel, password detector, keychain and session URL sanitization are unchanged.
+
+### Windows release measurements
+
+Compare two release builds with their matching x64 WebView2Loader.dll using
+`uv run --with psutil --with websocket-client python tools/rapid_search.py BEFORE.exe AFTER.exe --runs 3`.
+The baseline was `416d278` from origin/staging. The harness alternates order with fresh temporary profiles, 1,500 history pages, 250 searches, 200 pins and 50,000 imported rows. Times are milliseconds, median / p95 using the existing perf.py summary. Each build ran 30 bursts per field (14 synthetic input events spaced by a requested 12 ms) and 60 consecutive loopback navigations.
+
+| Measurement | Baseline | Patched |
+| --- | ---: | ---: |
+| Last address edit to list update | 4.95 / 6.0 | 4.0 / 7.3 |
+| Last palette edit to list update | 17.8 / 26.1 | 2.25 / 2.9 |
+| Address reply handler, 420 calls | 0.8 / 4.1 | 0.4 / 3.4 |
+| Palette reply handler, 420 calls | 14.0 / 26.8 | 0.3 / 1.6 |
+| Go to matching local result title, URL and load completion | 69.52 / 93.85 | 49.45 / 60.12 |
+| Full chrome render duration | 7.1 / 14.5 | 2.15 / 3.1 |
+| Full chrome renders per 60 navigations | 240 | 60 |
+| Replies for 32 edits in one JavaScript turn | 32 | 1 |
+
+Address p95 increased 1.3 ms. The spaced edits still received 420 replies per field. Only edits queued in the same turn are combined by chrome. Input timings end at DOM update, and navigation includes driver polling. The harness also verifies the last query wins, palette keyboard wrap, imported results and final history/session state after exit.
+
+### Checks
+
+- Windows `cargo test --locked` passed 119 library and 74 binary tests. The separately run `cargo test --locked --test webview_privacy -- --ignored` passed the callback privacy check.
+- Apple silicon macOS `cargo test --locked` passed 121 library, 83 binary and 1 WebKit rules test.
+- Both machines passed `cargo clippy --all-targets --locked -- -D warnings`. Windows also passed formatting, JS syntax, Ruff and `tools/perf.py --autocomplete --migration --address --pins --shield` on the release build. The real browser inventory test stayed ignored on both machines.
+
+Not checked: Mac UI timings or GPU frame capture, live search engines, screen readers, real user profiles and crash recovery during the write window.
+
+## Launch, typing and minimized windows, 28 December 2026
+
+Baseline `a03bf1b` (origin/staging). All builds are release builds.
+
+**macOS launch.** The first page waited for its content rules twice: they were compiled after the views existed, and the event that reported them waited until AppKit had finished launching. They now start compiling first, and the completion handler loads the page itself once the list is on its view. Links that start floe take the same path. The rules are still compiled at every start, and a failed compilation still loads nothing. Warming a WebKit process and splitting the chrome document from its view showed no clear gain and were left out.
+
+MacBook Air, macOS 27, alternating order, six runs each in one session, 16 to 18% background CPU. Milliseconds from process start to an input event in the page, median (range):
+
+| Launch | Baseline | Now | Chrome |
+| --- | ---: | ---: | ---: |
+| Fresh profile | 481 (286 to 507) | 351 (302 to 387) | 400 (375 to 457) |
+| Same profile again | 474 (423 to 529) | 372 (338 to 447) | 395 (344 to 433) |
+
+The Mac was in use, so these cannot be compared with the 385 / 377 ms of an earlier session. The ranges overlap. The chrome itself is not ready sooner (370 to 358 ms fresh).
+
+**Typing on Windows.** Suggestion rows are updated in place instead of being replaced, and the list is only scrolled back if it was scrolled. `tools/rapid_search.py`, three runs per build, median / p95 in ms:
+
+| Measurement | Baseline | Now |
+| --- | ---: | ---: |
+| Last address edit to list update | 3.85 / 5.3 | 3.8 / 4.1 |
+| Address reply handler, 420 calls | 0.3 / 3.1 | 0.1 / 0.2 |
+| Last palette edit to list update | 2.0 / 2.5 | 1.9 / 2.9 |
+| Go to matching local result | 45.35 / 61.43 | 42.56 / 55.97 |
+| Full chrome render | 1.5 / 3.1 | 1.5 / 2.8 |
+
+The previous 6.0 to 7.3 ms p95 did not reproduce exactly on the unchanged baseline, which gave 4.5, 7.9 and 5.3 in three sessions. With 30 samples p95 moves that much. The new build gave 5.2 and 4.1.
+
+**A minimized window on Windows** with an animating page, two runs per build:
+
+| | Baseline | Now |
+| --- | ---: | ---: |
+| CPU, percent of one core | 21.9, 39.4 | 0.0, 0.3 |
+| Frames per second | 144 to 145 | 0 |
+| Private memory of all processes, MiB | 255.0, 250.5 | 237.7, 239.2 |
+
+### Checks
+
+- Windows: formatting, strict Clippy, 121 library and 76 binary tests, the ignored `webview_privacy` test, `tests/login_flow.py` and `tests/password_forms.py` pass.
+- macOS: formatting, strict Clippy, 123 library, 85 binary and 1 WebKit rules test, `tests/login_flow.py` and `tools/macos-popups.sh` pass. In a first page, opened by argument and by `open`, a Google Analytics request was refused and a control request loaded. A first page with an untrusted certificate was never requested.
+- `tools/perf.py` suites pass on Windows, including the new `--minimized`, except for these. `--craft`, `--widgets` and `--lifecycle` fail the same way on the baseline. `--downloads` fails now and then on both builds. `--passkeys` stopped on both builds because a Windows Security dialog was already open.
+
+Not checked: Mac memory, idle CPU and typing latency, a Mac without other apps running, a forced rule compilation failure in the running app, `--google`, `--swipe` and `--passkeys-virtual`, real profiles.

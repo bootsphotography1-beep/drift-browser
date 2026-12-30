@@ -3,18 +3,18 @@
 .drop { position: absolute; z-index: 21; visibility: hidden }
 /* The slab has the size that can be seen. The words above it are only cut. */
 .slab { position: absolute; left: 0; top: 0; isolation: isolate }
-.slab .ice { --tint: color-mix(in srgb, var(--raised) 66%, transparent); --fog: 18px }
+.slab .ice { --tint: color-mix(in srgb, var(--raised) calc(80% + var(--tint-shift)), transparent); --fog: 18px }
 .slab .frost { --edge: 0px; mask: none }
 .slab .lens { display: none }
-.palette .slab .ice { --tint: var(--raised) }
-.panel { position: relative; border: 1px solid transparent; border-radius: 14px; overflow: hidden }
+.palette .slab .ice { --tint: color-mix(in srgb, var(--raised) min(100%, 100% + var(--tint-shift)), transparent) }
+.panel { position: relative; border: 1px solid transparent; border-radius: 15px; overflow: hidden }
 .ls, .fm { position: absolute; inset: 0 0 auto; margin: 6px 0; font: var(--fw) 14px/20px var(--fu) }
 .ls { padding: 0 6px; overflow: hidden auto; scrollbar-width: none }
 .o, .cap { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border-radius: 8px; text-align: left }
 .o .ck { margin-left: auto; width: 14px; height: 14px; color: var(--accent) }
 .o[aria-selected=true] { font-weight: var(--fw-on) }
 .o.sep { margin-top: 9px; color: var(--muted) }
-.o.sep::before { content: ""; position: absolute; left: 10px; right: 10px; top: -5px; height: 1px; background: var(--line) }
+.o.sep::before { content: ""; position: absolute; left: 10px; right: 10px; top: -5px; height: 1px; background: var(--stroke) }
 :is(.o, .cap, #space, .seed, #dock) .dab { flex: none; width: 12px; height: 12px; margin: 0 2px }
 :is(.o, .cap) > .i, .cap > svg[data-i] { width: 16px; height: 16px; flex: none }
 .fm { padding: 0 6px 6px }
@@ -50,10 +50,14 @@ body:not(.palette) aside > #space { display: none }
 .sk {
   display: block; border-radius: 5px;
   background: linear-gradient(100deg, transparent 34%, light-dark(#fffc, #ffffff2e) 50%, transparent 66%) 130% 0/260% 100% no-repeat, color-mix(in srgb, var(--ink) 10%, transparent);
-  animation: sk-in .5s var(--s) calc(100ms + var(--n, 0) * 60ms) both, sk 2.1s var(--s) calc(420ms + var(--n, 0) * 90ms) infinite;
+  animation: sk-in .5s var(--s) calc(var(--wait, 60ms) + var(--n, 0) * 60ms) both, sk 2.1s var(--s) calc(var(--wait, 60ms) + 360ms + var(--n, 0) * 90ms) infinite;
 }
 @keyframes sk-in { from { opacity: 0; filter: blur(10px); transform: translateY(6px) } }
+@keyframes sk-rise { from { opacity: 0; transform: translateY(6px) } }
+.mac .sk { animation-name: sk-rise, sk }
 @keyframes sk { 78%, to { background-position: -60% 0, 0 0 } }
+/* In the list nothing stands in for a name or an icon that is about to come. */
+.select .sk { --wait: 260ms }
 .mark .sk { grid-area: 1/1; width: 16px; height: 16px }
 .sk.line { height: 8px; border-radius: 4px }
 .select .sk.line { display: none; position: absolute; left: 36px; top: 14px; --n: 1.6 }
@@ -74,5 +78,62 @@ body:not(.palette) aside > #space { display: none }
   .skel .late button:hover { background: var(--hover) }
   #dock button:not([aria-pressed=true]):hover .dab { transform: scale(1.25) }
   #dock button[aria-pressed=true]:hover { background: var(--hover) }
+  :is(aside, .top) #bar #field:not(:focus-within):hover { background: color-mix(in srgb, var(--raised) 52%, transparent) }
+  :is(aside #bar > button, aside #field #find, #foot button):not(:disabled):hover { color: var(--ink) }
+}
+/* Quieter sidebar chrome and flatter search field. */
+:is(aside, .top) #bar #field {
+  background: color-mix(in srgb, var(--raised) 38%, transparent);
+  box-shadow: inset 0 0 0 var(--hair) var(--stroke);
+}
+:is(aside, .top) #bar #field:focus-within {
+  background: color-mix(in srgb, var(--raised) 62%, transparent);
+  box-shadow: 0 0 0 2px var(--focus);
+}
+.glass:not(.peek) #mat-side {
+  box-shadow: inset 0 1px var(--stroke-edge), inset -1px 0 var(--stroke-lift);
+}
+#mat-side::after {
+  background: radial-gradient(50% 58% at 42% 100%, color-mix(in srgb, var(--container) 12%, transparent), transparent);
+}
+aside #bar > button, aside #field #find, #foot button { color: var(--secondary) }
+aside #bar > button:disabled { color: var(--faint) }
+#marks:has(> button:only-child) { visibility: hidden; pointer-events: none }
+#marks button:not([aria-pressed=true]):after { opacity: .35 }
+.lit, #dock .slide {
+  background: linear-gradient(light-dark(#ffffffcf, #ffffff24), light-dark(#ffffff85, #ffffff12));
+  box-shadow: inset 0 1px var(--stroke-top), inset 0 0 0 var(--hair) var(--stroke-slab), 0 1px 2px color-mix(in srgb, var(--shadow) 45%, transparent);
 }
 @media (prefers-reduced-motion: reduce) { .sk { opacity: .7 } }
+
+/* ---------- macOS: the system makes the glass ---------- */
+/* The host keeps one sheet of Liquid Glass behind the window, one under a
+   floating sidebar and one under the command view. The chrome lays a single
+   veil of paper on it: --veil where the desktop shines through, --cover where a
+   web page does. Both follow the clarity slider from clear glass to solid paper,
+   and nothing is stacked, so what is behind stays visible. */
+body.mac, body.mac :is(.mat, #surface, .slab) {
+  --veil: rgb(from var(--sidebar) r g b / calc(.28 + .36 * var(--solid) + .26 * var(--solid) * var(--solid)));
+  --cover: rgb(from var(--sidebar) r g b / calc(.42 + .26 * var(--solid) + .24 * var(--solid) * var(--solid)));
+}
+/* Quiet words stand on whatever the desktop shows, so they are a little stronger. */
+body.mac.glass { --secondary: var(--glass-muted) }
+body.mac.glass.palette { --muted: var(--glass-muted) }
+body.mac.glass .pane.sheet { --sheet-opacity: 68% }
+body.mac.glass #surface { background: var(--veil) }
+/* Over the evening the rail blurs the landscape itself. On a page it is clear,
+   and the pages meet it without a line, a curve or a shadow. */
+body.mac.glass:not(.native-glass) :is(#mat-side, #mat-top) {
+  background: linear-gradient(var(--veil), var(--veil)); border: 0; border-radius: 0; box-shadow: none;
+  -webkit-backdrop-filter: blur(calc(26px * var(--fog-scale))) saturate(1.5); backdrop-filter: blur(calc(26px * var(--fog-scale))) saturate(1.5);
+}
+body.mac.glass.flush:not(.native-glass) :is(#mat-side, #mat-top) { background: none; -webkit-backdrop-filter: none; backdrop-filter: none }
+body.mac.glass.native-glass #mat-side { background: var(--cover); border: 0; border-radius: 0; box-shadow: none }
+body.mac.flush .pane.remote { border-radius: 0; box-shadow: none }
+body.mac.flush .skel { border-radius: 0 }
+/* Settings alone fill the window as a page does. */
+body.mac.single .pane.sheet { box-shadow: none }
+body.mac.flush #mat-side { border: 0; border-radius: 0 }
+body.mac.glass.palette :is(#bar, #menu) { background: var(--cover); -webkit-backdrop-filter: none; backdrop-filter: none }
+body.mac.glass.palette .slab .ice { --tint: var(--cover) }
+body.mac.glass.palette .slab .frost { -webkit-backdrop-filter: none; backdrop-filter: none }

@@ -1,0 +1,4 @@
+/* The key in the address field, on a Mac. It keeps its place while the offer is there. */
+#bar #passkeys { transition: opacity .2s var(--s) }
+#bar #passkeys.away { opacity: 0; visibility: hidden }
+@media (prefers-reduced-motion: reduce) { #bar #passkeys { transition: none } }

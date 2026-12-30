@@ -7,7 +7,16 @@
 
 An experimental desktop browser built in Rust with [Tao](https://github.com/tauri-apps/tao) and [Wry](https://github.com/tauri-apps/wry). floe uses WKWebView on macOS and WebView2 on Windows. It ships no bundled browser engine.
 
-**v0.2 is a development build.** Use it for testing. The main window restores containers, pins, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Pop-ups and downloads are disabled. There are no extensions. See the [architecture and limits](docs/architecture.md).
+**v0.2 is a development build.** Use it for testing. The main window restores containers, pins, folders, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Files go to the system's Downloads folder. There are no extensions. See the [architecture and limits](docs/architecture.md).
+
+floe encrypts its own saved tabs, pins, settings and history files on your device. **Do not open the upgraded profile with an older build.** Keep the folder and its matching Keychain or Windows Credential Manager entry together. A folder copy alone cannot restore your encrypted data. A full backup can include readable engine history, cookies, caches and site data. Protect the device with FileVault or BitLocker and encrypt backups separately. See [what floe protects](docs/security.md).
+
+### If the local profile won't open
+
+- Quit other copies of floe. If your credential store is locked or access was denied, unlock it and retry. A locally signed Mac build may ask for access again after an update.
+- If floe cannot open a file or find its key, choose **Try Again** to recheck the originals in place, or quit to restore a backup. Only **Set Aside** on Mac or **Continue** on Windows moves files. For individual files, floe opens the rest of your profile. For a missing key or damaged key file, it sets aside the old profile and starts a new encrypted one. Starting fresh cannot decrypt old files or sign you out of websites.
+- Before restoring, quit floe and preserve the entire folder, including `profile.key-id` and `quarantine`. Look in `~/Library/Application Support/floe` on Mac or `%LOCALAPPDATA%\floe` on Windows. Quarantine keeps the original bytes, so older files may contain readable data. Keep them private. Restore matching files and system credentials together. OS backup and device transfer have not been verified. A permanently lost key cannot be recreated.
+- After an interrupted password change or import, unlock **Settings → Passwords** in that container to finish pending changes. Reimport the CSV to add missing entries. The original CSV is unencrypted.
 
 ## Run
 
@@ -22,7 +31,9 @@ cargo test --locked
 cargo run --locked
 ```
 
-On macOS, run `sh tools/macos-app.sh debug` and then `open target/debug/floe.app` to launch the locally signed bundle with its Dock icon. Omit `debug` for a release build under `target/release`. On Windows, Cargo embeds both icon variants in `floe.exe`.
+On macOS, run `sh tools/macos-app.sh debug` and then `open target/debug/floe.app` to launch the locally signed bundle with its Dock icon. Omit `debug` for a release build under `target/release`. Set `FLOE_IDENTITY` to sign with a certificate of yours. On Windows, Cargo embeds both icon variants in `floe.exe`.
+
+To install and register a release build, quit floe and run `sh tools/macos-app.sh release --install`. Open `/Applications/floe.app` and choose Settings → General → Default browser → Set as default, or select floe in macOS System Settings → Desktop & Dock → Default web browser. Links from other apps open in new tabs in the active workspace. Remote HTTP links upgrade to HTTPS. Local files and non-web schemes are ignored.
 
 An optional HTTP(S) URL opens in the active tab. For example, run `cargo run --locked -- https://example.org/`. Set `FLOE_DIAGNOSTICS=1` to log startup, filter installation and page-load milestones without logging addresses.
 
@@ -32,36 +43,66 @@ Use ⌘ on macOS or Ctrl on Windows.
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘/Ctrl + K | Search commands and tabs in the centered palette |
+| ⌘/Ctrl + K | Search commands, tabs and imported history in the centered palette |
 | ⌘/Ctrl + L | Edit the address or search. Google is the default |
 | ⌘/Ctrl + T / W | Open / close a tab |
 | ⌘/Ctrl + R | Reload |
+| ⌘/Ctrl + [ or ] | Go back or forward |
+| ⌘/Ctrl + plus, minus or 0 | Zoom in, zoom out or reset the current page |
+| ⌘/Ctrl + J | Open Downloads |
+| ⌘/Ctrl + D | Open or exit Split View |
 | ⌘/Ctrl + S | Hide or dock the sidebar. Point at the left edge to float it over the page |
 | ⌘/Ctrl + , | Open Settings |
 | ↑ / ↓, Enter, Esc | Select, run or dismiss a command |
 
-Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a short film leads into setup. In the film, a gust of cherry blossom turns floe into 流氷 and the camera flies through it to a sunset. Skip it at any time, or watch it again from **Replay setup** in Settings.
+Start typing in the sidebar, New Tab or the command palette to find visited pages, previous searches and open tabs in this container. Use ↑ and ↓ to select, Tab to fill the field, Enter to open and Esc to dismiss. You can also click a result. Searches and visited addresses are saved locally, and autocomplete works offline.
 
-Setup opens with a short poem, one line at a time, and then asks two things while petals and leaves blow the pages over: one of six Japanese inks, and Side or Top tabs. The last page reads “take me to” and opens whatever you type. Everything else is in Settings: light, dark or system appearance, the font (the system's own, Work Sans, Literata or Klee One), frosted glass or solid paper, and the search engine (Google, Bing, DuckDuckGo or Brave). With side tabs, the sidebar can float over the page, which keeps the viewport still, or make room for itself. The answer to “Heard about floe” is optional and stays on this device.
+**Settings → Commands** lists keyboard shortcuts and where to find actions that use a menu. Search by name, key combination or function.
+
+**Settings → Security** shows how a request travels from a click to a website and back, what floe does at each step and what it cannot hide. Click a step or use the arrow keys.
+
+### Bring data into a container
+
+On the last setup screen, pick a detected profile and choose **Import** to bring over its available bookmarks and history, or continue without importing. For individual choices, switch to the destination container and open **Settings → Import**. Select a profile, choose bookmarks or history, then choose **Import selected**.
+
+floe checks Chrome (including Beta and Canary), Chromium, Safari, Arc, Brave, Edge, Firefox, Zen, Vivaldi, Opera and Opera GX. It also checks Orion and Dia for Chromium-format profiles. Arc’s saved sidebar appears separately when available. floe reads SQLite data from bounded copies in memory. If the source keeps changing or denies access, close it and scan again. For Safari on macOS, allow floe under **System Settings → Privacy & Security → Full Disk Access** and reopen floe, or choose an exported bookmarks HTML file.
+
+Bookmarks become sleeping tabs in a collapsed **Imported bookmarks** folder. The command palette searches imported titles and URLs in the current container. Before import, counts show readable entries. After import, counts reflect new, distinct web addresses. Local files, scripts and URLs containing credentials are skipped.
+
+**Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and encrypts each container’s site and username index separately from imported history. It skips existing entries with a saved password. New vault entries use random identifiers. Older labels may still show sites and usernames. Other programs with access to your system credentials may be able to read saved passwords. Delete the unencrypted export after importing.
+
+**Settings → Passwords** lets you search, reveal, copy, edit or delete saved logins after device verification. When editing a username, leave the new password blank to keep the current one. The site stays fixed. Select an account on a matching login page to fill it. If signing in redirects you to another site, check the address in the save or update prompt. It shows the site where you submitted the password.
+
+### Setup and browsing
+
+Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a short film leads into setup. In the film, a brush writes floe, the word gives way to 流氷, and the camera flies through it to a landscape that follows the time of day. Skip it at any time, or watch it again from **Replay setup** in Settings.
+
+Setup asks for one of the four places below, one of six Japanese inks, Side or Top tabs and how clear the glass is. The scenery beside the card shows each choice at once, and one question fades out before the next fades in. The last page is a search field that opens whatever you type. Everything else is in Settings: light, dark or system appearance, the font (the system's own, Work Sans, Literata or Klee One), frosted glass or solid paper, how clear the glass is, and the search engine (Google, Bing, DuckDuckGo or Brave). With side tabs, the sidebar can float over the page, which keeps the viewport still, or make room for itself. The answer to “Heard about floe” is optional and stays on this device.
+
+A new tab looks out on one of four places that follow the time of day: Sakura, Bamboo Mist, Alpine Snow or Coastal Tide. The scenery leans a little with the pointer, and rests when the window is hidden or loses the focus, or when the system asks for reduced motion. Choose a place in Settings, or add a picture of your own, which stays on this device. The mark in front of “New tab” follows the place, and can be set by itself or hidden.
 
 Every tab shows the icon of its site, or a globe when the site has none. Start opens alongside Google, Wikipedia and YouTube. Those three tabs stay asleep until selected. With side tabs, click the container's name above the tab list to switch, create or edit containers. With top tabs, containers sit at the left of the strip: click one, press ← or → on it, or swipe sideways with two fingers over the strip. Click the current one for its menu. Each container has its own tabs, pins, splits and sign-ins. Personal keeps the existing profile. Additional profiles require macOS 14+ or a compatible WebView2 runtime. The menu and Settings both let you rename and recolor containers or delete an added container and its site data.
 
-Hover a tab to pin it, right-click to toggle its pin or use the palette. To transfer a tab, choose **Move to … and reload**. The next visit uses the destination’s sign-ins. Drag an empty part of the navigation row to move the window.
+Right-click a tab to pin it as an icon or choose **Move to Saved** to keep a full-width row. Drag rows between Saved, folders and regular tabs. When Saved is empty, its heading appears above New Tab while you drag. Use Cmd+K on Mac or Ctrl+K on Windows to search for the same moves, or Shift+F10 on a focused row to open its menu.
 
-Drag a tab from either tab bar onto the page to split the view. Two tabs sit side by side. A third splits the right side, and a fourth forms a grid. Close a pane to make room for another. Hover over the gap or focus it with Tab to reveal the grip. Drag to resize, use the arrow keys or double-click to center. The command palette also opens or exits Split View.
+The × or Cmd/Ctrl+W unloads a saved or pinned page. Its row stays in place with a sleep indicator. Select it to reload its URL. The trash button removes a Saved or pinned-folder row and offers **Undo**. Choose **Move to regular tabs** to keep browsing without saving the row. Icon pins can be unpinned from their menu.
 
-On macOS with Wield running and window management enabled, a drag detaches the tab into a new native window. Wield chooses its position. The palette still opens an in-window split. floe can open up to four native windows this way.
+Right-click a tab, a folder or empty space in the list to create a folder. **Pin Folder** makes one that stays at the top, even with no tabs in it, and comes back after a restart. Click a folder to open or close it, and drag tabs in and out. To transfer a tab, choose **Move to … and reload**. The next visit uses the destination’s sign-ins. Drag a tab along the sidebar or the top bar to put it somewhere else, and press Esc to put it back. Drag an empty part of the navigation row to move the window.
 
-floe unloads eligible hidden tabs after two minutes or when more than two are hidden. The command palette labels sleeping tabs. The built-in [starter list](assets/blocklist.txt) blocks a small set of advertising and tracking hosts.
+Split View tiles pages side by side inside the floe window. Press ⌘/Ctrl + D, use the split button, choose **Split with …** in the palette, press the split button on a tab’s row, or drag a tab onto the page. A third tab splits the right side, and a fourth forms a grid. A ring marks the page that has the keyboard, and the tabs of a split sit together on one card. A new tab opens by itself. Select any tab of the split to bring it back. Drag the three dots above a page to a side of the window or onto another page to move or swap it, or click them to swap, stack, unsplit or close. The arrow keys do the same while the dots have focus. Drag the grip between pages to resize them, focus it with Tab and use the arrow keys, or double-click to center it. To leave, press ⌘/Ctrl + D again. The split button on a tab’s row takes out only that page. Its tab stays open. Closing a tab gives its place to the pages that are left.
+
+floe unloads eligible hidden tabs after two minutes or when more than two are hidden. The command palette labels sleeping tabs. The [built-in blocker](assets/blocklist.txt) checks third-party ads and trackers locally. No filter updates or remote lookups are needed. The address-bar shield shows this session's blocked requests. Click it to pause or resume on the exact host. Reload to retry content already blocked. **Settings → Security** turns blocking on or off across sites. Common sign-in services are exempt. Pausing leaves cleartext protection in place.
+
+Passkeys use Windows Hello on Windows. On macOS they need [Apple's browser entitlement](docs/architecture.md#edit-keys-and-passkeys-on-macos), which floe does not have yet. When a page asks for a passkey, floe offers **Sign in with Safari** right under the sign-in field, which opens the page there. The sign-in stays in Safari and does not carry back to floe. Passwords, your password manager and other two-factor methods work in floe as usual. A key in the address bar brings the offer back on sign-in pages, and ⌘K finds **Passkey help** on any website.
 
 ## Artwork
 
 The [official source](assets/floe-logo-source.png) supplies the brush mark, wave and lettering. The app icons follow the system appearance. The repository includes the generated files. To regenerate the original PNGs and native icons after an artwork change, install Pillow and NumPy in a Python environment and run `python3 tools/brand.py`.
 
-Tabs, menus, the address bar and Settings use the system's typeface: SF Pro on macOS, Segoe UI on Windows. floe does not ship SF Pro, whose license does not allow that. The offline interface includes Latin subsets of Junicode (the poem, the setup pages and “take me to”), a Shippori Mincho subset for the kanji, and Latin subsets of Work Sans, Literata and Klee One for the Font setting. The icons of the three starter sites in `assets/sites/` belong to their owners. The [font folder](assets/fonts/) contains their SIL Open Font Licenses.
+Tabs, menus, the address bar and Settings use the system's typeface: SF Pro on macOS, Segoe UI on Windows. floe does not ship SF Pro, whose license does not allow that. The offline interface includes Latin subsets of Junicode (the setup pages), a Shippori Mincho subset for the kanji, and Latin subsets of Work Sans, Literata and Klee One for the Font setting. The icons of the three starter sites in `assets/sites/` belong to their owners. The [font folder](assets/fonts/) contains their SIL Open Font Licenses.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Fonts, icons and Rust crates keep their own licenses, listed in [Third-party notices](THIRD-PARTY-NOTICES.md).
 
-The sidebar uses the proportions and 15 Lucide outlines from Laris Lite by Thestudios (Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), adapted for browser controls. The split and maximize outlines come from the same [Lucide set](https://lucide.dev/). See [the icon license](assets/LUCIDE-LICENSE.txt) and [Prototype C verification](proof.md).
+The sidebar uses the proportions and 15 Lucide outlines from Laris Lite by Thestudios (Figma node 1:5513, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), adapted for browser controls. The split, maximize, menu and folder outlines come from the same [Lucide set](https://lucide.dev/). See [the icon license](assets/LUCIDE-LICENSE.txt) and [Prototype C verification](proof.md).

@@ -1,0 +1,71 @@
+﻿<!doctype html>
+<meta charset="utf-8">
+<title>Canvas text at display scale</title>
+<style>
+  body { margin: 32px; font: 15px system-ui; }
+  .sample, canvas { display: block; width: 400px; height: 48px; }
+  .sample { font: 13.5pt/48px Roboto, sans-serif; }
+</style>
+<script>
+  const initial = devicePixelRatio;
+  let filtered = false;
+  function checkFrame() {
+    filtered ||= getComputedStyle(document.documentElement).filter !== "none";
+    if (performance.now() < 4000) requestAnimationFrame(checkFrame);
+  }
+  requestAnimationFrame(checkFrame);
+</script>
+<h1>Canvas text at 13.5 pt</h1>
+<p>HTML</p>
+<div class="sample">Roboto office 13.5 — Thin lines 0123456789</div>
+<p>Canvas at display scale</p>
+<canvas></canvas>
+<p>Canvas at 1x for comparison</p>
+<canvas></canvas>
+<pre></pre>
+<button>Load Roboto from Google Fonts</button>
+<script>
+  const sample = document.querySelector(".sample");
+  const report = document.querySelector("pre");
+  const [native, low] = document.querySelectorAll("canvas");
+  function draw(canvas, scale) {
+    canvas.width = Math.round(canvas.clientWidth * scale);
+    canvas.height = Math.round(canvas.clientHeight * scale);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(canvas.width / canvas.clientWidth, canvas.height / canvas.clientHeight);
+    ctx.font = "13.5pt Roboto, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.fillText(sample.textContent, 0, 24);
+  }
+  function render() {
+    draw(native, devicePixelRatio);
+    draw(low, 1);
+    report.textContent = [
+      "DPR at startup / now: " + initial + " / " + devicePixelRatio,
+      "CSS / backing width: " + native.clientWidth + " / " + native.width,
+      "Identical reads: " + (native.toDataURL() === native.toDataURL()),
+      "Root filter observed: " + filtered,
+    ].join("\n");
+  }
+  document.querySelector("button").onclick = async function () {
+    this.disabled = true;
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "https://fonts.googleapis.com/css2?family=Roboto&display=swap";
+    try {
+      await new Promise((resolve, reject) => {
+        link.onload = resolve;
+        link.onerror = reject;
+        document.head.append(link);
+      });
+      if (!(await document.fonts.load("13.5pt Roboto")).length) throw Error();
+      this.textContent = "Roboto loaded";
+    } catch {
+      this.textContent = "Roboto unavailable";
+    }
+    render();
+  };
+  render();
+  addEventListener("resize", render);
+  setTimeout(render, 4100);
+</script>

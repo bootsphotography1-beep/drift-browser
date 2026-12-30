@@ -13,8 +13,12 @@
 //!   one of its workspaces.
 //! - Every workspace holds at least one tab.
 //! - `Workspace.active` always names a tab in the same workspace.
-//! - Every workspace has 1–4 distinct visible panes including its active tab.
+//! - A split holds 2–4 distinct tabs of its workspace, and a tab is in at most
+//!   one split. The visible panes are the split that holds the active tab, or
+//!   that tab alone. Looking at another tab therefore never takes a split apart.
 //! - Moving focus among visible panes leaves their positions unchanged.
+//! - A tab in a folder is pinned exactly when its folder is. Folder ids come from
+//!   the same counter as tab ids.
 //! - Tab ids are unique across all workspaces and never reused; the
 //!   `next_*_id` counters always exceed every live id.
 //! - Every workspace color is one of [`COLORS`]; profile ids are unique and
@@ -22,6 +26,7 @@
 //! - [`Browser::remove_workspace`] never removes Personal or the last
 //!   remaining workspace.
 
+use crate::layout::{self, Shape};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -47,6 +52,27 @@ pub const STARTER_TABS: [(&str, &str); 3] = [
 pub type TabId = u64;
 /// Identifier of a workspace.
 pub type WorkspaceId = u64;
+/// Identifier of a folder. No tab has the same one.
+pub type FolderId = u64;
+
+/// What a folder is called until it gets a name.
+pub const FOLDER: &str = "New Folder";
+
+/// A row's destination. Only the grid, Saved, and pinned folders survive close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabHome {
+    Regular,
+    Grid,
+    Saved,
+    Folder(FolderId),
+}
+
+impl From<Option<FolderId>> for TabHome {
+    fn from(folder: Option<FolderId>) -> Self {
+        folder.map_or(Self::Regular, Self::Folder)
+    }
+}
 
 /// A single tab.
 ///
@@ -59,6 +85,66 @@ pub struct Tab {
     pub title: String,
     pub url: String,
     pub pinned: bool,
+    /// Full-width Saved row. Older standalone pins stay in the icon grid.
+    #[serde(default)]
+    pub saved: bool,
+    /// The folder it lies in, one of its workspace.
+    #[serde(default)]
+    pub folder: Option<FolderId>,
+}
+
+impl Tab {
+    pub fn is_grid_pin(&self) -> bool {
+        self.pinned && !self.saved && self.folder.is_none()
+    }
+}
+
+/// A named place for tabs in the list. A pinned one stays in the pinned section,
+/// with or without tabs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    pub id: FolderId,
+    pub name: String,
+    pub pinned: bool,
+    pub open: bool,
+}
+
+/// Tabs that share the window, in the order of the cells their shape gives them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Split {
+    pub panes: Vec<TabId>,
+    pub shape: Shape,
+}
+
+/// Persistent record of a pinned tab inside a container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPin {
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub saved: bool,
+    /// Which of the saved folders it lies in.
+    #[serde(default)]
+    pub folder: Option<usize>,
+}
+
+/// Persistent record of a pinned folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedFolder {
+    pub name: String,
+    pub open: bool,
+}
+
+/// Persistent pins belonging to one container, keyed by its profile
+/// (`None` for Personal, `Some(profile)` for isolated containers).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerPins {
+    pub name: String,
+    pub color: String,
+    pub profile: Option<[u8; 16]>,
+    pub pins: Vec<SavedPin>,
+    #[serde(default)]
+    pub folders: Vec<SavedFolder>,
 }
 
 /// A named group of tabs with one to four panes and a focused tab.
@@ -77,13 +163,18 @@ pub struct Workspace {
     /// container, which the host passes when a page is created or woken
     /// (macOS `with_data_store_identifier`, Windows profile name).
     pub profile: Option<[u8; 16]>,
-    /// Tabs in insertion order. The model never reorders this vec;
+    /// Tabs in insertion order until [`Browser::arrange`] changes it.
     /// `pinned` is a flag only (hosts typically render pinned tabs first).
     pub tabs: Vec<Tab>,
     /// The focused tab. Always present in `tabs`.
     pub active: TabId,
-    /// Ordered visible tab IDs, including the active tab.
+    /// Ordered visible tab IDs, including the active tab. Follows from `splits`
+    /// and `active`, and is saved for versions that knew only one split.
     panes: Vec<TabId>,
+    #[serde(default)]
+    splits: Vec<Split>,
+    #[serde(default)]
+    folders: Vec<Folder>,
 }
 
 /// The whole browser state: an ordered list of workspaces plus the id of
@@ -100,12 +191,155 @@ pub struct Browser {
 }
 
 impl Workspace {
-    fn focus(&mut self, id: TabId) {
-        if !self.panes.contains(&id) {
-            let slot = self.panes.iter_mut().find(|p| **p == self.active).unwrap();
-            *slot = id;
+    /// A workspace with one tab in it.
+    fn new(
+        id: WorkspaceId,
+        name: String,
+        color: String,
+        profile: Option<[u8; 16]>,
+        tab: Tab,
+    ) -> Self {
+        Workspace {
+            id,
+            name,
+            color,
+            profile,
+            active: tab.id,
+            panes: vec![tab.id],
+            tabs: vec![tab],
+            splits: Vec::new(),
+            folders: Vec::new(),
         }
+    }
+
+    pub fn folders(&self) -> &[Folder] {
+        &self.folders
+    }
+
+    pub fn splits(&self) -> &[Split] {
+        &self.splits
+    }
+
+    /// How the visible panes share the window.
+    pub fn shape(&self) -> Shape {
+        self.split_of(self.active)
+            .map_or(Shape::default(), |i| self.splits[i].shape)
+    }
+
+    fn has(&self, id: TabId) -> bool {
+        self.tabs.iter().any(|t| t.id == id)
+    }
+
+    fn split_of(&self, id: TabId) -> Option<usize> {
+        self.splits.iter().position(|s| s.panes.contains(&id))
+    }
+
+    /// The tabs that share a split with `id`, or `id` alone.
+    fn mates(&self, id: TabId) -> Vec<TabId> {
+        self.split_of(id)
+            .map_or_else(|| vec![id], |i| self.splits[i].panes.clone())
+    }
+
+    /// The visible panes, worked out from the splits.
+    fn seen(&self) -> Vec<TabId> {
+        self.mates(self.active)
+    }
+
+    /// Whether a closed folder keeps the tab out of the list.
+    fn tucked(&self, tab: &Tab) -> bool {
+        (self.folders.iter()).any(|f| Some(f.id) == tab.folder && !f.open)
+    }
+
+    fn focus(&mut self, id: TabId) {
         self.active = id;
+        let folder = self.tabs.iter().find(|t| t.id == id).unwrap().folder;
+        if let Some(f) = self.folders.iter_mut().find(|f| Some(f.id) == folder) {
+            f.open = true;
+        }
+        self.settle();
+    }
+
+    /// Bring the splits and the visible panes in line with the tabs. A split that
+    /// is down to one tab is none.
+    fn settle(&mut self) {
+        let tabs = &self.tabs;
+        for split in &mut self.splits {
+            split.panes.retain(|id| tabs.iter().any(|t| t.id == *id));
+            split.shape = split.shape.of(split.panes.len());
+        }
+        self.splits.retain(|s| s.panes.len() > 1);
+        self.panes = self.seen();
+    }
+
+    /// Take a tab out of its split and hand on the focus if it had it: to the pane
+    /// that takes its place. Returns whether it was in a split.
+    fn part(&mut self, id: TabId) -> bool {
+        let Some(at) = self.split_of(id) else {
+            return false;
+        };
+        let panes = &mut self.splits[at].panes;
+        let i = panes.iter().position(|&p| p == id).unwrap();
+        panes.remove(i);
+        let next = panes[i.min(panes.len() - 1)];
+        if self.active == id {
+            self.active = next;
+        }
+        self.settle();
+        true
+    }
+
+    /// Remove a tab. What had been around it on the screen takes the focus, and
+    /// otherwise its neighbor in the list, if possible one that can be seen. The
+    /// caller gives an empty workspace a new tab.
+    fn remove(&mut self, id: TabId) -> Tab {
+        self.part(id);
+        let i = self.tabs.iter().position(|t| t.id == id).unwrap();
+        let tab = self.tabs.remove(i);
+        if self.active == id && !self.tabs.is_empty() {
+            let near = (i..self.tabs.len())
+                .chain((0..i).rev())
+                .find(|&n| !self.tucked(&self.tabs[n]))
+                .unwrap_or(i.min(self.tabs.len() - 1));
+            self.focus(self.tabs[near].id);
+        }
+        tab
+    }
+
+    fn accepts(&self, home: TabHome) -> bool {
+        !matches!(home, TabHome::Folder(id) if !self.folders.iter().any(|f| f.id == id))
+    }
+
+    fn put(&mut self, id: TabId, home: TabHome) {
+        let (folder, pinned) = match home {
+            TabHome::Folder(id) => (
+                Some(id),
+                self.folders.iter().any(|f| f.id == id && f.pinned),
+            ),
+            _ => (None, home != TabHome::Regular),
+        };
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+            tab.folder = folder;
+            tab.pinned = pinned;
+            tab.saved = home == TabHome::Saved;
+        }
+    }
+
+    fn valid(&self) -> bool {
+        let mut ids = HashSet::new();
+        let mut split = HashSet::new();
+        self.folders.iter().all(|f| ids.insert(f.id))
+            && self.tabs.iter().all(|t| match t.folder {
+                None => !t.saved || t.pinned,
+                Some(id) => {
+                    !t.saved && (self.folders.iter()).any(|f| f.id == id && f.pinned == t.pinned)
+                }
+            })
+            && self.splits.iter().all(|s| {
+                (2..=MAX_PANES).contains(&s.panes.len())
+                    && s.panes.iter().all(|&id| split.insert(id) && self.has(id))
+            })
+            && self.has(self.active)
+            && self.panes == self.seen()
     }
 }
 
@@ -119,16 +353,10 @@ impl Default for Browser {
             title: title_for("about:blank"),
             url: "about:blank".to_string(),
             pinned: false,
+            saved: false,
+            folder: None,
         };
-        let workspace = Workspace {
-            id: 1,
-            name: "Personal".to_string(),
-            color: COLORS[0].to_string(),
-            profile: None,
-            tabs: vec![tab],
-            active: 1,
-            panes: vec![1],
-        };
+        let workspace = Workspace::new(1, "Personal".into(), COLORS[0].into(), None, tab);
         Browser {
             workspaces: vec![workspace],
             current: 1,
@@ -154,6 +382,8 @@ impl Browser {
                 title: title.to_string(),
                 url: url.to_string(),
                 pinned: false,
+                saved: false,
+                folder: None,
             });
         }
         browser
@@ -189,25 +419,29 @@ impl Browser {
             if w.id >= self.next_workspace_id {
                 return false;
             }
-            if w.tabs.is_empty() || !w.tabs.iter().any(|t| t.id == w.active) {
+            if !w.valid() {
                 return false;
             }
-            if !(1..=MAX_PANES).contains(&w.panes.len()) || !w.panes.contains(&w.active) {
-                return false;
-            }
-            let mut panes = HashSet::new();
-            for id in &w.panes {
-                if !panes.insert(*id) || !w.tabs.iter().any(|t| t.id == *id) {
-                    return false;
-                }
-            }
-            for t in &w.tabs {
-                if !tab_ids.insert(t.id) || t.id >= self.next_tab_id {
+            for id in (w.tabs.iter().map(|t| t.id)).chain(w.folders.iter().map(|f| f.id)) {
+                if !tab_ids.insert(id) || id >= self.next_tab_id {
                     return false;
                 }
             }
         }
         personal == 1
+    }
+
+    /// Take over a session from a version that knew only the panes on screen.
+    /// They become a split. Call it before [`Browser::valid`].
+    pub fn upgrade(&mut self) {
+        for w in &mut self.workspaces {
+            if w.panes.len() > 1 && w.splits.is_empty() {
+                w.splits.push(Split {
+                    panes: w.panes.clone(),
+                    shape: Shape::default(),
+                });
+            }
+        }
     }
 
     /// The current (visible) workspace.
@@ -243,40 +477,35 @@ impl Browser {
     }
 
     /// A transferred native view retains its identity and all page state.
-    pub fn from_tab(tab: Tab) -> Self {
-        let mut browser = Self {
-            next_tab_id: tab.id + 1,
-            ..Self::default()
-        };
-        let ws = browser.current_mut();
-        ws.active = tab.id;
-        ws.panes[0] = tab.id;
-        ws.tabs[0] = tab;
-        browser
-    }
-
     /// Open `url` in a new tab appended to the current workspace and focus
-    /// it. When split view is on, the new tab replaces the focused pane and
-    /// the split pane stays visible. Returns the new tab's id.
+    /// it. It has the window to itself: a split that was on screen stays as it
+    /// is, out of sight. Returns the new tab's id.
     pub fn new_tab(&mut self, url: String) -> TabId {
         let id = self.fresh_tab_id();
+        self.open_tab(id, url);
+        id
+    }
+
+    /// The same for a tab whose id was taken with [`Browser::fresh_tab_id`]
+    /// before there was anything to show in it.
+    pub fn open_tab(&mut self, id: TabId, url: String) {
         let tab = Tab {
             id,
             title: title_for(&url),
             url,
             pinned: false,
+            saved: false,
+            folder: None,
         };
         let ws = self.current_mut();
         ws.tabs.push(tab);
         ws.focus(id);
-        id
     }
 
     /// Focus the tab `id`, switching `current` to its workspace first when
-    /// the tab lives in a background workspace. In split view, selecting
-    /// the split tab swaps focus between the two panes (pane positions stay
-    /// stable); selecting any other tab replaces the focused pane and keeps
-    /// the split pane. Stale id: no-op.
+    /// the tab lives in a background workspace. A tab of a split brings the
+    /// whole split back with it, and any other tab is shown alone. A closed
+    /// folder opens for its tab. Stale id: no-op.
     pub fn select(&mut self, id: TabId) {
         let Some(wi) = self
             .workspaces
@@ -290,37 +519,294 @@ impl Browser {
         ws.focus(id);
     }
 
-    /// Remove one pane, keeping its neighbors in place. The last tab of
-    /// a workspace is always replaced with a blank tab.
+    /// Focus a standalone New Tab, reusing one across repeated pin visits.
+    fn focus_blank(&mut self, wi: usize) {
+        let ws = &self.workspaces[wi];
+        let blank = ws.tabs.iter().find(|t| {
+            !t.pinned && t.folder.is_none() && t.url == "about:blank" && ws.split_of(t.id).is_none()
+        });
+        let id = if let Some(tab) = blank {
+            tab.id
+        } else {
+            let tab = self.fresh_blank_tab();
+            let id = tab.id;
+            self.workspaces[wi].tabs.push(tab);
+            id
+        };
+        self.workspaces[wi].focus(id);
+    }
+
+    /// On restart no visible pane should wake a pin. Keep saved splits intact
+    /// so selecting a member later still brings back the whole split.
+    pub fn rest_pins(&mut self) {
+        for wi in 0..self.workspaces.len() {
+            let ws = &self.workspaces[wi];
+            if ws.tabs.iter().any(|t| t.pinned && ws.panes.contains(&t.id)) {
+                self.focus_blank(wi);
+            }
+        }
+    }
+
+    /// A pin keeps its identity and destination. The host releases its page.
+    /// Closing a background row leaves the current page alone.
+    /// The last tab of a workspace is replaced with a blank one.
     pub fn close(&mut self, id: TabId) {
-        let Some(wi) = self
-            .workspaces
-            .iter()
-            .position(|w| w.tabs.iter().any(|t| t.id == id))
-        else {
+        let Some(wi) = self.workspaces.iter().position(|w| w.has(id)) else {
             return;
         };
+        if let Some(pin) = self.workspaces[wi]
+            .tabs
+            .iter()
+            .find(|t| t.id == id && t.pinned)
+        {
+            let show_start = self.workspaces[wi].active == id || pin.is_grid_pin();
+            self.workspaces[wi].part(id);
+            if show_start {
+                self.focus_blank(wi);
+            }
+            return;
+        }
+        self.workspaces[wi].remove(id);
+        self.refill(wi);
+    }
+
+    /// Explicit removal is separate from ending a live session.
+    pub fn remove_saved(&mut self, id: TabId) -> Option<(usize, Tab)> {
+        let wi = self.workspaces.iter().position(|w| w.id == self.current)?;
         let ws = &mut self.workspaces[wi];
-        let ti = ws.tabs.iter().position(|t| t.id == id).unwrap();
-        ws.tabs.remove(ti);
-        ws.panes.retain(|&p| p != id);
-        if ws.tabs.is_empty() {
+        let index = ws
+            .tabs
+            .iter()
+            .position(|t| t.id == id && t.pinned && !t.is_grid_pin())?;
+        let tab = ws.remove(id);
+        self.refill(wi);
+        Some((index, tab))
+    }
+
+    /// Give a workspace that lost its last tab a blank one.
+    fn refill(&mut self, wi: usize) {
+        if self.workspaces[wi].tabs.is_empty() {
             let tab = self.fresh_blank_tab();
             let ws = &mut self.workspaces[wi];
-            ws.active = tab.id;
-            ws.panes.push(tab.id);
+            let id = tab.id;
             ws.tabs.push(tab);
-        } else if ws.active == id {
-            if ws.panes.is_empty() {
-                ws.panes.push(ws.tabs[ti.min(ws.tabs.len() - 1)].id);
-            }
-            ws.active = ws.panes[0];
+            ws.focus(id);
         }
+    }
+
+    /// Bring back a tab that was closed, into its folder if that is still there.
+    pub fn reopen(&mut self, tab: Tab) -> TabId {
+        self.reopen_at(tab, self.current().tabs.len())
+    }
+
+    /// Undo removal at the previous position, even if other tabs have since closed.
+    pub fn reopen_at(&mut self, tab: Tab, index: usize) -> TabId {
+        let id = self.new_tab(tab.url);
+        let ws = self.current_mut();
+        let home = match tab.folder {
+            Some(f) if ws.accepts(TabHome::Folder(f)) => TabHome::Folder(f),
+            _ if tab.saved || (tab.pinned && tab.folder.is_some()) => TabHome::Saved,
+            _ if tab.pinned => TabHome::Grid,
+            _ => TabHome::Regular,
+        };
+        if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == id) {
+            t.title = tab.title;
+        }
+        ws.put(id, home);
+        let row = ws.tabs.pop().unwrap();
+        ws.tabs.insert(index.min(ws.tabs.len()), row);
+        ws.focus(id);
+        id
+    }
+
+    /// Close all unpinned tabs in `workspace`, keeping every pinned tab
+    /// intact. If the workspace has no pinned tabs, replaces the unpinned
+    /// tabs with a single fresh `about:blank` tab (leaving an already-sole
+    /// blank tab untouched). Folders that are not pinned go with their tabs.
+    /// Returns the number of tabs removed.
+    pub fn close_all_unpinned(&mut self, workspace: WorkspaceId) -> usize {
+        let Some(wi) = self.workspaces.iter().position(|w| w.id == workspace) else {
+            return 0;
+        };
+        let ws = &self.workspaces[wi];
+        if ws.tabs.len() == 1 && !ws.tabs[0].pinned && ws.tabs[0].url == "about:blank" {
+            return 0;
+        }
+        let before = ws.tabs.len();
+        let ws = &mut self.workspaces[wi];
+        ws.tabs.retain(|t| t.pinned);
+        let removed = before - ws.tabs.len();
+        if removed == 0 {
+            return 0;
+        }
+        ws.folders.retain(|f| f.pinned);
+        if !ws.tabs.is_empty() {
+            let kept = |id: &TabId| ws.tabs.iter().any(|t| t.id == *id);
+            if !kept(&ws.active) {
+                let next = ws.panes.iter().copied().find(|id| kept(id));
+                ws.active = next.unwrap_or(ws.tabs[0].id);
+            }
+            ws.settle();
+        }
+        self.refill(wi);
+        removed
+    }
+
+    /// Snapshot every container's pinned tabs for separate persistence so
+    /// saved pins survive close-all and restarts even when session restore
+    /// is disabled.
+    pub fn saved_pins(&self) -> Vec<ContainerPins> {
+        self.workspaces
+            .iter()
+            .filter_map(|w| {
+                let kept: Vec<&Folder> = w.folders.iter().filter(|f| f.pinned).collect();
+                let pins: Vec<SavedPin> = w
+                    .tabs
+                    .iter()
+                    .filter(|t| t.pinned)
+                    .map(|t| SavedPin {
+                        title: t.title.clone(),
+                        saved: t.saved,
+                        url: t.url.clone(),
+                        folder: kept.iter().position(|f| Some(f.id) == t.folder),
+                    })
+                    .collect();
+                if pins.is_empty() && kept.is_empty() {
+                    return None;
+                }
+                Some(ContainerPins {
+                    name: w.name.clone(),
+                    color: w.color.clone(),
+                    profile: w.profile,
+                    pins,
+                    folders: (kept.iter())
+                        .map(|f| SavedFolder {
+                            name: f.name.clone(),
+                            open: f.open,
+                        })
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    /// Merge persisted pins into this browser without duplicating rows or
+    /// creating duplicate profiles. Missing isolated containers are
+    /// recreated with their original profile id, name, and valid color.
+    pub fn merge_pins(&mut self, saved: &[ContainerPins]) {
+        for entry in saved {
+            if entry.pins.is_empty() && entry.folders.is_empty() {
+                continue;
+            }
+            let wi = match self
+                .workspaces
+                .iter()
+                .position(|w| w.profile == entry.profile)
+            {
+                Some(i) => i,
+                None => {
+                    let Some(profile) = entry.profile else {
+                        continue;
+                    };
+                    let id = self.fresh_workspace_id();
+                    let blank = self.fresh_blank_tab();
+                    let color = if COLORS.contains(&entry.color.as_str()) {
+                        entry.color.clone()
+                    } else {
+                        self.next_color()
+                    };
+                    let name = if entry.name.trim().is_empty() {
+                        "Container".to_string()
+                    } else {
+                        entry.name.clone()
+                    };
+                    self.workspaces
+                        .push(Workspace::new(id, name, color, Some(profile), blank));
+                    self.workspaces.len() - 1
+                }
+            };
+            // A folder with the same name is the same folder, once.
+            let mut folders: Vec<FolderId> = Vec::new();
+            for saved in &entry.folders {
+                let there = (self.workspaces[wi].folders.iter())
+                    .find(|f| f.pinned && f.name == saved.name && !folders.contains(&f.id))
+                    .map(|f| f.id);
+                let id = there.unwrap_or_else(|| {
+                    let id = self.fresh_tab_id();
+                    self.workspaces[wi].folders.push(Folder {
+                        id,
+                        name: saved.name.clone(),
+                        pinned: true,
+                        open: saved.open,
+                    });
+                    id
+                });
+                folders.push(id);
+            }
+            // Match each occurrence once. Equal URLs can be different rows,
+            // even in one folder, and merging the same snapshot is idempotent.
+            let mut matched = HashSet::new();
+            for pin in &entry.pins {
+                let folder = pin.folder.and_then(|i| folders.get(i)).copied();
+                if let Some(existing) = self.workspaces[wi].tabs.iter_mut().find(|t| {
+                    t.pinned
+                        && t.folder == folder
+                        && t.saved == pin.saved
+                        && t.url == pin.url
+                        && !matched.contains(&t.id)
+                }) {
+                    matched.insert(existing.id);
+                    if !pin.title.is_empty() {
+                        existing.title = pin.title.clone();
+                    }
+                    continue;
+                }
+                if pin.url != "about:blank" {
+                    if let Some(existing) = self.workspaces[wi]
+                        .tabs
+                        .iter_mut()
+                        .find(|t| !t.pinned && t.url == pin.url)
+                    {
+                        matched.insert(existing.id);
+                        existing.pinned = true;
+                        existing.saved = pin.saved;
+                        existing.folder = folder;
+                        if !pin.title.is_empty() {
+                            existing.title = pin.title.clone();
+                        }
+                        continue;
+                    }
+                }
+                let id = self.fresh_tab_id();
+                matched.insert(id);
+                let title = if pin.title.is_empty() {
+                    title_for(&pin.url)
+                } else {
+                    pin.title.clone()
+                };
+                self.workspaces[wi].tabs.push(Tab {
+                    id,
+                    title,
+                    url: pin.url.clone(),
+                    pinned: true,
+                    saved: pin.saved,
+                    folder,
+                });
+            }
+        }
+    }
+
+    /// Restore pins alongside each container's initial New Tab.
+    pub fn from_saved_pins(saved: &[ContainerPins]) -> Self {
+        let mut browser = Self::default();
+        browser.merge_pins(saved);
+        browser
     }
 
     /// Move tab `id` to workspace `destination`, reloading it there under a
     /// NEW tab id (spec §6: moving a tab to another container reloads it
-    /// there, signed out). Title, URL and the pinned flag are preserved;
+    /// there, signed out). Title, URL and the pinned flag are preserved, its
+    /// folder stays behind;
     /// the fresh id tells the host to build the page in the destination's
     /// profile and drop the old one. The tab lands dormant in the
     /// destination: focus, panes and the current workspace are left
@@ -341,39 +827,21 @@ impl Browser {
         if si == di {
             return false;
         }
-        let (ti, title, url, pinned) = {
-            let ws = &mut self.workspaces[si];
-            let ti = ws.tabs.iter().position(|t| t.id == id).unwrap();
-            let tab = ws.tabs.remove(ti);
-            ws.panes.retain(|&p| p != id);
-            (ti, tab.title, tab.url, tab.pinned)
-        };
-        if self.workspaces[si].tabs.is_empty() {
-            let tab = self.fresh_blank_tab();
-            let ws = &mut self.workspaces[si];
-            ws.active = tab.id;
-            ws.panes.push(tab.id);
-            ws.tabs.push(tab);
-        } else if self.workspaces[si].active == id {
-            let ws = &mut self.workspaces[si];
-            if ws.panes.is_empty() {
-                ws.panes.push(ws.tabs[ti.min(ws.tabs.len() - 1)].id);
-            }
-            ws.active = ws.panes[0];
-        }
+        let tab = self.workspaces[si].remove(id);
+        self.refill(si);
         let new_id = self.fresh_tab_id();
         self.workspaces[di].tabs.push(Tab {
             id: new_id,
-            title,
-            url,
-            pinned,
+            folder: None,
+            ..tab
         });
         true
     }
 
+    /// Show the tab `id` beside the ones on screen. It leaves any other split.
     pub fn split_tab(&mut self, id: TabId) -> bool {
         let ws = self.current_mut();
-        if !ws.tabs.iter().any(|t| t.id == id) {
+        if !ws.has(id) {
             return false;
         }
         if ws.panes.contains(&id) {
@@ -381,36 +849,185 @@ impl Browser {
                 self.toggle_split();
                 return self.panes().len() > 1;
             }
-        } else {
-            if ws.panes.len() >= MAX_PANES {
-                return false;
-            }
-            ws.panes.push(id);
+            ws.active = id;
+            return true;
         }
-        ws.active = id;
+        if ws.panes.len() >= MAX_PANES {
+            return false;
+        }
+        ws.part(id);
+        match ws.split_of(ws.active) {
+            None => ws.splits.push(Split {
+                panes: vec![ws.active, id],
+                shape: Shape::default(),
+            }),
+            Some(i) => {
+                let split = &mut ws.splits[i];
+                split.panes = layout::join(split.shape, &split.panes, id);
+            }
+        }
+        ws.focus(id);
         true
     }
 
-    /// Flip `pinned` on tab `id`. Does not reorder `tabs`. Stale id: no-op.
+    /// Take one tab out of its split and keep it in the list. The neighbors stay
+    /// in order, and focus moves to the pane that takes its place. Returns
+    /// `false` when `id` is in no split.
+    pub fn unsplit(&mut self, id: TabId) -> bool {
+        self.current_mut().part(id)
+    }
+
+    /// Give the visible panes another order or shape. Anything but the same panes
+    /// changes nothing and returns `false`.
+    pub fn tile(&mut self, panes: &[TabId], shape: Shape) -> bool {
+        let ws = self.current_mut();
+        let Some(i) = ws.split_of(ws.active) else {
+            return false;
+        };
+        if !same(panes, &ws.splits[i].panes) {
+            return false;
+        }
+        ws.splits[i] = Split {
+            panes: panes.to_vec(),
+            shape,
+        };
+        ws.settle();
+        true
+    }
+
+    /// Put the tabs of the current workspace in a new order after `id` was moved.
+    /// `tabs` must name every tab once. `split` is the new order of the split that
+    /// holds `id`, and leaving `id` out takes it from there. `home` is where it
+    /// lies now. Anything else, such as a list from before a tab was opened,
+    /// changes nothing and returns `false`.
+    pub fn arrange(
+        &mut self,
+        tabs: &[TabId],
+        id: TabId,
+        split: &[TabId],
+        home: impl Into<TabHome>,
+    ) -> bool {
+        let home = home.into();
+        let ws = self.current_mut();
+        let now: Vec<TabId> = ws.tabs.iter().map(|t| t.id).collect();
+        if !same(tabs, &now) || !ws.has(id) || !ws.accepts(home) {
+            return false;
+        }
+        let at = ws.split_of(id);
+        let mates = at.map_or(&[][..], |i| &ws.splits[i].panes);
+        let rest: Vec<TabId> = mates.iter().copied().filter(|&p| p != id).collect();
+        let leaves = at.is_some() && same(split, &rest);
+        if !leaves && !same(split, mates) {
+            return false;
+        }
+        if leaves {
+            ws.part(id);
+        } else if let Some(i) = at {
+            ws.splits[i].panes = split.to_vec();
+        }
+        ws.tabs
+            .sort_by_key(|t| tabs.iter().position(|&id| id == t.id));
+        ws.put(id, home);
+        ws.settle();
+        true
+    }
+
+    /// Add a folder to the current workspace. A tab goes into it, together with
+    /// the tabs it shares the window with.
+    pub fn add_folder(&mut self, pinned: bool, tab: Option<TabId>) -> FolderId {
+        let id = self.fresh_tab_id();
+        let ws = self.current_mut();
+        ws.folders.push(Folder {
+            id,
+            name: FOLDER.to_string(),
+            pinned,
+            open: true,
+        });
+        if let Some(tab) = tab {
+            self.shelve(tab, Some(id));
+        }
+        id
+    }
+
+    /// Move a tab, and the rest of its split, into a folder or out of any.
+    /// Returns `false` for a stale id.
+    pub fn shelve(&mut self, id: TabId, home: impl Into<TabHome>) -> bool {
+        let home = home.into();
+        let ws = self.current_mut();
+        if !ws.has(id) || !ws.accepts(home) {
+            return false;
+        }
+        for id in ws.mates(id) {
+            ws.put(id, home);
+        }
+        true
+    }
+
+    /// A folder of the current workspace.
+    pub fn folder_mut(&mut self, id: FolderId) -> Option<&mut Folder> {
+        self.current_mut().folders.iter_mut().find(|f| f.id == id)
+    }
+
+    /// Pin a folder with everything in it, or unpin it.
+    pub fn pin_folder(&mut self, id: FolderId, pinned: bool) -> bool {
+        let Some(folder) = self.folder_mut(id) else {
+            return false;
+        };
+        folder.pinned = pinned;
+        for tab in &mut self.current_mut().tabs {
+            if tab.folder == Some(id) {
+                tab.pinned = pinned;
+            }
+        }
+        true
+    }
+
+    /// Remove a folder. Its tabs stay in the list, pinned if they were.
+    pub fn remove_folder(&mut self, id: FolderId) -> bool {
+        let ws = self.current_mut();
+        let before = ws.folders.len();
+        ws.folders.retain(|f| f.id != id);
+        for tab in &mut ws.tabs {
+            tab.folder = tab.folder.filter(|&f| f != id);
+        }
+        ws.folders.len() < before
+    }
+
+    /// Flip `pinned` on tab `id` and take it out of its folder, which has a pin of
+    /// its own. Does not reorder `tabs`. Stale id: no-op.
     pub fn toggle_pin(&mut self, id: TabId) {
         if let Some(t) = self.tab_mut(id) {
             t.pinned = !t.pinned;
+            t.saved = false;
+            t.folder = None;
         }
     }
 
     /// Toggle split view in the current workspace. Enabling picks the tab
-    /// immediately after the active one in list order (wrapping around) as
-    /// the split pane; with fewer than two tabs it does nothing. Disabling
-    /// clears `split`; the active tab keeps focus.
+    /// immediately after the active one in list order (wrapping around), if
+    /// possible one that is in no other split; with fewer than two tabs it does
+    /// nothing. Disabling takes the visible split apart; the active tab keeps
+    /// focus.
     pub fn toggle_split(&mut self) {
         let ws = self.current_mut();
-        if ws.panes.len() > 1 {
-            ws.panes = vec![ws.active];
+        if let Some(i) = ws.split_of(ws.active) {
+            ws.splits.remove(i);
         } else if ws.tabs.len() >= 2 {
+            let n = ws.tabs.len();
             let i = ws.tabs.iter().position(|t| t.id == ws.active).unwrap();
-            let j = (i + 1) % ws.tabs.len();
-            ws.panes = vec![ws.tabs[i.min(j)].id, ws.tabs[i.max(j)].id];
+            let after = || (1..n).map(|k| (i + k) % n);
+            let j = after()
+                .find(|&j| ws.split_of(ws.tabs[j].id).is_none() && !ws.tucked(&ws.tabs[j]))
+                .or_else(|| after().next())
+                .unwrap();
+            let panes = vec![ws.tabs[i.min(j)].id, ws.tabs[i.max(j)].id];
+            ws.part(ws.tabs[j].id);
+            ws.splits.push(Split {
+                panes,
+                shape: Shape::default(),
+            });
         }
+        ws.settle();
     }
 
     /// Add a workspace named `name` holding one fresh `about:blank` tab and
@@ -421,17 +1038,10 @@ impl Browser {
     pub fn add_workspace(&mut self, name: String) -> WorkspaceId {
         let id = self.fresh_workspace_id();
         let tab = self.fresh_blank_tab();
-        let active = tab.id;
         let color = self.next_color();
-        self.workspaces.push(Workspace {
-            id,
-            name,
-            color,
-            profile: Some(uuid::Uuid::new_v4().into_bytes()),
-            tabs: vec![tab],
-            active,
-            panes: vec![active],
-        });
+        let profile = Some(uuid::Uuid::new_v4().into_bytes());
+        self.workspaces
+            .push(Workspace::new(id, name, color, profile, tab));
         id
     }
 
@@ -484,7 +1094,7 @@ impl Browser {
             .to_string()
     }
 
-    fn fresh_tab_id(&mut self) -> TabId {
+    pub fn fresh_tab_id(&mut self) -> TabId {
         let id = self.next_tab_id;
         self.next_tab_id = self.next_tab_id.wrapping_add(1);
         id
@@ -503,8 +1113,15 @@ impl Browser {
             title: title_for("about:blank"),
             url: "about:blank".to_string(),
             pinned: false,
+            saved: false,
+            folder: None,
         }
     }
+}
+
+/// Whether two lists hold the same tabs, each of them once.
+fn same(a: &[TabId], b: &[TabId]) -> bool {
+    a.len() == b.len() && a.iter().collect::<HashSet<_>>() == b.iter().collect()
 }
 
 /// Placeholder title for a URL: `"New Tab"` for `about:blank`, otherwise
@@ -557,8 +1174,76 @@ mod tests {
                 assert!(!w.panes[..i].contains(id));
                 assert!(w.tabs.iter().any(|t| t.id == *id));
             }
+            let mut split = HashSet::new();
+            for s in &w.splits {
+                assert!((2..=MAX_PANES).contains(&s.panes.len()));
+                assert!(s.panes.iter().all(|id| split.insert(*id) && w.has(*id)));
+            }
+            assert_eq!(w.panes.len() > 1, split.contains(&w.active));
+            for t in w.tabs.iter().filter(|t| t.folder.is_some()) {
+                let folder = w.folders.iter().find(|f| Some(f.id) == t.folder);
+                assert_eq!(folder.expect("folder exists").pinned, t.pinned);
+            }
         }
         assert!(b.valid(), "valid() must agree with the invariants");
+    }
+
+    #[test]
+    fn unsplit_keeps_the_tab_and_moves_focus_to_a_neighbor() {
+        let mut b = Browser::default();
+        for id in 2..=3 {
+            b.new_tab("https://example.org".into());
+            b.select(1);
+            assert!(b.split_tab(id));
+            b.select(1);
+        }
+        assert_eq!(b.panes(), &[1, 2, 3]);
+        assert!(!b.unsplit(99));
+        // Another pane keeps the focus where it is.
+        assert!(b.unsplit(3));
+        assert_eq!((b.panes(), b.current().active), (&[1, 2][..], 1));
+        // The focused pane hands it on.
+        assert!(b.unsplit(1));
+        assert_eq!((b.panes(), b.current().active), (&[2][..], 2));
+        assert!(!b.unsplit(2), "one pane always stays");
+        assert_eq!(b.current().tabs.len(), 3);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn arrange_reorders_tabs_and_panes_or_changes_nothing() {
+        let mut b = Browser::default();
+        for _ in 0..3 {
+            b.new_tab("https://example.org".into());
+        }
+        b.select(1);
+        assert!(b.arrange(&[3, 1, 4, 2], 3, &[], None));
+        assert_eq!(tab_ids(b.current()), [3, 1, 4, 2]);
+        assert!(b.split_tab(2) && b.split_tab(4));
+        assert_eq!((b.panes(), b.current().active), (&[1, 2, 4][..], 4));
+        // Panes change places and keep the focus.
+        assert!(b.arrange(&[3, 4, 1, 2], 4, &[4, 1, 2], None));
+        assert_eq!((b.panes(), b.current().active), (&[4, 1, 2][..], 4));
+        // One is pulled out of the split, and the focus goes to its neighbor.
+        assert!(b.arrange(&[1, 2, 3, 4], 4, &[1, 2], None));
+        assert_eq!((b.panes(), b.current().active), (&[1, 2][..], 1));
+        assert_eq!(b.current().tabs.len(), 4);
+        let snapshot = b.clone();
+        for (tabs, id, split, folder) in [
+            (&[1, 2, 3][..], 1, &[1, 2][..], None),
+            (&[1, 2, 3, 3], 1, &[1, 2], None),
+            (&[1, 2, 3, 99], 1, &[1, 2], None),
+            (&[1, 2, 3, 4], 1, &[], None),
+            (&[1, 2, 3, 4], 1, &[1, 1], None),
+            (&[1, 2, 3, 4], 1, &[1, 3], None),
+            (&[1, 2, 3, 4], 3, &[1, 2], None),
+            (&[1, 2, 3, 4], 99, &[], None),
+            (&[1, 2, 3, 4], 3, &[], Some(99)),
+        ] {
+            assert!(!b.arrange(tabs, id, split, folder));
+        }
+        assert_eq!(b, snapshot);
+        assert_invariants(&b);
     }
 
     #[test]
@@ -578,9 +1263,10 @@ mod tests {
         assert_eq!(b, snapshot);
         b.select(2);
         b.close(2);
-        assert_eq!(b.panes(), &[1, 3, 4]);
+        assert_eq!(b.panes(), &[1, 3, 4], "three of four go on");
+        assert_eq!(b.current().active, 3);
         b.select(5);
-        assert_eq!(b.panes(), &[5, 3, 4]);
+        assert_eq!(b.panes(), &[5]);
         let other = b.add_workspace("other".into());
         b.switch(other);
         assert!(!b.split_tab(1));
@@ -647,20 +1333,279 @@ mod tests {
     }
 
     #[test]
-    fn new_tab_replaces_focused_pane_and_keeps_split() {
+    fn a_tab_can_take_its_id_before_it_opens() {
+        let mut b = Browser::default();
+        let kept = b.fresh_tab_id();
+        let other = b.new_tab("https://a.example/".to_string());
+        b.open_tab(kept, "https://b.example/".to_string());
+        assert_ne!(kept, other);
+        assert_eq!(b.current().active, kept);
+        assert_eq!(b.panes(), &[kept]);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn a_new_tab_opens_alone_and_the_split_comes_back_with_its_tabs() {
         let mut b = Browser::default();
         let a = b.current().active;
+        let c = b.new_tab("https://b.example/".to_string());
+        b.toggle_split();
+        assert_eq!(b.panes(), &[a, c]);
+        let n = b.new_tab("https://y.example/".to_string());
+        assert_eq!((b.panes(), b.current().active), (&[n][..], n));
+        assert_eq!(b.current().splits.len(), 1, "the group stays a group");
+        assert_eq!(b.current().splits[0].panes, [a, c]);
+        for id in [a, c] {
+            b.select(id);
+            assert_eq!((b.panes(), b.current().active), (&[a, c][..], id));
+            b.select(n);
+            assert_eq!(b.panes(), &[n]);
+        }
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn closing_split_tabs_shrinks_the_group_and_then_dissolves_it() {
+        let mut b = Browser::default();
+        for _ in 0..3 {
+            b.new_tab("https://b.example/".to_string());
+        }
+        b.select(1);
+        assert!(b.split_tab(2) && b.split_tab(3));
+        // Out of sight as well as on screen.
+        b.select(4);
+        b.close(1);
+        assert_eq!(b.current().splits[0].panes, [2, 3]);
+        assert_eq!(b.panes(), &[4]);
+        b.select(2);
+        assert_eq!(b.panes(), &[2, 3]);
+        b.close(2);
+        assert_eq!((b.panes(), b.current().active), (&[3][..], 3));
+        assert!(b.current().splits.is_empty(), "one tab is no split");
+        assert_eq!(b.current().shape(), Shape::Left);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn groups_live_side_by_side_and_a_tab_is_in_one_at_most() {
+        let mut b = Browser::default();
+        for _ in 0..4 {
+            b.new_tab("https://b.example/".to_string());
+        }
+        b.select(1);
+        assert!(b.split_tab(2));
+        b.select(3);
+        assert!(b.split_tab(4));
+        assert_eq!(b.panes(), &[3, 4]);
+        b.select(1);
+        assert_eq!(b.panes(), &[1, 2]);
+        assert_eq!(b.current().splits.len(), 2);
+        // Taking 3 over leaves 4 alone.
+        assert!(b.split_tab(3));
+        assert_eq!(b.panes(), &[1, 2, 3]);
+        assert_eq!(b.current().splits.len(), 1);
+        assert_invariants(&b);
+        // The next tab that is free is preferred to one of a split.
+        b.select(5);
+        b.toggle_split();
+        assert_eq!(b.panes(), &[4, 5]);
+        assert_eq!(b.current().splits[0].panes, [1, 2, 3]);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn tile_swaps_and_turns_the_visible_panes_only() {
+        let mut b = Browser::default();
+        for _ in 0..3 {
+            b.new_tab("https://b.example/".to_string());
+        }
+        b.select(1);
+        assert!(!b.tile(&[1], Shape::Top), "one pane has no shape");
+        assert!(b.split_tab(2));
+        assert!(b.tile(&[2, 1], Shape::Left));
+        assert_eq!((b.panes(), b.current().active), (&[2, 1][..], 2));
+        assert!(b.tile(&[1, 2], Shape::Bottom));
+        assert_eq!(b.current().shape(), Shape::Top, "two have two shapes");
+        assert!(b.split_tab(3));
+        assert_eq!(
+            (b.panes(), b.current().shape()),
+            (&[1, 2, 3][..], Shape::Top)
+        );
+        assert!(b.tile(&[1, 2, 3], Shape::Bottom));
+        assert_eq!(b.current().shape(), Shape::Bottom);
+        // The fourth takes half of the long one, and the shape is the grid.
+        assert!(b.split_tab(4));
+        assert_eq!(
+            (b.panes(), b.current().shape()),
+            (&[1, 2, 4, 3][..], Shape::Left)
+        );
+        let snapshot = b.clone();
+        for panes in [&[1, 2, 3][..], &[1, 2, 3, 3], &[1, 2, 3, 99], &[]] {
+            assert!(!b.tile(panes, Shape::Top));
+        }
+        assert_eq!(b, snapshot);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn folders_hold_tabs_and_give_them_back() {
+        let mut b = Browser::default();
+        for _ in 0..3 {
+            b.new_tab("https://b.example/".to_string());
+        }
+        b.select(1);
+        assert!(b.split_tab(2));
+        // A split goes into a folder as one.
+        let f = b.add_folder(false, Some(1));
+        let of = |b: &Browser| -> Vec<_> { b.current().tabs.iter().map(|t| t.folder).collect() };
+        assert_eq!(of(&b), [Some(f), Some(f), None, None]);
+        assert_eq!(b.current().folders[0].name, FOLDER);
+        assert!(b.shelve(3, Some(f)));
+        assert!(!b.shelve(3, Some(99)) && !b.shelve(99, Some(f)));
+        // Dragging says where the tab lies now.
+        assert!(b.arrange(&[1, 2, 4, 3], 4, &[], Some(f)));
+        assert!(b.arrange(&[1, 2, 4, 3], 3, &[], None));
+        assert_eq!(of(&b), [Some(f), Some(f), Some(f), None]);
+        // The pin is the folder's, and a tab that gets its own leaves it.
+        assert!(b.pin_folder(f, true));
+        assert_eq!(b.current().tabs.iter().filter(|t| t.pinned).count(), 3);
+        assert_invariants(&b);
+        b.toggle_pin(4);
+        assert_eq!(
+            (b.tab(4).unwrap().pinned, b.tab(4).unwrap().folder),
+            (false, None)
+        );
+        // A closed one opens for the tab that is selected in it.
+        b.select(3);
+        b.folder_mut(f).unwrap().open = false;
+        b.select(1);
+        assert!(b.current().folders[0].open);
+        // Its tabs outlive it, pinned as they were.
+        assert!(b.remove_folder(f) && !b.remove_folder(f));
+        assert!(b.tab(1).unwrap().pinned && b.tab(1).unwrap().folder.is_none());
+        assert_eq!(b.current().tabs.len(), 4);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn a_pinned_folder_stays_when_its_tabs_are_closed() {
+        let mut b = Browser::default();
+        let t = b.new_tab("https://b.example/".to_string());
+        let kept = b.add_folder(true, Some(t));
+        let loose = b.add_folder(false, Some(1));
+        assert_eq!(b.close_all_unpinned(1), 1);
+        assert_eq!(tab_ids(b.current()), [t]);
+        assert!(b.folder_mut(loose).is_none());
+        let gone = b.tab(t).unwrap().clone();
+        b.close(t);
+        assert_eq!(b.tab(t), Some(&gone));
+        assert_ne!(b.current().active, t);
+        assert!(b.remove_saved(t).is_some());
+        assert!(b.tab(t).is_none());
+        assert_eq!(b.current().folders.len(), 1);
+        assert_eq!(b.current().tabs[0].url, "about:blank");
+        b.folder_mut(kept).unwrap().name = "Reading".into();
+        let next = Browser::from_saved_pins(&b.saved_pins());
+        assert!(next.valid());
+        assert_eq!(next.current().folders[0].name, "Reading");
+        assert!(next.current().folders[0].pinned);
+        // Reopened, it is back where it was.
+        let back = b.reopen(gone);
+        assert_eq!(b.tab(back).unwrap().folder, Some(kept));
+        assert!(b.tab(back).unwrap().pinned);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn drag_between_saved_folder_and_regular_preserves_identity_and_undo() {
+        let mut b = Browser::default();
+        let t = b.new_tab("https://read.example/".into());
+        let other = b.new_tab("https://other.example/".into());
+        let folder = b.add_folder(true, None);
+        let order = [t, 1, other];
+        assert!(b.arrange(&order, t, &[], TabHome::Saved));
+        assert!(b.tab(t).unwrap().saved);
+        assert!(b.remove_saved(other).is_none());
+        for home in [TabHome::Saved, TabHome::Folder(folder)] {
+            assert!(b.arrange(&order, t, &[], home));
+            let kept = b.tab(t).unwrap().clone();
+            assert!(kept.pinned);
+            b.close(t);
+            assert_eq!(b.current().active, other, "background close");
+            assert_eq!(b.tab(t), Some(&kept));
+            b.select(t);
+            assert_eq!(b.tab(t).unwrap().url, "https://read.example/");
+            b.close(t);
+            assert_eq!(b.current().active, 1);
+            assert_eq!(b.tab(t), Some(&kept));
+            b.select(other);
+            assert_invariants(&b);
+        }
+        assert!(b.arrange(&order, t, &[], TabHome::Regular));
+        assert!(!b.tab(t).unwrap().pinned && b.tab(t).unwrap().folder.is_none());
+        assert!(b.shelve(t, TabHome::Saved));
+        let (index, removed) = b.remove_saved(t).unwrap();
+        assert!(b.tab(t).is_none() && b.remove_saved(t).is_none());
+        let back = b.reopen_at(removed, index);
+        assert_eq!(tab_ids(b.current()), [back, 1, other]);
+        assert!(b.tab(back).unwrap().saved);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn pinned_folders_are_saved_per_container_and_merge_once() {
+        let mut b = Browser::default();
+        let work = b.add_workspace("Work".into());
+        b.switch(work);
+        let t = b.new_tab("https://linear.app/".to_string());
+        let f = b.add_folder(true, Some(t));
+        b.add_folder(false, None);
+        b.folder_mut(f).unwrap().name = "Team".into();
+        b.folder_mut(f).unwrap().open = false;
+        let saved = b.saved_pins();
+        assert_eq!(saved.len(), 1, "Personal has nothing to save");
+        assert_eq!(
+            (saved[0].folders.len(), saved[0].pins[0].folder),
+            (1, Some(0))
+        );
+
+        let mut next = Browser::from_saved_pins(&saved);
+        for _ in 0..2 {
+            assert_invariants(&next);
+            assert!(next.workspaces[0].folders.is_empty());
+            let ws = &next.workspaces[1];
+            assert_eq!((ws.folders.len(), ws.tabs.len()), (1, 2));
+            assert_eq!(
+                (ws.folders[0].name.as_str(), ws.folders[0].open),
+                ("Team", false)
+            );
+            assert_eq!(ws.tabs[1].folder, Some(ws.folders[0].id));
+            next.merge_pins(&saved);
+        }
+        // Files from before folders still read.
+        let old = r#"[{"name":"Personal","color":"indigo","profile":null,
+            "pins":[{"title":"A","url":"https://a.example/"}]}]"#;
+        let pins: Vec<ContainerPins> = serde_json::from_str(old).unwrap();
+        assert!(Browser::from_saved_pins(&pins).current().tabs[1].pinned);
+    }
+
+    #[test]
+    fn a_session_from_before_groups_keeps_its_split() {
+        let mut b = Browser::default();
         b.new_tab("https://b.example/".to_string());
         b.toggle_split();
-        assert!(b.current().panes.contains(&a));
-        let n = b.new_tab("https://y.example/".to_string());
-        let ws = b.current();
-        assert_eq!(ws.active, n);
-        assert!(ws.panes.contains(&a));
-        // list order a < n, so the left pane is a and the right pane is the
-        // new tab
-        assert_eq!(b.panes(), &[a, n]);
-        assert_invariants(&b);
+        let mut value = serde_json::to_value(&b).unwrap();
+        let ws = value["workspaces"][0].as_object_mut().unwrap();
+        ws.remove("splits");
+        ws.remove("folders");
+        for tab in ws["tabs"].as_array_mut().unwrap() {
+            tab.as_object_mut().unwrap().remove("folder");
+        }
+        let mut old: Browser = serde_json::from_value(value).unwrap();
+        assert!(!old.valid());
+        old.upgrade();
+        assert_eq!(old, b);
+        assert!(old.valid());
     }
 
     #[test]
@@ -765,19 +1710,18 @@ mod tests {
     }
 
     #[test]
-    fn select_third_tab_replaces_focused_pane_and_keeps_split() {
+    fn select_shows_a_tab_of_no_split_alone() {
         let mut b = Browser::default();
         let a = b.current().active;
         let c = b.new_tab("https://b.example/".to_string());
         let d = b.new_tab("https://c.example/".to_string());
         b.select(a);
         b.toggle_split(); // next after a is c
-        assert!(b.current().panes.contains(&c));
+        assert_eq!(b.panes(), &[a, c]);
         b.select(d);
-        assert_eq!(b.current().active, d);
-        assert!(b.current().panes.contains(&c));
-        // list order a < c < d → left pane is c, right pane is d
-        assert_eq!(b.panes(), &[d, c]);
+        assert_eq!((b.panes(), b.current().active), (&[d][..], d));
+        b.select(c);
+        assert_eq!((b.panes(), b.current().active), (&[a, c][..], c));
         assert_invariants(&b);
     }
 
@@ -1076,6 +2020,36 @@ mod tests {
         b.workspaces[0].panes = vec![1, 2, 3, 4, 2];
         assert!(!b.valid(), "more panes than MAX_PANES");
 
+        let split = |panes: &[TabId]| Split {
+            panes: panes.to_vec(),
+            shape: Shape::Left,
+        };
+        for (splits, why) in [
+            (vec![split(&[1])], "a split of one"),
+            (vec![split(&[1, 1])], "a tab twice in a split"),
+            (vec![split(&[1, 99])], "a split names a missing tab"),
+            (vec![split(&[1, 2]), split(&[2, 3])], "a tab in two splits"),
+            (vec![split(&[1, 2])], "the visible panes are not the split"),
+        ] {
+            let mut b = good.clone();
+            b.workspaces[0].splits = splits;
+            assert!(!b.valid(), "{why}");
+        }
+
+        let mut b = good.clone();
+        b.workspaces[0].tabs[0].folder = Some(99);
+        assert!(!b.valid(), "a tab names a missing folder");
+
+        let mut b = good.clone();
+        b.add_folder(true, Some(1));
+        b.workspaces[0].tabs[0].pinned = false;
+        assert!(!b.valid(), "a loose tab in a pinned folder");
+
+        let mut b = good.clone();
+        b.add_folder(true, None);
+        b.workspaces[0].folders[0].id = 1;
+        assert!(!b.valid(), "a folder with the id of a tab");
+
         let mut b = good.clone();
         b.add_workspace("A".into());
         b.workspaces[1].tabs[0].id = 1;
@@ -1174,6 +2148,176 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_pin_shows_new_tab_and_selecting_it_reuses_the_pin() {
+        let mut b = Browser::default();
+        let start = b.current().active;
+        let pin = b.new_tab("https://pinned.example/".into());
+        b.toggle_pin(pin);
+        let saved = b.saved_pins();
+        let reg = b.new_tab("https://regular.example/".into());
+
+        // A background close and a foreground close both land on New Tab.
+        for _ in 0..2 {
+            b.close(pin);
+            assert_eq!(b.panes(), [start]);
+            assert_eq!(tab_ids(b.current()), [start, pin, reg]);
+            assert_eq!(b.saved_pins(), saved);
+            b.select(pin);
+            assert_eq!(b.panes(), [pin]);
+        }
+        b.close(start);
+        b.close(reg);
+        b.close(pin);
+        let blank = b.current().active;
+        assert_eq!(b.tab(blank).unwrap().url, "about:blank");
+        assert_eq!(tab_ids(b.current()), [pin, blank]);
+        b.toggle_pin(pin);
+        assert!(b.saved_pins().is_empty());
+        b.close(pin);
+        assert_eq!(tab_ids(b.current()), [blank]);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn restoring_a_split_with_a_pin_keeps_it_dormant_until_selection() {
+        let mut b = Browser::default();
+        let pin = b.new_tab("https://pin.example/".into());
+        b.toggle_pin(pin);
+        b.select(1);
+        assert!(b.split_tab(pin));
+        b.select(1);
+        let split = b.panes().to_vec();
+        b.rest_pins();
+        let blank = b.current().active;
+        assert_ne!(blank, 1, "the blank pane belongs to a split");
+        assert_eq!(b.panes(), [blank]);
+        b.select(pin);
+        assert_eq!(b.panes(), split);
+        b.close(pin);
+        assert_eq!(b.current().splits().len(), 0);
+        assert_eq!(b.panes(), [1]);
+        assert!(b.tab(pin).unwrap().pinned);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn close_all_unpinned_preserves_pins_per_container() {
+        let mut b = Browser::default();
+        let personal = b.current().id;
+        let p1 = b.new_tab("https://p1.example/".to_string());
+        let p2 = b.new_tab("https://p2.example/".to_string());
+        b.toggle_pin(p1);
+        b.toggle_pin(p2);
+        let _r1 = b.new_tab("https://r1.example/".to_string());
+        let _r2 = b.new_tab("https://r2.example/".to_string());
+
+        let work = b.add_workspace("Work".to_string());
+        b.switch(work);
+        let wp = b.new_tab("https://work-pin.example/".to_string());
+        b.toggle_pin(wp);
+        let _wr = b.new_tab("https://work-reg.example/".to_string());
+
+        assert_eq!(b.close_all_unpinned(personal), 3); // blank + r1 + r2
+        assert_eq!(tab_ids(workspace(&b, personal)), vec![p1, p2]);
+        assert_eq!(workspace(&b, personal).active, p1);
+        assert_eq!(workspace(&b, personal).panes, vec![p1]);
+        assert_eq!(b.close_all_unpinned(personal), 0);
+
+        // Work container unaffected until explicitly closed.
+        assert_eq!(workspace(&b, work).tabs.len(), 3);
+        assert_eq!(b.close_all_unpinned(work), 2);
+        assert_eq!(tab_ids(workspace(&b, work)), vec![wp]);
+        assert_eq!(workspace(&b, work).active, wp);
+        assert_eq!(b.close_all_unpinned(u64::MAX), 0);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn close_all_unpinned_without_pins_leaves_one_blank_tab() {
+        let mut b = Browser::default();
+        let ws = b.current().id;
+        assert_eq!(b.close_all_unpinned(ws), 0, "sole blank tab stays put");
+        b.new_tab("https://a.example/".to_string());
+        b.new_tab("https://b.example/".to_string());
+        assert_eq!(b.close_all_unpinned(ws), 3);
+        assert_eq!(b.current().tabs.len(), 1);
+        assert_eq!(b.current().tabs[0].url, "about:blank");
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn saved_pins_merge_and_from_saved_pins_survive_restore_disabled() {
+        let mut b = Browser::first_run();
+        let google = b.current().tabs[1].id;
+        b.toggle_pin(google);
+        let custom = b.new_tab("https://docs.rs/".to_string());
+        b.tab_mut(custom).unwrap().title = "Docs".to_string();
+        b.toggle_pin(custom);
+
+        let work = b.add_workspace("Work".to_string());
+        b.switch(work);
+        let work_profile = b.current().profile;
+        let wp = b.new_tab("https://linear.app/".to_string());
+        b.tab_mut(wp).unwrap().title = "Linear".to_string();
+        b.toggle_pin(wp);
+        b.new_tab("https://ephemeral.example/".to_string());
+
+        let snapshot = b.saved_pins();
+        assert_eq!(snapshot.len(), 2);
+
+        // Fresh browser with restore disabled keeps only pinned tabs and profiles.
+        let fresh = Browser::from_saved_pins(&snapshot);
+        assert!(fresh.valid());
+        assert_eq!(fresh.workspaces.len(), 2);
+        let p_ws = &fresh.workspaces[0];
+        assert_eq!(p_ws.profile, None);
+        assert_eq!(
+            p_ws.tabs
+                .iter()
+                .map(|t| (t.url.as_str(), t.pinned))
+                .collect::<Vec<_>>(),
+            vec![
+                ("about:blank", false),
+                ("https://www.google.com/", true),
+                ("https://docs.rs/", true),
+            ]
+        );
+        assert_eq!(p_ws.active, p_ws.tabs[0].id);
+        let w_ws = &fresh.workspaces[1];
+        assert_eq!(w_ws.name, "Work");
+        assert_eq!(w_ws.profile, work_profile);
+        assert_eq!(w_ws.tabs.len(), 2);
+        assert_eq!(w_ws.active, w_ws.tabs[0].id);
+        assert_eq!(w_ws.tabs[1].url, "https://linear.app/");
+        assert!(w_ws.tabs[1].pinned);
+
+        // Merging into first_run promotes matching starter tab instead of duplicating.
+        let mut fallback = Browser::first_run();
+        fallback.merge_pins(&snapshot);
+        assert_eq!(
+            fallback.workspaces[0]
+                .tabs
+                .iter()
+                .filter(|t| t.url == "https://www.google.com/")
+                .count(),
+            1
+        );
+        assert!(
+            fallback.workspaces[0]
+                .tabs
+                .iter()
+                .find(|t| t.url == "https://www.google.com/")
+                .unwrap()
+                .pinned
+        );
+        // Merging again is idempotent.
+        let count_before = fallback.workspaces[0].tabs.len();
+        fallback.merge_pins(&snapshot);
+        assert_eq!(fallback.workspaces[0].tabs.len(), count_before);
+        assert_invariants(&fallback);
+    }
+
+    #[test]
     fn toggle_pin_flips_the_flag_without_reordering() {
         let mut b = Browser::default();
         let a = b.current().active;
@@ -1250,7 +2394,7 @@ mod tests {
             rng ^= rng << 17;
             (rng >> 32) as u32
         };
-        for _ in 0..1000 {
+        for _ in 0..4000 {
             let tabs: Vec<TabId> = b
                 .workspaces
                 .iter()
@@ -1258,7 +2402,10 @@ mod tests {
                 .collect();
             let spaces: Vec<WorkspaceId> = b.workspaces.iter().map(|w| w.id).collect();
             let pick_tab = |r: u32| tabs[(r as usize) % tabs.len()];
-            match next() % 11 {
+            let folders: Vec<_> = b.current().folders.iter().map(|f| f.id).collect();
+            let pick_folder =
+                |r: u32| (!folders.is_empty()).then(|| folders[(r as usize) % folders.len()]);
+            match next() % 19 {
                 0 => {
                     b.new_tab(format!("https://t{}.example/", next()));
                 }
@@ -1287,6 +2434,35 @@ mod tests {
                 9 => {
                     let dest = spaces[(next() as usize) % spaces.len()];
                     b.remove_workspace(dest);
+                }
+                10 | 11 => {
+                    b.split_tab(pick_tab(next()));
+                }
+                12 => {
+                    b.unsplit(pick_tab(next()));
+                }
+                13 => {
+                    let mut panes = b.panes().to_vec();
+                    panes.rotate_left(1);
+                    b.tile(&panes, Shape::ALL[(next() as usize) % 4]);
+                }
+                14 => {
+                    b.add_folder(next() % 2 == 0, Some(pick_tab(next())));
+                }
+                15 => {
+                    b.shelve(pick_tab(next()), pick_folder(next()));
+                }
+                16 => {
+                    if let Some(id) = pick_folder(next()) {
+                        b.pin_folder(id, next() % 2 == 0);
+                        b.folder_mut(id).unwrap().open = next() % 2 == 0;
+                    }
+                }
+                17 => {
+                    b.remove_folder(pick_folder(next()).unwrap_or(u64::MAX));
+                    if next() % 8 == 0 {
+                        b.close_all_unpinned(b.current);
+                    }
                 }
                 _ => {
                     let id = pick_tab(next());

@@ -1,7 +1,13 @@
 pub mod address;
+pub mod anchor;
+pub mod backdrop;
+pub mod daylight;
+pub mod downloads;
 pub mod filter;
 pub mod idle;
 pub mod layout;
 pub mod model;
 pub mod preferences;
-pub mod wield;
+pub mod profile;
+pub mod sound;
+pub mod storage;

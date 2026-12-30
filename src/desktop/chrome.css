@@ -6,8 +6,16 @@ body {
   height: 100%;
   overflow: clip; /* never scroll, not even to reveal a focused tab */
 }
+:root[data-early] body {
+  opacity: 0; /* a page goes first, see chrome.js. A child could undo visibility. */
+}
+:root[data-dawn] #scenery {
+  opacity: 0 !important; /* the field comes first, then the evening behind it */
+}
 body {
   margin: 0;
+  /* WebKit knows only the prefixed name. Words can be marked in fields alone. */
+  -webkit-user-select: none;
   user-select: none;
   --inset: 54px;
   --controls: 126px;
@@ -40,27 +48,27 @@ body.mac {
   position: absolute;
   inset: 0 auto 0 0;
   width: 1px;
-  background: var(--line);
+  background: var(--stroke);
 }
 #mat-top {
   left: 0;
   right: 0;
   height: 44px;
-  box-shadow: inset 0 -1px var(--line);
+  box-shadow: inset 0 -1px var(--stroke);
 }
 .glass .mat {
   background: var(--glass-tint);
 }
 .glass #mat-side {
-  box-shadow: inset 0 1px var(--glass-edge);
+  box-shadow: inset 0 1px var(--stroke-edge);
 }
 .glass #mat-side i {
-  background: var(--glass-seam);
+  background: var(--stroke-seam);
 }
 .glass #mat-top {
   box-shadow:
-    inset 0 1px var(--glass-edge),
-    inset 0 -1px var(--glass-seam);
+    inset 0 1px var(--stroke-edge),
+    inset 0 -1px var(--stroke-seam);
 }
 .glass aside {
   --secondary: var(--glass-muted);
@@ -178,7 +186,8 @@ button svg:not(.dab),
   height: 34px;
   min-width: 0;
   border-radius: 10px;
-  background: var(--sunken);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  box-shadow: inset 0 0 0 var(--hair) var(--stroke);
   padding: 0 2px 0 12px;
   flex: 16;
   margin: 0 8px;
@@ -189,21 +198,35 @@ button svg:not(.dab),
 #address {
   outline: none;
   flex: 1;
+  -webkit-user-select: text;
   user-select: text;
   height: 100%;
+}
+/* Never seen. It has to be laid out to take the keyboard. */
+#ahead {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 #address::placeholder {
   color: var(--muted);
 }
 #message {
   position: absolute;
-  z-index: 6;
+  /* Over the setup, which can be all there is after a loss. */
+  z-index: 61;
   top: 7px;
   left: 50%;
+  width: max-content;
+  max-width: calc(100vw - 32px);
   padding: 7px 14px;
+  text-align: center;
+  text-wrap: balance;
   background: var(--raised);
   border-radius: 10px;
-  box-shadow: 0 1px 6px var(--shadow);
+  box-shadow: 0 0 0 var(--hair) var(--stroke), 0 1px 6px var(--shadow);
   pointer-events: none;
 }
 #panes > .stage {
@@ -220,37 +243,15 @@ button svg:not(.dab),
   background: transparent;
   border-color: transparent;
 }
-#film,
-#film .mist {
+#film {
   position: absolute;
   inset: 0;
-}
-#film {
   overflow: clip;
 }
-#panes > :is(#film, #title, #gale) {
+#panes > :is(#film, #title) {
   pointer-events: none;
 }
-.land {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-}
-.draft {
-  opacity: 0;
-}
-.land canvas {
-  position: absolute;
-  will-change: transform;
-}
-.stand {
-  position: absolute;
-  left: 30%;
-  top: 30%;
-  visibility: visible;
-}
-.air,
-#gale {
+.air {
   position: absolute;
   width: 100%;
   height: 100%;
@@ -259,15 +260,6 @@ button svg:not(.dab),
   [data-film] {
     display: none;
   }
-}
-/* The words are in focus, so the country right behind them is not. A breath of
-   paper in the blur keeps them easy to read. */
-/* Larger than the window, so it has faded out completely before its own edge. */
-#film .mist {
-  inset: -20%;
-  background: radial-gradient(34% 30% at 50% 50%, color-mix(in srgb, var(--canvas) 66%, transparent), color-mix(in srgb, var(--canvas) 48%, transparent) 55%, transparent);
-  backdrop-filter: blur(17px) saturate(1.2);
-  mask-image: radial-gradient(44% 40% at 50% 50%, #000 42%, rgb(0 0 0/0.6) 68%, transparent);
 }
 #title {
   position: absolute;
@@ -344,6 +336,21 @@ aside {
 #tabs {
   position: relative;
 }
+/* The list reaches the edges of the sidebar and is cut there, so tabs that
+   slide past leave through the edge. It never scrolls sideways. */
+body:not(.top) #scroll {
+  margin: 0 -12px;
+  padding: 0 12px;
+  overflow: hidden auto;
+}
+.leftover {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  overflow: visible clip;
+  pointer-events: none;
+  will-change: transform;
+}
 .tab {
   display: flex;
   align-items: center;
@@ -353,6 +360,8 @@ aside {
   border-radius: 8px;
   height: 36px;
   min-width: 0;
+  /* A row that is out of sight costs nothing while a long list moves. */
+  content-visibility: auto;
   transition: background-color 140ms var(--ease-s);
 }
 .tab.active {
@@ -369,7 +378,7 @@ aside {
   position: absolute;
   top: 0;
   left: 0;
-  background: var(--line);
+  background: var(--stroke);
   pointer-events: none;
 }
 .tab:focus-within {
@@ -416,15 +425,15 @@ aside {
 .act svg {
   width: 14px !important;
 }
-.regular .pin {
-  right: 27px;
+.regular .remove {
+  right: 29px;
 }
 .tab:focus-within .act {
   opacity: 1;
   pointer-events: auto;
 }
 .regular .tab:focus-within .select {
-  padding-right: 50px;
+  padding-right: var(--actions, 30px);
 }
 .pinned .tab:not(.active) {
   background-color: var(--hover);
@@ -513,16 +522,12 @@ body:not(.wide, .top) .select {
 .pane,
 #panes > .stage {
   inset: 0 auto auto 0;
-  border: 1px solid var(--line);
-}
-.pane.focused {
-  box-shadow: 0 0 0 2px var(--selected);
+  border: 1px solid var(--stroke);
 }
 .divider {
   z-index: 1;
   touch-action: none;
   border-radius: 6px;
-  transition: background 0.18s;
 }
 #vertical {
   left: 0;
@@ -536,8 +541,6 @@ body:not(.wide, .top) .select {
   height: 8px;
   cursor: row-resize;
 }
-.divider:is(:focus-visible, :hover),
-.resizing .divider,
 .dragging .divider {
   background: var(--selected);
 }
@@ -559,7 +562,7 @@ body:not(.wide, .top) .select {
   border-radius: 8px;
   background: var(--raised);
   box-shadow:
-    0 0 0 1px var(--line),
+    0 0 0 1px var(--stroke),
     0 8px 20px -6px var(--shadow);
   font-weight: 600;
   pointer-events: none;
@@ -598,7 +601,7 @@ body:not(.wide, .top) .select {
     pointer-events: auto;
   }
   .regular .tab:hover .select {
-    padding-right: 50px;
+    padding-right: var(--actions, 30px);
   }
   .btn:hover {
     filter: brightness(1.08);
@@ -633,19 +636,9 @@ body:not(.wide, .top) .select {
     min-width: 10px;
   }
 }
-@container (max-width:470px) {
-  .beat,
-  .beat.start {
-    width: calc(100% - 24px) !important;
-  }
-}
 @container (max-height:470px) {
   .col {
     padding: 16px 0 36px;
-  }
-  .center .wm {
-    margin: 4px auto 10px;
-    width: 104px;
   }
   .center .disp {
     font-size: 20px !important;
@@ -658,8 +651,41 @@ body:not(.wide, .top) .select {
   }
 }
 
-#menu {
-  display: none;
+/* Keep the glass mounted between edits. Only the list scrolls, so the
+   highlights along the rim stay aligned with the field. */
+body:not(.palette) #menu {
+  position: fixed;
+  z-index: 70;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  padding: 6px;
+  visibility: hidden;
+  --on: 0;
+  transform-origin: top;
+  transform: scale(.97);
+  transition: transform 160ms var(--s), --on 160ms var(--s), visibility 0s 160ms;
+}
+body:not(.palette) #menu.open {
+  visibility: visible;
+  --on: 1;
+  transform: none;
+  transition-delay: 0s;
+}
+#menu .ice {
+  --tint: color-mix(in srgb, var(--canvas) calc(78% + var(--tint-shift)), transparent);
+  --fog: 18px;
+}
+#menu .ice .frost { -webkit-mask: none; mask: none }
+body:not(.palette) #results {
+  height: auto;
+  max-height: 304px;
+  opacity: var(--on);
+  overscroll-behavior: contain;
+}
+@media (prefers-reduced-motion: reduce) {
+  body:not(.palette) #menu { transform: none }
 }
 .palette {
   height: 100vh;
@@ -676,7 +702,7 @@ body:not(.wide, .top) .select {
   left: 8px;
   right: 8px;
   background: var(--raised);
-  border: 1px solid var(--line);
+  border: 1px solid var(--stroke);
   padding: 8px;
 }
 .palette #bar {
@@ -687,6 +713,7 @@ body:not(.wide, .top) .select {
 }
 .palette #field {
   height: 44px;
+  padding-left: 10px; /* the column of the rows below */
   gap: 10px;
   margin: 0;
   font-size: 16px;
@@ -706,6 +733,10 @@ body:not(.wide, .top) .select {
   scrollbar-width: none;
   height: 100%;
 }
+.palette #results { overflow-anchor: none }
+.palette #results::before, .palette #results::after { content: ""; display: block }
+.palette #results::before { height: var(--above, 0px) }
+.palette #results::after { height: var(--below, 0px) }
 #results button {
   position: relative;
   display: flex;
@@ -716,13 +747,41 @@ body:not(.wide, .top) .select {
   border-radius: 8px;
   padding: 0 10px;
 }
+#results button.suggestion {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 40%);
+  gap: 8px;
+  text-align: left;
+  font: var(--fw) 13px/18px var(--fu);
+  color: var(--ink);
+}
+body:not(.palette) #results button { height: 38px; padding: 0 var(--lead, 8px); column-gap: var(--between, 8px) }
+/* The corner of the slab, less the space around the rows. */
+body:not(.palette) #results :is(button, .hl) { border-radius: 10px }
+.palette #results button.suggestion { gap: 10px; font: var(--fw) 14px/20px var(--fu) }
+#results .suggestion > svg { color: var(--secondary) }
+#results .suggestion kbd {
+  margin-right: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--secondary);
+  font: var(--fw) 11px/16px var(--fu);
+  background: none;
+  padding: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  #results button:not(.chosen):hover { background: var(--hover) }
+}
 #results .hl {
   inset: 0 0 auto;
 }
-#results kbd {
+#results :is(kbd, .binding) {
   margin-left: auto;
+  margin-right: 0;
   white-space: nowrap;
 }
+#results .binding { overflow: visible }
+#results .binding kbd { margin-left: 0 }
 #results kbd.k {
   font-size: 19px;
   background: none;

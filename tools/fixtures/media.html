@@ -1,0 +1,23 @@
+<title>Tone</title><style>body{margin:0;height:100vh;background:#cbe9ff}</style>
+<p id=now>First</p><audio id=player loop></audio>
+<script>
+// A second of a very quiet tone. Engines call it audible, and people hardly do.
+const rate = 8000, wav = new DataView(new ArrayBuffer(44 + rate * 2));
+[..."RIFF"].forEach((c, i) => wav.setUint8(i, c.charCodeAt()));
+[..."WAVEfmt "].forEach((c, i) => wav.setUint8(8 + i, c.charCodeAt()));
+[..."data"].forEach((c, i) => wav.setUint8(36 + i, c.charCodeAt()));
+[[4, 36 + rate * 2], [16, 16], [24, rate], [28, rate * 2], [40, rate * 2]].forEach(([at, n]) => wav.setUint32(at, n, true));
+[[20, 1], [22, 1], [32, 2], [34, 16]].forEach(([at, n]) => wav.setUint16(at, n, true));
+for (let i = 0; i < rate; i++) wav.setInt16(44 + i * 2, 260 * Math.sin((2 * Math.PI * 220 * i) / rate), true);
+player.src = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+let skipped = 0;
+if (!location.search.includes("single"))
+  navigator.mediaSession.setActionHandler("nexttrack", () => { skipped++; now.textContent = document.title = "Second tone"; });
+if (location.search.includes("embed")) {
+  // The same player on another site, which this page cannot reach.
+  const frame = document.createElement("iframe");
+  frame.src = `http://localhost:${location.port}/media?inside`;
+  frame.allow = "autoplay";
+  document.body.append(frame);
+} else player.play();
+</script>

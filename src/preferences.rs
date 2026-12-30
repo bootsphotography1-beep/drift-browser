@@ -1,6 +1,6 @@
 //! Per-user saved preferences for floe v2.
 //!
-//! Stores ten settings as JSON in a per-user directory:
+//! Stores settings as JSON in a per-user directory:
 //! `%LOCALAPPDATA%/floe` on Windows and
 //! `~/Library/Application Support/floe` on macOS. Both `load_current` and
 //! `save` take an explicit path so tests and callers never have to touch
@@ -13,6 +13,7 @@
 //! untouched.
 
 use std::ffi::OsString;
+#[cfg(test)]
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// File name of the preferences file inside the per-user floe directory.
-const FILE_NAME: &str = "preferences.json";
+pub const FILE_NAME: &str = "preferences.json";
 
 /// Current preferences file format version.
 const CURRENT_VERSION: u8 = 1;
@@ -64,6 +65,40 @@ pub enum Theme {
     Shikon,
     /// 墨 ink black.
     Sumi,
+}
+
+/// The place behind a new tab. Each one follows the local time of day, except
+/// for a picture of one's own (`src/backdrop.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scene {
+    /// Mount Fuji, a lake and cherry blossom.
+    #[default]
+    Sakura,
+    /// A bamboo grove in the mist.
+    Bamboo,
+    /// Peaks, a lake and falling snow.
+    Alpine,
+    /// A harbor with lanterns.
+    Coast,
+    /// The picture that was uploaded last.
+    Custom,
+}
+
+/// The small mark in front of "New tab".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabIcon {
+    /// The one that belongs to the background. A picture of one's own has none.
+    #[default]
+    Auto,
+    Blossom,
+    Leaf,
+    Snow,
+    Wave,
+    /// A plain dot.
+    Dot,
+    None,
 }
 
 /// How the user heard about floe. Stored locally, never sent.
@@ -126,6 +161,25 @@ impl Search {
     }
 }
 
+fn balanced() -> u8 {
+    50
+}
+
+fn clarity(value: i64) -> u8 {
+    value.clamp(0, 100) as u8
+}
+
+fn deserialize_clarity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    i64::deserialize(d).map(clarity)
+}
+
+/// Thousandths of the available travel in a pane. An absent widget is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Widgets {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<[u16; 2]>,
+}
+
 /// Saved preferences, format version 1.
 ///
 /// Every field has its own default so a single missing or invalid value
@@ -137,14 +191,23 @@ pub struct Preferences {
     pub heard_from: Option<HeardFrom>,
     pub theme: Theme,
     #[serde(default)]
+    pub scene: Scene,
+    #[serde(default)]
+    pub tab_icon: TabIcon,
+    #[serde(default)]
     pub appearance: Appearance,
     pub tab_position: TabPosition,
     pub glass: bool,
+    /// Frost amount from clear (0) through balanced (50) to frosted (100).
+    #[serde(default = "balanced", deserialize_with = "deserialize_clarity")]
+    pub clarity: u8,
     pub sidebar_mode: SidebarMode,
     #[serde(default)]
     pub font: Font,
     #[serde(default)]
     pub search: Search,
+    #[serde(default)]
+    pub widgets: Widgets,
 }
 
 impl Default for Preferences {
@@ -154,12 +217,16 @@ impl Default for Preferences {
             onboarded: false,
             heard_from: None,
             theme: Theme::Gunjo,
+            scene: Scene::Sakura,
+            tab_icon: TabIcon::Auto,
             appearance: Appearance::System,
             tab_position: TabPosition::Side,
             glass: true,
+            clarity: balanced(),
             sidebar_mode: SidebarMode::Push,
             font: Font::Plain,
             search: Search::Google,
+            widgets: Widgets::default(),
         }
     }
 }
@@ -182,12 +249,16 @@ fn preferences_from_value(value: &serde_json::Value) -> Preferences {
         onboarded: field(value, "onboarded", defaults.onboarded),
         heard_from: field(value, "heard_from", defaults.heard_from),
         theme: field(value, "theme", defaults.theme),
+        scene: field(value, "scene", defaults.scene),
+        tab_icon: field(value, "tab_icon", defaults.tab_icon),
         appearance: field(value, "appearance", defaults.appearance),
         tab_position: field(value, "tab_position", defaults.tab_position),
         glass: field(value, "glass", defaults.glass),
+        clarity: clarity(field(value, "clarity", i64::from(defaults.clarity))),
         sidebar_mode: field(value, "sidebar_mode", defaults.sidebar_mode),
         font: field(value, "font", defaults.font),
         search: field(value, "search", defaults.search),
+        widgets: field(value, "widgets", defaults.widgets),
     }
 }
 
@@ -205,22 +276,93 @@ fn legacy_path(path: &Path) -> Option<PathBuf> {
 /// `sidebar_mode` is read once, saved to `path`, and the `Drift` folder is
 /// left untouched.
 pub fn load_current(path: &Path) -> Preferences {
-    if let Ok(bytes) = fs::read(path) {
-        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-            return preferences_from_value(&value);
+    load(path).0
+}
+
+/// Loads preferences without moving damaged files.
+pub fn load(path: &Path) -> (Preferences, bool) {
+    inspect(path).unwrap_or_default()
+}
+
+/// Inspect preferences without moving anything. The boolean is `true` when the
+/// file exists and failed authentication or JSON decoding. Other I/O errors are
+/// returned so an unreachable file is never treated as damaged.
+pub fn inspect(path: &Path) -> io::Result<(Preferences, bool)> {
+    let profile = crate::profile::active()?;
+    inspect_with(&profile, path)
+}
+
+/// Inspect preferences using an explicit profile instance.
+pub fn inspect_with(
+    profile: &crate::profile::Profile,
+    path: &Path,
+) -> io::Result<(Preferences, bool)> {
+    match profile.read(path, 1024 * 1024) {
+        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(value) => Ok((preferences_from_value(&value), false)),
+            Err(_) => Ok((Preferences::default(), true)),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((legacy_with(profile, path), false)),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok((Preferences::default(), true)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Preserve onboarding status for an existing profile whose preferences were
+/// set aside after explicit consent.
+pub fn finish_start(path: &Path, mut prefs: Preferences, lost: bool, known: bool) -> Preferences {
+    if lost && known && !prefs.onboarded {
+        prefs.onboarded = true;
+        let _ = save(path, prefs);
+    }
+    prefs
+}
+
+/// Preserve onboarding status using an explicit profile instance.
+pub fn finish_start_with(
+    profile: &crate::profile::Profile,
+    path: &Path,
+    mut prefs: Preferences,
+    lost: bool,
+    known: bool,
+) -> Preferences {
+    if lost && known && !prefs.onboarded {
+        prefs.onboarded = true;
+        if let Ok(bytes) = serde_json::to_vec_pretty(&prefs) {
+            let _ = profile.write(path, &bytes);
         }
     }
-    if path.exists() {
-        return Preferences::default();
+    prefs
+}
+
+#[cfg(test)]
+/// Ask before moving a damaged preferences file.
+pub fn start(
+    path: &Path,
+    known: bool,
+    mut confirm: impl FnMut(&crate::profile::Recovery, &Path) -> bool,
+) -> io::Result<(Preferences, bool)> {
+    let (prefs, damaged) = inspect(path)?;
+    if damaged {
+        let root = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing profile directory"))?;
+        crate::profile::active()?.quarantine_damaged(root, &[path.to_path_buf()], &mut confirm)?;
     }
+    Ok((finish_start(path, prefs, damaged, known), damaged))
+}
+
+fn legacy_with(profile: &crate::profile::Profile, path: &Path) -> Preferences {
     if let Some(legacy) = legacy_path(path) {
-        if let Ok(bytes) = fs::read(&legacy) {
+        if let Ok(bytes) = crate::storage::read(&legacy, 1024 * 1024) {
             if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                 let prefs = Preferences {
                     sidebar_mode: field(&value, "sidebar_mode", SidebarMode::Overlay),
                     ..Preferences::default()
                 };
-                let _ = save(path, prefs);
+                if let Ok(bytes) = serde_json::to_vec_pretty(&prefs) {
+                    let _ = profile.write(path, &bytes);
+                }
                 return prefs;
             }
         }
@@ -234,15 +376,7 @@ pub fn load_current(path: &Path) -> Preferences {
 /// failure.
 pub fn save(path: &Path, prefs: Preferences) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(&prefs).map_err(io::Error::other)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, &bytes)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    crate::profile::write(path, &bytes)
 }
 
 /// Returns the per-user preferences file location.
@@ -264,6 +398,12 @@ pub fn path() -> Option<PathBuf> {
 /// Returns `None` if the required environment variable is unset.
 #[cfg(target_os = "macos")]
 pub fn path() -> Option<PathBuf> {
+    // Changing HOME also changes the login Keychain resolved by macOS.
+    // Debug integration tests isolate app files without redirecting Keychain.
+    #[cfg(debug_assertions)]
+    if let Some(root) = std::env::var_os("FLOE_TEST_PROFILE_DIR") {
+        return Some(PathBuf::from(root).join(FILE_NAME));
+    }
     std::env::var_os("HOME")
         .map(|base| join(base, &["Library", "Application Support", "floe", FILE_NAME]))
 }
@@ -327,6 +467,19 @@ mod tests {
     }
 
     #[test]
+    fn clarity_defaults_and_clamps() {
+        for (raw, expected) in [
+            ("{}", 50),
+            (r#"{"clarity":null}"#, 50),
+            (r#"{"clarity":-2}"#, 0),
+            (r#"{"clarity":110}"#, 100),
+        ] {
+            let value = serde_json::from_str(raw).unwrap();
+            assert_eq!(preferences_from_value(&value).clarity, expected);
+        }
+    }
+
+    #[test]
     fn roundtrip_preserves_all_fields() {
         let dir = TestDir::new();
         let file = dir.file();
@@ -335,15 +488,50 @@ mod tests {
             onboarded: true,
             heard_from: Some(HeardFrom::Reddit),
             theme: Theme::Asagi,
+            scene: Scene::Alpine,
+            tab_icon: TabIcon::None,
             appearance: Appearance::Dark,
             tab_position: TabPosition::Top,
             glass: false,
+            clarity: 83,
             sidebar_mode: SidebarMode::Push,
             font: Font::Pencil,
             search: Search::Duckduckgo,
+            widgets: Widgets::default(),
         };
         save(&file, prefs).unwrap();
         assert_eq!(load_current(&file), prefs);
+    }
+
+    #[test]
+    fn widget_layout_starts_empty_and_survives_moves_and_removal() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        let mut prefs = load_current(&file);
+        assert_eq!(prefs.widgets.canvas, None);
+        for position in [Some([0, 0]), Some([913, 720]), None] {
+            prefs.widgets.canvas = position;
+            save(&file, prefs).unwrap();
+            assert_eq!(load_current(&file).widgets.canvas, position);
+        }
+    }
+
+    #[test]
+    fn each_ink_has_its_own_onboarding_kanji() {
+        use Theme::*;
+        let inks: serde_json::Value =
+            serde_json::from_str(include_str!("desktop/tokens.json")).unwrap();
+        for (theme, name) in [
+            (Gunjo, "群青"),
+            (Asagi, "浅葱"),
+            (Rokusho, "緑青"),
+            (Bengara, "弁柄"),
+            (Shikon, "紫根"),
+            (Sumi, "墨"),
+        ] {
+            let key = serde_json::to_value(theme).unwrap();
+            assert_eq!(inks[key.as_str().unwrap()]["kanji"], name);
+        }
     }
 
     #[test]
@@ -359,7 +547,7 @@ mod tests {
         let dir = TestDir::new();
         let file = dir.file();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(
+        crate::profile::write(
             &file,
             br#"{
                 "version": 1,
@@ -389,6 +577,8 @@ mod tests {
         // Written before these two choices existed.
         assert_eq!(prefs.search, Search::Google);
         assert_eq!(prefs.font, Font::Plain);
+        assert_eq!(prefs.scene, Scene::Sakura);
+        assert_eq!(prefs.tab_icon, TabIcon::Auto);
         assert_eq!(
             prefs.sidebar_mode,
             SidebarMode::Push,
@@ -401,7 +591,7 @@ mod tests {
         let dir = TestDir::new();
         let file = dir.file();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, br#"{"sidebar_mode": "push"}"#).unwrap();
+        crate::profile::write(&file, br#"{"sidebar_mode": "push"}"#).unwrap();
         let prefs = load_current(&file);
         assert!(!prefs.onboarded, "v0.2 file means setup not yet done");
         assert_eq!(prefs.sidebar_mode, SidebarMode::Push, "v0.2 mode kept");
@@ -431,7 +621,7 @@ mod tests {
 
         // Legacy folder is untouched.
         assert!(legacy.exists());
-        let legacy_bytes = fs::read(&legacy).unwrap();
+        let legacy_bytes = crate::storage::read(&legacy, 1024 * 1024).unwrap();
         assert_eq!(legacy_bytes, br#"{"sidebar_mode": "push"}"#);
     }
 
@@ -440,8 +630,101 @@ mod tests {
         let dir = TestDir::new();
         let file = dir.file();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, b"this is not json {").unwrap();
+        crate::profile::write(&file, b"this is not json {").unwrap();
         assert_eq!(load_current(&file), Preferences::default());
+    }
+
+    #[test]
+    fn a_damaged_file_asks_before_quarantining_so_setup_can_finish() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        let chosen = Preferences {
+            onboarded: true,
+            ..Preferences::default()
+        };
+        // Cut short, and readable but not JSON.
+        for step in 0..2 {
+            save(&file, chosen).unwrap();
+            if step == 0 {
+                let mut bytes = fs::read(&file).unwrap();
+                bytes.pop();
+                fs::write(&file, bytes).unwrap();
+            } else {
+                crate::profile::write(&file, b"this is not json {").unwrap();
+            }
+            let broken = fs::read(&file).unwrap();
+            // Without consent, nothing is moved and no quarantine directory exists.
+            assert_eq!(load(&file), (Preferences::default(), true));
+            let err = start(&file, false, |_, _| false).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+            assert_eq!(fs::read(&file).unwrap(), broken);
+            assert_eq!(
+                fs::read_dir(file.with_file_name("quarantine"))
+                    .map(|d| d.count())
+                    .unwrap_or(0),
+                step
+            );
+            let mut dest = PathBuf::new();
+            assert_eq!(
+                start(&file, false, |_, folder| {
+                    dest = folder.to_owned();
+                    true
+                })
+                .unwrap(),
+                (Preferences::default(), true)
+            );
+            assert_eq!(fs::read(dest.join(FILE_NAME)).unwrap(), broken);
+            // The last page of the setup saves this.
+            save(&file, chosen).unwrap();
+            assert_eq!(load(&file), (chosen, false));
+        }
+    }
+
+    #[test]
+    fn losing_the_settings_does_not_repeat_the_setup() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        let damage = || {
+            save(&file, Preferences::default()).unwrap();
+            fs::write(&file, b"FLOE").unwrap();
+        };
+        damage();
+        assert_eq!(
+            start(&file, false, |_, _| true).unwrap(),
+            (Preferences::default(), true)
+        );
+        damage();
+        let known = Preferences {
+            onboarded: true,
+            ..Preferences::default()
+        };
+        assert_eq!(start(&file, true, |_, _| true).unwrap(), (known, true));
+        // Nor does the next start, which has nothing left to report.
+        assert_eq!(
+            start(&file, true, |_, _| panic!("unexpected prompt")).unwrap(),
+            (known, false)
+        );
+        // A new profile without a file still gets the setup.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(
+            start(&file, true, |_, _| panic!("unexpected prompt")).unwrap(),
+            (Preferences::default(), false)
+        );
+        // Preflight loss carried forward also keeps a known user out of setup.
+        assert_eq!(
+            finish_start(&file, Preferences::default(), true, true),
+            known
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_reached_is_left_in_place() {
+        let dir = TestDir::new();
+        let file = dir.file();
+        fs::create_dir_all(&file).unwrap();
+        assert_eq!(load(&file), (Preferences::default(), false));
+        assert!(file.is_dir());
+        assert!(!file.with_file_name("quarantine").exists());
     }
 
     #[test]

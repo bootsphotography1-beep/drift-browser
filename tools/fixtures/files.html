@@ -1,0 +1,21 @@
+<!doctype html><title>Files</title>
+<style>*{margin:0}:is(button,a){display:block;width:300px;height:40px}</style>
+<a id=attached href=/get/report.pdf>Attachment</a>
+<a id=named download=notes.txt href=/get/plain>download attribute</a>
+<button id=blob>blob:</button>
+<a id=data download=table.csv href="data:text/csv,a%2Cb%0A1%2C2">data:</a>
+<a id=slow href=/get/slow.bin>With a length</a>
+<a id=endless href=/get/endless.bin>Without a length</a>
+<a id=broken href=/get/broken.bin>Breaks off</a>
+<a id=tab target=_blank href=/get/tab.zip>New tab</a>
+<button id=popup>Popup</button>
+<a id=sly href=/get/sly>Sly name</a>
+<script>
+blob.onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["made in the page"]));
+  a.download = "made.txt";
+  a.click();
+};
+popup.onclick = () => open("/get/floe-popup.zip", "file", "popup,width=400,height=300");
+</script>

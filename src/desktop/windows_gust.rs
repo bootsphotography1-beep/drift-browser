@@ -11,6 +11,9 @@ use windows::{
     },
 };
 
+/// How long the window takes to come in. The petals fly on after that.
+pub const FADE: Duration = Duration::from_millis(420);
+
 struct Surface {
     hwnd: HWND,
     dc: HDC,
@@ -259,7 +262,12 @@ impl Gust {
     }
     pub fn tick(&mut self, elapsed: Duration) {
         let ms = elapsed.as_secs_f64() * 1000.;
-        let x = (ms / if self.closing { 380. } else { 420. }).min(1.);
+        let fade = if self.closing {
+            380.
+        } else {
+            FADE.as_secs_f64() * 1000.
+        };
+        let x = (ms / fade).min(1.);
         let eased = x * x * (3. - 2. * x);
         let alpha = (255. * if self.closing { 1. - eased } else { eased }) as u8;
         if self.last != Some(alpha) {

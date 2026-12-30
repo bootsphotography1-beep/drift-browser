@@ -1,0 +1,95 @@
+/* Settings, "How we secure your data": the way of a request. The device is a soft
+   slab, the network a tunnel, and one parcel travels between them (security.js). */
+.set .journey { margin: 16px 0 28px; overflow-x: auto; scrollbar-width: none }
+/* Beside a docked sidebar in the smallest window the route scrolls instead of shrinking. */
+.route { container-type: inline-size; position: relative; min-width: 280px; height: 230px }
+.route > i, .parcel, .hop, .seen, .zone, .pace { position: absolute }
+.zone { left: 14px; top: 10px; font: var(--fw) 12px/18px var(--fu); color: var(--muted) }
+.zone.far { left: 47cqi }
+.device { inset: 0 auto 0 0; width: 44cqi; border-radius: 14px; background: var(--hover); box-shadow: inset 0 0 0 var(--hair) var(--stroke) }
+.wire, .bend { --way: color-mix(in srgb, var(--ink) 24%, transparent); left: 11cqi; width: 23cqi; top: 96px }
+.wire { border-top: 1.5px solid var(--way); margin-top: -.75px }
+.bend { height: 82px; border: solid var(--way); border-width: 0 1.5px 1.5px 0; border-radius: 0 0 8px }
+.tunnel { left: 34cqi; width: 54cqi; top: 72px; height: 48px; border-radius: 14px; background: color-mix(in srgb, var(--accent) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent); transition: background-color .28s var(--s), box-shadow .28s var(--s) }
+[data-step="2"] .tunnel { background: color-mix(in srgb, var(--accent) 17%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent) }
+/* A page with two lines of writing, or a sealed one. */
+.parcel { left: -13px; top: 87px; width: 26px; height: 18px; border-radius: 5px; background: var(--raised); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 30%, transparent), 0 1px 3px var(--shadow); will-change: transform }
+.parcel > * { position: absolute; inset: 0; border-radius: inherit }
+.parcel i { background: linear-gradient(var(--ink) 0 0) 5px 6px / 16px 1.5px no-repeat, linear-gradient(var(--ink) 0 0) 5px 10.5px / 10px 1.5px no-repeat }
+.route .parcel svg { box-sizing: border-box; width: 100%; height: 100%; padding: 3.5px 0; background: var(--accent); color: var(--on-accent); stroke-width: 2.5; opacity: 0 }
+.parcel.sealed svg { opacity: 1 }
+.parcel.sealed i { opacity: 0 }
+/* The stops. They are opaque, so the parcel goes in on one side and out on the other. */
+.hop { top: 46px; width: 72px; margin-left: -36px; display: grid; justify-items: center; gap: 6px; padding: 2px 0 4px; border-radius: 10px; color: var(--muted) }
+.tag { display: flex; align-items: center; gap: 5px; white-space: nowrap; font: var(--fw) 13px/20px var(--fu); transition: color .2s var(--s) }
+.route .tag svg { width: 13px; height: 13px }
+.node { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--raised); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent), 0 1px 3px var(--shadow); transition: box-shadow .28s var(--s), color .2s var(--s) }
+.route .node svg { width: 20px; height: 20px; stroke-width: 1.75 }
+
+.h0 { left: 11cqi }
+.h1 { left: 34cqi }
+.h2 { left: 61cqi; top: 46px; width: calc(54cqi - 76px); margin-left: calc(38px - 27cqi); height: 76px; align-content: start }
+.h3 { left: 11cqi; top: 154px }
+.h3 .tag { order: 1 }
+.h3 { gap: 2px }
+.site { left: 88cqi }
+.hop[aria-selected=true] { color: var(--ink) }
+.hop[aria-selected=true] .node { color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent), 0 1px 3px var(--shadow) }
+/* What the network gets to see at this step. */
+.seen { left: 61cqi; top: 140px; display: flex; align-items: center; gap: 6px; height: 28px; white-space: nowrap; font: var(--fw) 13px/20px var(--fu); color: var(--muted); opacity: 0; transform: translateX(-50%); transition: opacity .28s var(--s) }
+.seen b { font-weight: 500; color: var(--ink) }
+.route .seen svg { width: 14px; height: 14px }
+[data-step="1"] .seen[data-at="1"], [data-step="2"] .seen[data-at="2"] { opacity: 1 }
+.pace { right: 0; top: 3px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--muted) }
+.route .pace svg { width: 14px; height: 14px }
+/* All four texts share one place, so nothing below moves when the step does. */
+.told { display: grid; margin-top: 20px }
+.told > div { grid-area: 1 / 1; transition: opacity .28s var(--s), visibility 0s }
+.told > [inert] { opacity: 0; visibility: hidden; transition: opacity .16s var(--s), visibility 0s .16s }
+.set.separate .told h3 { margin: 0; color: var(--ink); font: 600 15px/20px var(--fu) }
+.set.separate .told p { margin: 4px 0 8px }
+[data-section=security] ul { list-style: none; margin: 0; padding: 0 }
+[data-section=security] li { display: grid; grid-template-columns: var(--ic) minmax(0, 1fr); gap: var(--gap); padding: 10px 0; border-bottom: 1px solid var(--line); font: var(--fw) 13px/19px var(--fu); color: var(--muted) }
+[data-section=security] li:last-child { border-bottom: 0 }
+[data-section=security] li b { display: block; font: var(--fw) 14px/20px var(--fu); color: var(--ink) }
+[data-section=security] li .ic { display: grid; place-items: center; height: 20px }
+[data-section=security] li .ic svg { width: 18px; height: 18px; stroke-width: 1.75 }
+@container (max-width: 400px) { .seen { left: 72cqi } }
+@media (hover: hover) and (pointer: fine) {
+  .hop[role=tab]:hover { color: var(--ink) }
+  .pace:hover { color: var(--ink); background: var(--hover) }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tunnel, .tag, .node, .seen, .told > div, .told > [inert] { transition: none }
+}
+
+/* The same shield in the address field and on the settings sheet. */
+#bar #shield { display: flex; width: auto; min-width: 32px; padding: 0 6px; gap: 4px; height: 28px; border-radius: 6px; font: 500 12px/16px var(--fu); font-variant-numeric: tabular-nums }
+#bar #shield[hidden] { display: none }
+#bar #shield[aria-checked=true] svg, .protection [aria-checked=true] .ic { color: var(--accent) }
+#bar #shield:disabled { color: var(--faint) }
+#bar #address { min-width: 0 }
+.protection .line { grid-template-columns: var(--ic) minmax(0,1fr) auto; height: auto; min-height: 62px; padding: 8px 0; gap: var(--gap) }
+.protection .line .name { white-space: normal }
+.site-shield .line { grid-template-columns: var(--ic) minmax(0,1fr) auto; font-size: 14px }
+.site-shield .line .value { font-size: 13px }
+.site-shield .line:enabled:hover .value { color: var(--accent) }
+.protection small { display: block; font: var(--fw) 13px/19px var(--fu); font-variant-numeric: tabular-nums; color: var(--muted) }
+.protection .switch { display: block; width: 36px; height: 22px; padding: 3px; border-radius: 11px; background: var(--control); box-shadow: inset 0 0 0 var(--hair) var(--stroke) }
+.protection .switch::after { content: ""; display: block; width: 16px; height: 16px; border-radius: 8px; background: white; box-shadow: 0 1px 3px #0003 }
+.protection [aria-checked=true] .switch { background: var(--accent) }
+.protection [aria-checked=true] .switch::after { transform: translateX(14px) }
+.intercept { position: absolute; left: 11cqi; top: 126px; width: 23cqi; height: 20px; display: flex; align-items: center; justify-content: flex-end; gap: 4px; color: var(--accent); opacity: 0; pointer-events: none }
+.intercept b { font: 500 12px/18px var(--fu) }
+.intercept i { position: absolute; width: 6px; height: 6px; right: 6px; border-radius: 50%; background: currentColor; opacity: 0 }
+.route .intercept svg { width: 16px; height: 16px; padding: 2px; fill: none; stroke: var(--on-accent); stroke-width: 2.5; stroke-linecap: round; background: var(--accent); border-radius: 50%; margin-right: -8px }
+[data-step="1"]:not(.unfiltered) .intercept { opacity: 1 }
+[data-step="1"]:not(.unfiltered) .bend { height: 40px; border-bottom: none; border-radius: 0 }
+.intercept b { white-space: nowrap }
+.intercept b::first-letter { text-transform: uppercase }
+.unfiltered .h1 .node svg path + path { display: none }
+@container (max-width: 380px) { .intercept b span { display: none } }
+@media (prefers-reduced-motion: no-preference) {
+  .protection .switch, .intercept { transition: background-color .24s var(--s), opacity .24s var(--s) }
+  .protection .switch::after { transition: transform .24s var(--s) }
+}

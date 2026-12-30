@@ -1,0 +1,24 @@
+<!doctype html>
+<title>Passkey</title>
+<style>
+  body { margin: 0; height: 3000px; font: 15px system-ui; }
+  form { width: 300px; margin: 160px auto 0; display: grid; gap: 12px; }
+  input, button { box-sizing: border-box; width: 100%; height: 34px; font: inherit; }
+</style>
+<form onsubmit="return false">
+  <input aria-label="Email" value="ada@example.test">
+  <div>
+    <button type="button" id="key">Sign in with a passkey</button>
+    <p id="error" hidden>Authentication failed.</p>
+    <button type="button" id="retry" hidden>Retry passkey</button>
+    <button type="button">Continue another way</button>
+  </div>
+</form>
+<script>
+  let asked = 0, pressed = 0;
+  const ask = () => (asked++, navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), timeout: 1000 } }).catch(() => {}));
+  key.onclick = retry.onclick = ask;
+  // As GitHub does it: the button goes, and another one comes further down.
+  const swap = () => key.addEventListener("click", () => { key.hidden = true; setTimeout(() => (error.hidden = retry.hidden = false), 60); });
+  addEventListener("mousedown", () => pressed++);
+</script>

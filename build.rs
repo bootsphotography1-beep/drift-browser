@@ -22,9 +22,16 @@ fn main() {
         include_str!("src/desktop/chrome.css"),
         include_str!("src/desktop/quiet.css"),
         include_str!("src/desktop/glass.css"),
+        include_str!("src/desktop/widgets.css"),
         include_str!("src/desktop/settings.css"),
+        include_str!("src/desktop/passwords/ui.css"),
+        include_str!("src/desktop/security.css"),
+        include_str!("src/desktop/passkeys.css"),
         include_str!("src/desktop/containers.css"),
-        include_str!("src/desktop/letter.css")
+        include_str!("src/desktop/downloads.css"),
+        include_str!("src/desktop/player.css"),
+        include_str!("src/desktop/letter.css"),
+        include_str!("src/desktop/tiles.css")
     );
     let scripts = concat!(
         "const THEMES=",
@@ -38,11 +45,19 @@ fn main() {
         "\n",
         include_str!("src/desktop/motion.js"),
         "\n",
+        include_str!("src/desktop/places.js"),
+        "\n",
+        include_str!("src/desktop/daylight.js"),
+        "\n",
         include_str!("src/desktop/scene.js"),
         "\n",
         include_str!("src/desktop/icons.js"),
         "\n",
         include_str!("src/desktop/screens.js"),
+        "\n",
+        include_str!("src/desktop/widgets.js"),
+        "\n",
+        include_str!("src/desktop/canvas.js"),
         "\n",
         include_str!("src/desktop/glass.js"),
         "\n",
@@ -58,15 +73,30 @@ fn main() {
         "\n",
         include_str!("src/desktop/containers.js"),
         "\n",
+        include_str!("src/desktop/downloads.js"),
+        "\n",
+        include_str!("src/desktop/menus.js"),
+        "\n",
         include_str!("src/desktop/settings.js"),
         "\n",
-        include_str!("src/desktop/leaves.js"),
+        include_str!("src/desktop/security.js"),
+        "\n",
+        include_str!("src/desktop/passkeys.js"),
+        "\n",
+        include_str!("src/desktop/commands.js"),
+        "\n",
+        include_str!("src/desktop/import.js"),
+        include_str!("src/desktop/passwords/ui.js"),
         "\n",
         include_str!("src/desktop/letter.js"),
         "\n",
         include_str!("src/desktop/tabs.js"),
         "\n",
-        include_str!("src/desktop/layout.js")
+        include_str!("src/desktop/player.js"),
+        "\n",
+        include_str!("src/desktop/layout.js"),
+        "\n",
+        include_str!("src/desktop/tiles.js")
     );
     html = html
         .replace("/*STYLE*/", styles)
@@ -75,7 +105,7 @@ fn main() {
     fs::write(out.join("chrome.html"), html).unwrap();
 
     #[cfg(windows)]
-    {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=assets/floe.rc");
         println!("cargo:rerun-if-changed=assets/icons/floe.ico");
         println!("cargo:rerun-if-changed=assets/icons/floe-dark.ico");
