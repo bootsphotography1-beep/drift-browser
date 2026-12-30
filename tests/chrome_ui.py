@@ -842,8 +842,23 @@ def safari_comes_over_with_one_button(browser, html):
     says(app, "busy")
     app.until(WORD + " === 'One moment'")
     app.page.keyboard.press("Enter")
-    app.js("tour.node.querySelector('.back').click(); tour.node.querySelector('.later').click()")
+    app.js("tour.node.querySelector('.later').click()")
     assert sent(app, "fromSafari") == ["import"] and app.js("tour.page") == "signin", "it is on its way"
+    # Back calls it off, also if the host never answers. What was on its way changes nothing.
+    app.js("tour.node.querySelector('.back').click()")
+    app.until("tour.page === 'light' && tour.resting")
+    assert sent(app, "fromSafari") == ["import", "stop"]
+    for word in ("busy", "none", "over"):
+        says(app, word)
+        assert app.js(WORD) not in ("One moment", "Try again") and app.js("tour.page") == "light"
+    turn(app, 4)
+    app.until("tour.page === 'signin'")
+    assert app.js(WORD) == "Import from Safari" and app.js(HEARD % "signin") == ""
+    app.page.keyboard.press("Enter")
+    says(app, "over")
+    assert app.js(WORD) == "Import from Safari", "the end of the last one"
+    says(app, "busy")
+    app.js("calls = calls.filter(c => c.fromSafari !== 'stop').slice(0, -1); 0")
     for word, part in (("none", "no saved sign-ins"), ("unread", "didn’t work")):
         says(app, word)
         app.until(HEARD % "signin" + f".includes('{part}') && " + WORD + " === 'Try again'")

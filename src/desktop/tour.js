@@ -722,6 +722,14 @@ const tour = (() => {
         walk = next;
         told(here, words);
       };
+    if (now === "over") {
+      walk = "";
+      told("signin", "");
+      told("allow", "");
+      return label();
+    }
+    // They went back, and this was on its way.
+    if (!(on("signin") || on("allow") || (on("came") && now === "done"))) return;
     if (now === "busy") tell("Bringing your sign-ins over…", "busy");
     else if (now === "waiting") tell(LOOK, "waiting");
     else if (now === "closed") {
@@ -781,7 +789,6 @@ const tour = (() => {
   /* ---------- from one page to the next ---------- */
   function back() {
     if (!at || alone()) return finish(true);
-    if (walk === "busy") return;
     if (walk) {
       walk = "";
       told("signin", "");

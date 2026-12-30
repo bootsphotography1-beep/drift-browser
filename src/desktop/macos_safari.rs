@@ -234,9 +234,9 @@ impl Shell {
 
     /// Nothing more comes of it, so nobody has to be kept waiting for the rest.
     fn call_off(&mut self) -> Result<()> {
-        let busy = self.safari.since.is_some();
+        let had = self.safari.job.is_some();
         self.safari.end();
-        if busy {
+        if had {
             return self.import_says("over", json!({}));
         }
         Ok(())

@@ -678,7 +678,7 @@ fn imports(tour: &mut Tour, id: TabId) {
     say(
         tour,
         "a step back calls it off",
-        imported().starts_with("waiting") && there == "\"\"",
+        imported().starts_with("over") && there == "\"\"",
     );
     allow(dir.path(), false);
     let ok = ask(tour, Ask::Import, "closed") && ask(tour, Ask::Allow, "waiting");
