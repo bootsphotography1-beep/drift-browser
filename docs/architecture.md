@@ -239,6 +239,7 @@ The same step leads through a real sign-in, one screen at a time: why, which sit
 
 - `Command::Guide` has four words: open a site, back, folder and stop. It counts only while the tour is open (`Command::in_setup` lists what the host takes then) and only on a Mac. Web pages have no way to send it. The interface can start the walk, but the folder still opens only in the dialog of macOS, and only for the person.
 - The host answers with one word and the name of the site (`safariGuide`), never with what is in the folder. While the walk is on, the card says nothing, so nothing is told twice.
+- The walk knows its trip by number. It never ends one that began at the card in a page, a late answer about an older trip changes nothing, and every end of its own trip is told: called off, tab closed, not readable, or a copy that took longer than two minutes.
 - The picture of the dialog comes before the dialog. That opens at the right folder and names the button to press. After a cancel, another folder or a refusal the screen says so and has one button, **Try again**.
 - **Make floe my main browser** asks macOS, which asks the person. After that, sign-ins open in the small window of Safari.
 
