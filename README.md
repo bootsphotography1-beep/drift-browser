@@ -35,6 +35,22 @@ On macOS, run `sh tools/macos-app.sh debug` and then `open target/debug/floe.app
 
 To install and register a release build, quit floe and run `sh tools/macos-app.sh release --install`. Open `/Applications/floe.app` and choose Settings → General → Default browser → Set as default, or select floe in macOS System Settings → Desktop & Dock → Default web browser. Links from other apps open in new tabs in the active workspace. Remote HTTP links upgrade to HTTPS. Local files and non-web schemes are ignored.
 
+### Windows installer
+
+Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install --id JRSoftware.InnoSetup --scope user`), then run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/release-windows.ps1 -Arch x64
+```
+
+Use `-Arch arm64` or `-Arch all` when building with MSVC Build Tools and the `aarch64-pc-windows-msvc` target (`rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc`). MSVC builds link `WebView2LoaderStatic.lib` statically; GNU builds (`x86_64-pc-windows-gnu`, selected automatically when MSVC is absent) bundle the matching `WebView2Loader.dll` beside `floe.exe`.
+
+Installers are written to `dist/floe-<version>-windows-<arch>-setup.exe` alongside `dist/SHA256SUMS.txt`. They default to per-user install (no admin required) with a dialog option for all users, check for the Microsoft Edge WebView2 Evergreen Runtime (offering to download and run Microsoft's bootstrapper if missing), preserve `%LOCALAPPDATA%\floe` and Windows Credential Manager entries on upgrade, and ask before deleting local browsing data on uninstall (default: keep; Credential Manager entries are never removed).
+
+Release installers are **unsigned** by default. To enable Azure Trusted Signing later, set `FLOE_AZURE_SIGNING_ENDPOINT`, `FLOE_AZURE_SIGNING_ACCOUNT`, `FLOE_AZURE_SIGNING_CERT_PROFILE`, and `FLOE_TRUSTED_SIGNING_DLIB` (plus optional `FLOE_SIGNTOOL_PATH`), or supply a custom command template containing `$f` via `FLOE_SIGN_COMMAND`.
+
+Wizard sidebar and header images live in `packaging/windows/assets/` as drop-in placeholders; see [packaging/windows/assets/README.md](packaging/windows/assets/README.md) for exact pixel sizes and HiDPI variants.
+
 An optional HTTP(S) URL opens in the active tab. For example, run `cargo run --locked -- https://example.org/`. Set `FLOE_DIAGNOSTICS=1` to log startup, filter installation and page-load milestones without logging addresses.
 
 ## Controls
