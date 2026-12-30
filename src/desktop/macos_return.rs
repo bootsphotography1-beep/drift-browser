@@ -7,24 +7,27 @@
 //!
 //! What has to happen before anything is read:
 //! - Somebody pressed **Sign in with Safari** for this tab, and then the button
-//!   that brings the sign-in of that site back: on the card, or in the tour of
-//!   floe (`guide`). No web page can do either.
-//! - They chose Safari's cookie folder in the system's own dialog. macOS keeps
-//!   it closed otherwise, and floe tries nothing else to get in.
+//!   that brings the sign-in of that site back. No web page can do either.
+//! - macOS lets floe in. It keeps the file closed until somebody turns on the floe
+//!   switch under Full Disk Access (`macos_safari.rs`), and floe tries nothing else.
 //!
 //! `floe::jar` then reads the cookies of that site and no other. They go into the
 //! store of the container that the tab belongs to and are never written down,
 //! logged or sent to a web view of floe.
-use super::{guide, offer, platform, sheet, Event, Passkey, Result, Shell, TabId};
+use super::{offer, platform, sheet, Event, Passkey, Result, Shell, TabId};
 use block2::RcBlock;
-use floe::jar::{self, Cookie, SameSite, Site};
-use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
+use floe::{
+    filter::Filter,
+    jar::{self, Cookie, SameSite, Site},
+};
+use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_foundation::{
     ns_string, NSDate, NSHTTPCookie, NSHTTPCookieDomain, NSHTTPCookieExpires, NSHTTPCookieName,
     NSHTTPCookiePath, NSHTTPCookieSameSiteLax, NSHTTPCookieSameSitePolicy,
     NSHTTPCookieSameSiteStrict, NSHTTPCookieSecure, NSHTTPCookieValue, NSMutableDictionary,
-    NSString, NSURL,
+    NSString,
 };
+use objc2_web_kit::WKWebsiteDataStore;
 use serde_json::json;
 use std::{
     cell::Cell,
@@ -33,7 +36,6 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
@@ -50,23 +52,17 @@ const FRESH: Duration = Duration::from_secs(120);
 const PATIENCE: Duration = Duration::from_secs(120);
 const JAR: &str = "Cookies.binarycookies";
 
-/// The folder was opened to floe since it started. macOS decides how long that
-/// lasts, so the next start asks again.
-static OPENED: AtomicBool = AtomicBool::new(false);
-
 pub enum Haul {
     Cookies(Vec<Cookie>),
-    /// macOS keeps the folder closed.
+    /// macOS keeps the file closed.
     Closed,
-    /// There is no such file, or it is not one that floe can read.
+    /// It is not a file that floe can read.
     Nothing,
 }
 
 pub enum Step {
     /// The small window of Safari has closed.
     Shut,
-    /// What was chosen in the system's dialog.
-    Folder(Option<PathBuf>),
     Haul(Haul),
     /// So many cookies are in the store.
     Landed(usize),
@@ -118,20 +114,6 @@ impl Trip {
         self.no
     }
 
-    /// The tab it is for, and whether it is on its way back.
-    pub fn whose(&self) -> (TabId, bool) {
-        (self.tab, self.back.is_some())
-    }
-
-    /// Whether its cookies are being copied.
-    pub fn busy(&self) -> bool {
-        self.busy.is_some()
-    }
-
-    pub fn name(&self) -> &str {
-        self.site.name()
-    }
-
     /// What there is to offer over the page of this tab.
     pub fn offers(&self, id: TabId) -> Option<Passkey> {
         (self.tab == id && self.back.is_none()).then_some(self.sent)
@@ -140,7 +122,7 @@ impl Trip {
 
 /// Where Safari has kept its cookies since it runs in a sandbox. Named profiles
 /// of Safari have a folder of their own, which floe does not look for.
-fn folder() -> Option<PathBuf> {
+pub fn folder() -> Option<PathBuf> {
     #[cfg(test)]
     if true {
         return test::FOLDER.with_borrow(Clone::clone);
@@ -149,15 +131,28 @@ fn folder() -> Option<PathBuf> {
     Some(home.join("Library/Containers/com.apple.Safari/Data/Library/Cookies"))
 }
 
-/// Reads the file once, and keeps nothing of it but the cookies of this site.
-fn haul(folder: &Path, site: &Site) -> Haul {
-    let opened = fs::OpenOptions::new()
+/// Only to read it, and only the file itself.
+fn open(folder: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(folder.join(JAR));
-    let file = match opened {
+        .open(folder.join(JAR))
+}
+
+/// Whether macOS keeps the file closed to floe. Nothing is read to find out.
+pub fn closed(folder: &Path) -> bool {
+    matches!(open(folder), Err(e) if e.kind() == ErrorKind::PermissionDenied)
+}
+
+/// Reads the file once, and keeps nothing of it but the cookies of this site, or
+/// those of every site that somebody is signed in to. Whoever floe blocks as a
+/// tracker is left out of those.
+pub fn haul(folder: &Path, site: Option<&Site>) -> Haul {
+    let file = match open(folder) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::PermissionDenied => return Haul::Closed,
+        // Safari was never used on this Mac.
+        Err(e) if e.kind() == ErrorKind::NotFound => return Haul::Cookies(Vec::new()),
         Err(_) => return Haul::Nothing,
     };
     let own = file.metadata().ok().filter(|m| {
@@ -174,7 +169,16 @@ fn haul(folder: &Path, site: &Site) -> Haul {
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(f64::INFINITY, |d| d.as_secs_f64());
-    jar::read(&bytes, site, now).map_or(Haul::Nothing, Haul::Cookies)
+    let found = match site {
+        Some(site) => jar::read(&bytes, site, now),
+        None => {
+            let trackers = Filter::default();
+            jar::read_all(&bytes, now, |host| {
+                trackers.blocks(&format!("https://{host}/"))
+            })
+        }
+    };
+    found.map_or(Haul::Nothing, Haul::Cookies)
 }
 
 /// The cookie with every rule that came with it, or none at all.
@@ -218,81 +222,42 @@ fn native(cookie: &Cookie) -> Option<Retained<NSHTTPCookie>> {
     }
 }
 
-/// Puts the cookies into the store of this view. `done` hears how many WebKit took.
-fn put(view: &WebView, cookies: &[Cookie], done: impl FnOnce(usize) + 'static) {
-    let made: Vec<_> = cookies.iter().filter_map(native).collect();
-    let count = made.len();
+/// The store of the container that this view belongs to.
+fn store(view: &WebView) -> Retained<WKWebsiteDataStore> {
+    unsafe { view.webview().configuration().websiteDataStore() }
+}
+
+/// Puts the cookies into this store. `done` hears how many WebKit took, and which
+/// sites they are a sign-in for.
+pub fn put(
+    store: &Retained<WKWebsiteDataStore>,
+    cookies: &[Cookie],
+    done: impl FnOnce(usize, Vec<String>) + 'static,
+) {
+    let all = cookies.iter().filter_map(|c| Some((c, native(c)?)));
+    let (taken, made): (Vec<_>, Vec<_>) = all.unzip();
+    let (count, sites) = (made.len(), jar::sites(taken));
     if count == 0 {
-        return done(0);
+        return done(0, sites);
     }
-    let (left, done) = (Rc::new(Cell::new(count)), Rc::new(Cell::new(Some(done))));
-    // The store of the container that this tab belongs to.
-    let store = unsafe {
-        let store = view.webview().configuration().websiteDataStore();
-        store.httpCookieStore()
+    // No view may be there to keep the store, so it stays until all of them are in.
+    let whole = store.clone();
+    let done = move || {
+        drop(whole);
+        done(count, sites);
     };
+    let (left, done) = (Rc::new(Cell::new(count)), Rc::new(Cell::new(Some(done))));
+    let store = unsafe { store.httpCookieStore() };
     for cookie in made {
         let (left, done) = (left.clone(), done.clone());
         let taken = RcBlock::new(move || {
             left.set(left.get() - 1);
             if let Some(done) = (left.get() == 0).then(|| done.take()).flatten() {
-                done(count);
+                done();
             }
         });
         unsafe { store.setCookie_completionHandler(&cookie, Some(&taken)) };
     }
-}
-
-/// Asks for the folder in the system's own dialog, which is what opens it to floe.
-fn ask_folder(window: &tao::window::Window, site: &Site, done: impl Fn(Option<PathBuf>) + 'static) {
-    #[cfg(test)]
-    if true {
-        let _ = (window, site);
-        test::ASKED.set(test::ASKED.get() + 1);
-        done(test::CHOSEN.with_borrow(Clone::clone));
-        return;
-    }
-    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSWindow};
-    use tao::platform::macos::WindowExtMacOS;
-    let Some(main) = MainThreadMarker::new() else {
-        return done(None);
-    };
-    // The window outlives this call, and tao hands out its NSWindow.
-    let Some(window) = (unsafe { window.ns_window().cast::<NSWindow>().as_ref() }) else {
-        return done(None);
-    };
-    let panel = NSOpenPanel::openPanel(main);
-    panel.setCanChooseFiles(false);
-    panel.setCanChooseDirectories(true);
-    panel.setAllowsMultipleSelection(false);
-    panel.setCanCreateDirectories(false);
-    panel.setPrompt(Some(&NSString::from_str("Allow")));
-    panel.setMessage(Some(&NSString::from_str(&format!(
-        "This is the right folder. Press Allow. floe takes only your {} sign-in.",
-        site.name()
-    ))));
-    if let Some(folder) = folder() {
-        panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(
-            &NSString::from_str(&folder.to_string_lossy()),
-            true,
-        )));
-    }
-    let asked = panel.clone();
-    let answered = RcBlock::new(move |answer| {
-        let chosen = (answer == NSModalResponseOK).then(|| asked.URL()).flatten();
-        let path = chosen.and_then(|url| url.path());
-        done(path.map(|path| PathBuf::from(path.to_string())));
-    });
-    panel.beginSheetModalForWindow_completionHandler(window, &answered);
-}
-
-/// Whether this is the folder floe asked for. The dialog may name it without the
-/// links in its path.
-fn same(chosen: &Path) -> bool {
-    folder().is_some_and(|folder| {
-        chosen == folder
-            || matches!((chosen.canonicalize(), folder.canonicalize()), (Ok(a), Ok(b)) if a == b)
-    })
 }
 
 impl Shell {
@@ -305,7 +270,6 @@ impl Shell {
 
     pub(super) fn end_trip(&mut self, id: TabId) -> Result<()> {
         self.trip.take_if(|t| t.tab == id);
-        self.guide_lost()?;
         self.unsend(id)
     }
 
@@ -325,28 +289,34 @@ impl Shell {
     /// A window has one way back at a time. The last tab that went has it.
     pub(super) fn set_out(&mut self, trip: Option<Trip>) -> Result<()> {
         let last = std::mem::replace(&mut self.trip, trip);
-        self.guide_lost()?;
         last.map_or(Ok(()), |last| self.unsend(last.tab))
     }
 
     /// The tab shows another document. On another site there is nothing to bring
     /// back to.
     pub(super) fn leave_trip(&mut self, id: TabId) -> Result<()> {
-        // Under the tour nobody can take the tab elsewhere. It only waits there for
-        // its cookies, and may be sent on by the site meanwhile.
-        if self.guide_leads() && self.trip.as_ref().is_some_and(Trip::busy) {
-            return Ok(());
-        }
         let now = self.model.tab(id).and_then(|t| Url::parse(&t.url).ok());
         let site = now.as_ref().and_then(Site::of);
         self.trip
             .take_if(|t| t.tab == id && site.as_ref() != Some(&t.site));
-        self.guide_lost()
+        Ok(())
+    }
+
+    /// Safari's small window in front of floe if macOS has one, or else Safari.
+    pub(super) fn hand_over(&mut self, id: TabId, target: &Url, sent: Passkey) -> Result<()> {
+        let no = self.trip.as_ref().map_or(0, Trip::no);
+        if self.stay_here() {
+            return self.departed(id, no, sent);
+        }
+        platform::open_in_safari(target, &self.proxy, move |opened| {
+            Event::Safari(id, no, if opened { sent } else { Passkey::Failed })
+        });
+        Ok(())
     }
 
     /// The sign-in in a small window of Safari, so that nobody leaves floe. Says
     /// whether macOS had one to give.
-    pub(super) fn stay_here(&mut self) -> bool {
+    fn stay_here(&mut self) -> bool {
         let Some(trip) = &mut self.trip else {
             return false;
         };
@@ -368,8 +338,6 @@ impl Shell {
         if let Some(id) = self.trip.as_ref().filter(|t| stuck(t)).map(|t| t.tab) {
             // What still comes of it has the number of a trip that is over. Some of
             // it may be there by now, so nobody is told that nothing was copied.
-            self.guide_minds();
-            let _ = self.guide_ends("unread");
             let _ = self.end_trip(id);
             let _ = self.tell(
                 "That took too long. Look at the site again, or use a password or a code here.",
@@ -386,7 +354,6 @@ impl Shell {
                 let _ = self.passkey(trip.tab, Passkey::Dismissed);
             }
         }
-        let _ = self.guide_lost();
     }
 
     /// The page asks for a passkey although its cookies just came from Safari.
@@ -409,9 +376,6 @@ impl Shell {
             return Ok(());
         }
         if now == Passkey::Failed {
-            if self.guide_leads() && its == Some(no) {
-                self.guide_ends("failed")?;
-            }
             self.end_trip(id)?;
             return self.passkey(id, now);
         }
@@ -436,49 +400,17 @@ impl Shell {
         };
         trip.back = Some(Instant::now());
         (trip.pill, trip.sheet) = (None, None);
-        self.guide_minds();
         // First of all somebody is back in floe, whatever comes of the rest.
         self.model.select(id);
         self.sync()?;
         platform::come_forward(&self.window);
         self.passkey(id, Passkey::Dismissed)?;
-        if OPENED.load(Ordering::Relaxed) {
-            if self.guide_leads() {
-                self.guide_says("busy")?;
-            }
-            return self.fetch();
-        }
-        if self.guide_leads() {
-            // The tour shows what comes first, and asks for it then.
-            return self.guide_says("folder");
-        }
-        self.ask_for_it()
-    }
-
-    /// The system's dialog, for the trip that is on its way back.
-    fn ask_for_it(&self) -> Result<()> {
-        let proxy = self.proxy.for_window(self.window.id());
-        if let Some(trip) = &self.trip {
-            let no = trip.no;
-            ask_folder(&self.window, &trip.site, move |chosen| {
-                let _ = proxy.send_event(Event::Trip(no, Step::Folder(chosen)));
-            });
-        }
-        Ok(())
-    }
-
-    /// From the tour, also after the dialog was closed or another folder chosen.
-    pub(super) fn ask_again(&mut self) -> Result<()> {
-        if let Some(trip) = &mut self.trip {
-            trip.back.get_or_insert_with(Instant::now);
-        }
-        self.ask_for_it()
+        self.fetch()
     }
 
     fn fetch(&mut self) -> Result<()> {
         let (Some(trip), Some(folder)) = (&mut self.trip, folder()) else {
-            self.keep("Safari’s sign-ins could not be found. Nothing was copied.")?;
-            return self.guide_ends("unread");
+            return self.keep("Safari’s sign-ins could not be found. Nothing was copied.");
         };
         trip.busy = Some(Instant::now());
         let (no, site) = (trip.no, trip.site.clone());
@@ -488,7 +420,7 @@ impl Shell {
             .name("safari".into())
             .spawn(move || {
                 std::thread::sleep(ready.saturating_duration_since(Instant::now()));
-                let found = haul(&folder, &site);
+                let found = haul(&folder, Some(&site));
                 let _ = sender.send_event((window, Event::Trip(no, Step::Haul(found))));
             })?;
         let site = self.trip.as_ref().map_or("", |t| t.site.name());
@@ -496,15 +428,11 @@ impl Shell {
     }
 
     pub(super) fn returned(&mut self, no: u64, step: Step) -> Result<()> {
-        self.guide_minds();
         // Whoever closed it is in floe again, where the card in the page is enough.
         // It says nothing about the sign-in, so nothing is copied for it.
         if let (Step::Shut, Some(trip)) = (&step, &mut self.trip) {
             if trip.no == no {
                 (trip.pill, trip.sheet) = (None, None);
-                if self.guide_leads() {
-                    self.guide_says("shut")?;
-                }
             }
             return Ok(());
         }
@@ -512,48 +440,16 @@ impl Shell {
             return Ok(());
         };
         let (id, site) = (trip.tab, trip.site.name().to_owned());
-        let right = matches!(&step, Step::Folder(Some(chosen)) if same(chosen));
-        let (word, last) = guide::word(&step, right);
-        if !self.guide_leads() {
-            return self.take_step(id, &site, no, step);
-        }
-        if last {
-            self.guide_lets_go();
-        }
-        let arrives = matches!(&step, Step::Haul(Haul::Cookies(all)) if !all.is_empty());
-        let page = if arrives { self.guide_page(id) } else { Ok(()) };
-        if page
-            .and_then(|()| self.take_step(id, &site, no, step))
-            .is_err()
-        {
-            // Whatever it was, nobody is left waiting for it. A sign-in that is here
-            // is here, also if the page could not be loaded again.
-            self.guide_lets_go();
-            self.end_trip(id)?;
-            return self.guide_says_of(if word == "done" { word } else { "unread" }, &site);
-        }
-        // A trip that ended on the way has been called off already.
-        if last || self.guide_leads() {
-            self.guide_says_of(word, &site)?;
-        }
-        Ok(())
-    }
-
-    fn take_step(&mut self, id: TabId, site: &str, no: u64, step: Step) -> Result<()> {
         match step {
             Step::Shut => Ok(()),
-            Step::Folder(None) => {
-                self.keep("Nothing was copied. The sign-in stays in Safari until you allow it.")
-            }
-            Step::Folder(Some(chosen)) if !same(&chosen) => {
-                self.keep("That is not Safari’s folder. Nothing was copied.")
-            }
-            Step::Folder(_) => self.fetch(),
             Step::Haul(Haul::Closed) => {
-                OPENED.store(false, Ordering::Relaxed);
-                self.keep(&format!(
-                    "macOS kept Safari’s folder closed, so {site} is not signed in here. Use a password or a code."
-                ))
+                // The card is there again, for whoever would rather not.
+                let whole = trip.site.clone();
+                if self.setup {
+                    return self.keep("macOS keeps Safari’s sign-ins closed. Nothing was copied.");
+                }
+                self.stand_by()?;
+                self.allow_for(id, &whole)
             }
             Step::Haul(Haul::Nothing) => {
                 self.end_trip(id)?;
@@ -563,7 +459,6 @@ impl Shell {
                 )
             }
             Step::Haul(Haul::Cookies(cookies)) if !cookies.is_empty() => {
-                OPENED.store(true, Ordering::Relaxed);
                 // The tab may have gone somewhere else since the press.
                 self.leave_trip(id)?;
                 let (Some(_), Some(page)) = (&self.trip, self.pages.get(&id)) else {
@@ -571,7 +466,7 @@ impl Shell {
                     return self.tell("The tab has moved on. Nothing was copied.", 8000);
                 };
                 let proxy = self.proxy.for_window(self.window.id());
-                put(&page.view, &cookies, move |count| {
+                put(&store(&page.view), &cookies, move |count, _| {
                     let _ = proxy.send_event(Event::Trip(no, Step::Landed(count)));
                 });
                 Ok(())
@@ -584,7 +479,6 @@ impl Shell {
                 )
             }
             Step::Haul(Haul::Cookies(_)) => {
-                OPENED.store(true, Ordering::Relaxed);
                 self.end_trip(id)?;
                 self.tell(
                     &format!(
@@ -595,6 +489,15 @@ impl Shell {
             }
             Step::Landed(_) => self.land(),
         }
+    }
+
+    /// The import brought the sign-in of this tab over, once macOS let it.
+    pub(super) fn land_for(&mut self, id: TabId) -> Result<()> {
+        if !self.away(id) {
+            return Ok(());
+        }
+        self.land()?;
+        self.passkey(id, Passkey::Dismissed)
     }
 
     /// The cookies are there. Whether they are enough, only the site can say.
@@ -615,7 +518,6 @@ impl Shell {
             site: trip.site,
             at: Instant::now(),
         });
-        self.guide_landed(id);
         // A page that is not ready yet loads by itself as soon as it is.
         if let Some(page) = self.pages.get_mut(&id).filter(|p| p.ready) {
             page.restore = None;
@@ -628,18 +530,23 @@ impl Shell {
     /// Nothing came of it, but Safari still has the sign-in and it can be tried
     /// again from the card in the page.
     fn keep(&mut self, why: &str) -> Result<()> {
+        self.stand_by()?;
+        self.tell(why, 10_000)
+    }
+
+    fn stand_by(&mut self) -> Result<()> {
         if let Some(trip) = &mut self.trip {
             (trip.back, trip.busy) = (None, None);
             let (id, sent) = (trip.tab, trip.sent);
             self.passkey(id, sent)?;
         }
-        self.tell(why, 10_000)
+        Ok(())
     }
 
     fn tell(&self, what: &str, hold: u32) -> Result<()> {
         #[cfg(test)]
         test::TOLD.set(what.into());
-        if self.guide_speaks() {
+        if self.setup {
             return Ok(()); // the tour has words of its own
         }
         self.chrome
@@ -656,14 +563,7 @@ pub mod test {
     thread_local! {
         /// Stands in for Safari's folder. No test ever goes near the real one.
         pub static FOLDER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-        /// What somebody chooses in the system's dialog.
-        pub static CHOSEN: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-        pub static ASKED: Cell<usize> = const { Cell::new(0) };
         pub static TOLD: RefCell<String> = const { RefCell::new(String::new()) };
-    }
-
-    pub fn forget() {
-        OPENED.store(false, Ordering::Relaxed);
     }
 
     /// The card over Safari. Says whether there is one to press.
@@ -673,12 +573,12 @@ pub mod test {
     }
 
     pub fn take(folder: &Path, url: &str) -> Haul {
-        haul(folder, &Site::of(&Url::parse(url).unwrap()).unwrap())
+        haul(folder, Site::of(&Url::parse(url).unwrap()).as_ref())
     }
 
     pub fn give(view: &WebView, haul: &Haul, done: impl FnOnce(usize) + 'static) {
         match haul {
-            Haul::Cookies(cookies) => put(view, cookies, done),
+            Haul::Cookies(cookies) => put(&store(view), cookies, |count, _| done(count)),
             _ => panic!("nothing to give"),
         }
     }
@@ -691,13 +591,18 @@ fn what_is_not_a_cookie_file_of_this_user_is_not_read() {
     let dir = tempfile::tempdir().unwrap();
     let there = dir.path().join(JAR);
     let look = || test::take(dir.path(), "http://localhost/");
-    assert!(matches!(look(), Haul::Nothing), "no file");
+    assert!(
+        matches!(look(), Haul::Cookies(all) if all.is_empty()),
+        "no file"
+    );
+    assert!(!closed(dir.path()), "a missing file is not a closed one");
     fs::write(&there, "SQLite format 3").unwrap();
     assert!(matches!(look(), Haul::Nothing), "another kind of file");
     fs::write(&there, b"cook\0\0\0\0").unwrap();
     assert!(matches!(look(), Haul::Cookies(all) if all.is_empty()));
     fs::set_permissions(&there, fs::Permissions::from_mode(0o0)).unwrap();
     assert!(matches!(look(), Haul::Closed), "a closed file");
+    assert!(closed(dir.path()) && matches!(haul(dir.path(), None), Haul::Closed));
     let real = dir.path().join("real");
     fs::rename(&there, &real).unwrap();
     fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();

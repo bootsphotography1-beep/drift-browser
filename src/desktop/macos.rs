@@ -63,6 +63,38 @@ pub fn open_browser_settings() {
     NSWorkspace::sharedWorkspace().openURL(&url);
 }
 
+#[cfg(test)]
+thread_local! {
+    pub static SETTINGS_OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// System Settings at Privacy & Security → Full Disk Access. floe is in that list
+/// because it has tried to open Safari's file.
+pub fn open_disk_access() {
+    #[cfg(test)]
+    if true {
+        SETTINGS_OPENED.set(SETTINGS_OPENED.get() + 1);
+        return;
+    }
+    use objc2_app_kit::NSWorkspace;
+    let page = if objc2::available!(macos = 13.0) {
+        "com.apple.settings.PrivacySecurity.extension"
+    } else {
+        "com.apple.preference.security"
+    };
+    let url = format!("x-apple.systempreferences:{page}?Privacy_AllFiles");
+    if let Some(url) = NSURL::URLWithString(&NSString::from_str(&url)) {
+        NSWorkspace::sharedWorkspace().openURL(&url);
+    }
+}
+
+/// The icon in the Dock moves once. Whoever is in another app stays there.
+pub fn ask_attention(window: &tao::window::Window) {
+    if !cfg!(test) {
+        window.request_user_attention(Some(tao::window::UserAttentionType::Informational));
+    }
+}
+
 pub fn set_default_browser(proxy: &Proxy, scheme: &'static str) {
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::NSBundle;
@@ -1606,8 +1638,22 @@ pub fn clear_store(
     Ok(None)
 }
 
+/// Where a container keeps its cookies and site data. The caller has checked that
+/// this system can keep containers apart.
+pub(super) fn store(id: Option<[u8; 16]>) -> Option<Retained<objc2_web_kit::WKWebsiteDataStore>> {
+    use objc2_foundation::NSUUID;
+    use objc2_web_kit::WKWebsiteDataStore;
+    let main = MainThreadMarker::new()?;
+    Some(unsafe {
+        match id {
+            Some(id) => WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::from_bytes(id), main),
+            None => WKWebsiteDataStore::defaultDataStore(main),
+        }
+    })
+}
+
 pub(super) fn clear_data(id: Option<[u8; 16]>, done: impl FnOnce(bool) + 'static) -> Result<()> {
-    use objc2_foundation::{NSDate, NSUUID};
+    use objc2_foundation::NSDate;
     use objc2_web_kit::WKWebsiteDataStore;
     let main = MainThreadMarker::new().ok_or("WebKit requires the main thread")?;
     let done = std::cell::Cell::new(Some(done));
@@ -1616,12 +1662,8 @@ pub(super) fn clear_data(id: Option<[u8; 16]>, done: impl FnOnce(bool) + 'static
             done(true);
         }
     });
-    // The caller has checked that this system can keep containers apart.
+    let store = store(id).ok_or("WebKit requires the main thread")?;
     unsafe {
-        let store = match id {
-            Some(id) => WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::from_bytes(id), main),
-            None => WKWebsiteDataStore::defaultDataStore(main),
-        };
         store.removeDataOfTypes_modifiedSince_completionHandler(
             &WKWebsiteDataStore::allWebsiteDataTypes(main),
             &NSDate::distantPast(),

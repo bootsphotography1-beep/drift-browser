@@ -293,7 +293,7 @@
   color: var(--muted);
 }
 /* What an import has to say stands under the list, which makes room for it. */
-#tour [data-page]:is([data-page="import"], [data-page="site"], [data-page="back"], [data-page="folder"]) .pick {
+#tour [data-page]:is([data-page="import"], [data-page="signin"], [data-page="allow"], [data-page="came"]) .pick {
   display: flex;
   flex-direction: column;
   height: calc(var(--list) + 34px);
@@ -312,34 +312,14 @@
 #tour .rows.none::before {
   opacity: 0;
 }
-#tour .other {
-  flex: none;
-  height: var(--row);
-  margin: 0 -10px;
-  width: auto;
-}
-#tour .other input {
-  min-width: 0;
-  height: 36px;
-  padding: 0;
-  border: 0;
-  border-bottom: 1.5px solid var(--line);
-  background: none;
-  color: var(--ink);
-  font: var(--fw) 15px/20px var(--fu);
-}
-#tour .other input::placeholder {
-  color: var(--muted);
-  opacity: 1;
-}
-#tour .other.on input {
-  border-color: var(--ink);
-}
-#tour .other.on .ck path {
-  stroke-dashoffset: 0;
-}
 #tour .came .opt .ck path {
   stroke-dashoffset: 0;
+}
+/* The other way out is a word and no second button. */
+#tour .later {
+  margin-left: -14px;
+  color: var(--muted);
+  box-shadow: none;
 }
 
 /* ---------- the way back and on ---------- */
@@ -347,7 +327,7 @@
   position: absolute;
   inset: auto 0 0;
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: 1fr auto minmax(max-content, 1fr);
   align-items: center;
   gap: 12px;
   height: 44px;
@@ -404,11 +384,14 @@
   opacity: 0.9;
 }
 
-#tour.guided .steps {
-  gap: 3px;
+/* What to do now, while macOS has the list open. */
+#tour [data-page="allow"] .heard {
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 20px;
 }
-#tour.guided .steps svg {
-  width: 10px;
+#tour.over .back {
+  visibility: hidden;
 }
 #tour.walking .next kbd {
   display: none;
@@ -438,7 +421,7 @@
 #tour .stand[data-for="containers"] {
   padding-top: 15vh;
 }
-#tour .stand[data-for~="signin"] {
+#tour .stand[data-for="signin"] {
   padding-top: 60vh;
 }
 #tour .stand.on {
@@ -579,10 +562,7 @@
 #tour .sheet_ i:last-child {
   width: 62%;
 }
-#tour .shot + .hint {
-  margin-top: 44px;
-}
-#tour .panel + .hint {
+#tour .access + .hint {
   margin-top: 22px;
 }
 #tour .hint {
@@ -759,164 +739,86 @@
   background: var(--ink);
   color: var(--canvas);
 }
-#tour .sheet.mac {
-  padding: 20px;
-  border-radius: 24px;
-}
-#tour .sheet.mac .demo {
-  top: 20px;
-  right: 20px;
-}
-#tour .sheet.mac .acts button {
-  border-radius: 10px;
-}
-#tour .sheet.mac .yes {
-  order: 0;
-}
 
-/* ---------- two pictures of what comes next ---------- */
-/* Both play the same few seconds again and again: the window comes, a hand goes to
-   the button and presses it. */
-#tour :is([data-for="back"], [data-for="folder"]).stand {
-  padding-top: 20vh;
+/* ---------- the picture of the switch ---------- */
+/* It plays the same few seconds again and again: a hand goes to the switch of floe,
+   and the brush paints it on. Where nothing may move, it is on already. */
+#tour .stand[data-for="allow"] {
+  padding-top: 24vh;
 }
-#tour .shot {
-  position: relative;
+#tour .access {
   display: grid;
-  width: min(420px, calc(100vw - var(--x) - var(--w) - 64px));
-  height: min(280px, 44vh);
-  grid-template-rows: 28px minmax(0, 1fr);
+  grid-template-rows: 34px minmax(0, 1fr);
+  gap: 8px;
+  width: min(400px, calc(100vw - var(--x) - var(--w) - 64px));
+  height: 236px;
+  padding: 12px;
+  border-radius: 20px;
 }
-#tour .shot-page {
+#tour .access p {
+  font: 600 14px/34px var(--fu);
+  text-align: center;
+  color: var(--ink);
+}
+#tour .apps {
   display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 10px;
-  padding-bottom: 36px;
+  grid-auto-rows: 1fr;
   border-radius: 12px;
   background: var(--raised);
 }
-#tour .shot-page b {
-  font: 400 22px/28px var(--fd), serif;
+#tour .apps > div {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 45px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
 }
-#tour .shot-page i {
-  width: 150px;
+#tour .apps > div + div {
+  box-shadow: inset 0 1px var(--line);
+}
+#tour .apps i {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--slab);
+}
+#tour .ours i {
+  background: var(--ink);
+}
+#tour .ours i svg {
+  width: 20px;
+  fill: var(--canvas);
+}
+#tour .apps b {
+  font: var(--fw-on) 16px/22px var(--fu);
+}
+#tour .apps u {
+  width: 84px;
   height: 6px;
   border-radius: 3px;
   background: var(--slab);
 }
-#tour .shot-page i:last-child {
-  width: 100px;
+#tour .apps .long {
+  width: 118px;
 }
-#tour .shot-card {
-  position: absolute;
-  right: -14px;
-  bottom: -20px;
-  display: grid;
-  gap: 1px;
-  width: 268px;
-  padding: 11px 16px;
-  border-radius: 14px;
-  background: var(--canvas);
-  box-shadow: 0 0 0 1px var(--line), 0 14px 32px -10px #0005;
-  font: var(--fw) 14px/20px var(--fu);
-}
-#tour .shot-card b {
-  font-weight: var(--fw-on);
-}
-#tour .shot-card small {
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--muted);
-}
-#tour .panel {
-  grid-template-rows: auto 30px minmax(0, 1fr) 32px;
-  gap: 8px;
-  padding: 14px;
-  border-radius: 20px;
-  font: 400 12px/16px var(--sys);
-}
-#tour .panel p {
-  font: inherit;
-  color: var(--ink);
-  text-align: center;
-}
-#tour .panel-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-#tour .panel-bar i {
-  width: 22px;
-  height: 22px;
-  border-radius: 11px;
-  background: var(--slab);
-}
-#tour .panel-bar .long {
-  width: 74px;
-}
-#tour .panel-bar span {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+#tour .toggle {
+  width: 45px;
   height: 26px;
-  border-radius: 13px;
-  background: color-mix(in srgb, #0a6cff 16%, transparent);
-  box-shadow: 0 0 0 2px #0a6cff;
-  font-weight: 600;
+  overflow: visible;
+  fill: color-mix(in srgb, var(--ink) 18%, transparent);
 }
-#tour .panel-bar svg {
-  width: 14px;
-  height: 14px;
+#tour .toggle .wet {
+  fill: var(--accent);
 }
-#tour .panel-in {
-  display: grid;
-  grid-template-columns: 0.42fr 1fr;
-  gap: 8px;
-  min-height: 0;
-  overflow: hidden;
-}
-#tour .panel-in > div {
-  display: grid;
-  align-content: start;
-  gap: 9px;
-  padding: 11px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--ink) 4%, transparent);
-}
-#tour .panel-in i {
-  width: 76%;
-  height: 6px;
-  border-radius: 3px;
-  background: var(--slab);
-}
-#tour .panel-in i:nth-child(even) {
-  width: 58%;
-}
-#tour .panel-foot {
-  display: flex;
-  align-items: center;
-  justify-content: end;
-  gap: 8px;
-}
-#tour .panel-foot span {
-  min-width: 76px;
-  padding: 6px 14px;
-  border-radius: 14px;
-  background: var(--slab);
-  font-weight: 500;
-  text-align: center;
-}
-#tour .panel-foot .allow.allow {
-  background: #0a6cff;
-  color: #fff;
+#tour .toggle circle {
+  fill: var(--raised);
 }
 #tour .hand {
   position: absolute;
-  right: 6px;
-  bottom: -6px;
+  right: 26px;
+  top: 142px;
   width: 26px;
   height: 26px;
   fill: var(--ink);
@@ -924,44 +826,68 @@
   stroke-width: 1.4;
   stroke-linejoin: round;
 }
-#tour .shot-card ~ .hand {
-  right: -10px;
-  bottom: -38px;
-}
 #tour .stand.on .hand {
-  animation: tour-hand 5s var(--s) infinite;
+  animation: tour-hand 6s var(--s) infinite;
 }
-#tour .stand.on :is(.allow, .shot-card) {
-  animation: tour-press 5s var(--s) infinite;
+#tour .stand.on .toggle .wet {
+  animation: tour-wet 6s var(--s) infinite;
+}
+#tour .stand.on .toggle.on circle {
+  animation: tour-knob 6s var(--s) infinite;
 }
 @keyframes tour-hand {
   0%,
-  12% {
-    transform: translate(-150px, 26px);
+  10% {
+    transform: translate(-130px, 66px);
     opacity: 0;
   }
-  22% {
+  18% {
     opacity: 1;
   }
-  46%,
-  88% {
+  38% {
+    transform: none;
+  }
+  43% {
+    transform: scale(0.9);
+  }
+  48%,
+  70% {
     transform: none;
     opacity: 1;
   }
+  80%,
   100% {
-    transform: none;
+    transform: translate(10px, 14px);
     opacity: 0;
   }
 }
-@keyframes tour-press {
+@keyframes tour-wet {
   0%,
-  50%,
-  62%,
+  43% {
+    clip-path: inset(-2px 100% -2px 0);
+    opacity: 1;
+  }
+  54%,
+  94% {
+    clip-path: inset(-2px 0 -2px 0);
+    opacity: 1;
+  }
   100% {
+    clip-path: inset(-2px 0 -2px 0);
+    opacity: 0;
+  }
+}
+@keyframes tour-knob {
+  0%,
+  43% {
+    transform: translateX(-18.6px);
+  }
+  54%,
+  94% {
     transform: none;
   }
-  56% {
-    transform: scale(0.95);
+  100% {
+    transform: translateX(-18.6px);
   }
 }
 
@@ -1022,8 +948,8 @@
     top: 50%;
   }
 }
-/* Too low for a small window above the words. The words are enough, and the two
-   pictures of what comes next can be asked for. They have the whole window then. */
+/* Too low for a small window above the words. The words are enough, and the picture
+   of what comes next can be asked for. It has the whole window then. */
 @media (max-width: 900px) and (max-height: 640px) {
   #tour .mini {
     display: none;
@@ -1032,7 +958,7 @@
     display: block;
     align-self: start;
     height: 32px;
-    margin: 6px 0 0;
+    margin: 12px 0 0;
   }
   #tour.peeking .stand.on {
     z-index: 1;
@@ -1045,7 +971,7 @@
   }
   #tour.peeking .stand.on .shot {
     display: grid;
-    height: min(250px, calc(100vh - 64px));
+    height: min(236px, calc(100vh - 64px));
   }
 }
 @media (max-width: 480px) {
@@ -1066,13 +992,17 @@
     --list: calc(100vh - 176px);
     --row: max(36px, calc((100vh - 176px) / 4));
   }
+  #tour .about {
+    max-width: none;
+    line-height: 22px;
+  }
   #tour h1 {
     height: 64px;
     font-size: 24px;
     line-height: 28px;
   }
   #tour .pick,
-  #tour [data-page]:is([data-page="import"], [data-page="site"], [data-page="back"], [data-page="folder"]) .pick {
+  #tour [data-page]:is([data-page="import"], [data-page="signin"], [data-page="allow"], [data-page="came"]) .pick {
     height: var(--list);
     margin: 0 -10px;
     padding: 0 10px;

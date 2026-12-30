@@ -53,13 +53,9 @@ const tour = (() => {
     brought = null, // the one that has been brought
     asked = null, // the one that is being brought
     sides = [], // the containers on offer: name, color, whether it is there or wanted
-    demo = "", // "", asked, safari, sheet or done
-    way = "now", // on a Mac: bring a sign-in over now, make floe the main browser, or later
-    main = null, // whether floe is the main browser of this Mac, once that is known
-    site = "", // the one to sign in to, as it was picked
-    typed = "", // the one that is in the field
-    walk = "", // how the way back from Safari stands: "", away, look, busy, again or restart
-    came = [], // the sites whose sign-in is here
+    demo = "", // "", asked, sheet or done
+    walk = "", // how the import from Safari stands: "", busy, waiting or again
+    allowed = false, // whether macOS had to be asked first
     turned = 0;
 
   /* ---------- the painting ---------- */
@@ -196,77 +192,51 @@ const tour = (() => {
     ["dark", "Sunset", "Dark, all day"],
     ["system", "With the day", "Follows this computer"],
   ];
-  // Who asks for the passkey here, and how it goes.
-  const native = () => !state.mac || (!state.guide && state.passkeys === "authorized");
-  const who = () => (state.mac ? "your Mac" : "Windows Hello");
-  const ways = () => [
+  // How a passkey goes on Windows.
+  const WAYS = [
     ["Press the passkey button", "On any site that has one"],
-    [state.mac ? "Your Mac asks" : "Windows Hello asks", state.mac ? "The way you unlock it" : "For your face, finger or PIN"],
+    ["Windows Hello asks", "For your face, finger or PIN"],
     ["You’re back on the page", "Signed in, no password typed"],
   ];
-  // The walk through a sign-in with Safari has these steps. Next leads into it.
-  const WALK = ["site", "back", "folder", "came"];
-  const steps = (list, id = "") =>
-    `<ol class="rows ways none"${id && ` id="tells-${id}"`} style="--n:3">${list.map(([name, more], i) => `<li class="opt">${cells(`<i class="no">${i + 1}</i>`, name, more)}</li>`).join("")}</ol>`;
+  const steps = (list) =>
+    `<ol class="rows ways none" style="--n:3">${list.map(([name, more], i) => `<li class="opt">${cells(`<i class="no">${i + 1}</i>`, name, more)}</li>`).join("")}</ol>`;
   // In a small window the picture has no place beside the words, so it is asked for.
   const SEE = '<button type="button" class="txt play see" aria-expanded="false"><span>Show the picture</span></button>';
-  const NOTE = "Some sites need Safari to let you in. floe can bring that over. Nothing is uploaded.";
-  const walkthrough = () => [
+  const HEARD = '<p class="heard" role="status"></p>';
+  /* On a Mac the sign-ins of Safari come over with one button. The host does it
+     (macos_safari.rs). Only if macOS keeps them closed is there one screen more. */
+  const WALK = ["allow", "came"];
+  const fromSafari = () => [
     {
-      id: "signin",
-      say: ["Bring your sign-ins over.", "They stay on this Mac."],
-      pick: () =>
-        `<div class="rows one which-way" role="radiogroup" aria-labelledby="say-signin"></div>
-        <div class="try"><button type="button" class="txt play"><span>Try the demo</span></button><span class="heard" role="status" id="about-walk">${NOTE}</span></div>`,
-    },
-    {
-      id: "site",
-      say: ["Sign in with Safari.", "Which site is first?"],
-      pick: () =>
-        `<div class="rows one which-site" role="radiogroup" aria-labelledby="say-site"></div>
-        <label class="opt other"><span class="pic">${glyph("globe").outerHTML}</span><input type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Another site" placeholder="Another site, like example.com">${I.check}</label>
-        <p class="heard" role="status"></p>`,
-    },
-    {
-      id: "back",
-      say: ["Come back to floe.", "Safari is open for you."],
+      id: "allow",
+      say: ["macOS asks you to", "allow this once."],
       tells: true,
       pick: () =>
-        steps([
-          ["Sign in with Safari", "The way you always do"],
-          ["Find the small floe card", "It stays on top of Safari"],
-          ["Press its button", "It says: Bring sign-in back to floe"],
-        ], "back") + SEE + '<p class="heard" role="status"></p>',
-    },
-    {
-      id: "folder",
-      say: ["Say yes to one folder.", "It is picked for you."],
-      tells: true,
-      pick: () =>
-        steps([
-          ["Your Mac opens a window", "Safari keeps your sign-ins there"],
-          ["Leave it as it is", "The right folder is open"],
-          ["Press Allow", "The blue button at the bottom"],
-        ], "folder") + SEE + '<p class="heard" role="status"></p>',
+        `<div id="tells-allow">${about("Your Mac keeps Safari’s sign-ins locked. Turn on the floe switch, and they come over by themselves.")}${about("The switch opens more than Safari, but floe looks at nothing else. You can turn it off again after.")}</div>${SEE}${HEARD}`,
     },
     {
       id: "came",
-      say: ["It came over.", "Now open the site."],
+      say: ["Brought over sign-ins", "from Safari."],
       tells: true,
-      pick: () =>
-        `<ul class="rows came" id="tells-came"></ul><div class="try"><button type="button" class="txt play another"><span>Bring another</span></button><span class="heard">If a site still asks, use your password there.</span></div>`,
+      pick: () => `<ul class="rows came none" id="tells-came"></ul>${HEARD}`,
     },
   ];
-  const guided = () => state.mac && !native();
-  const questions = () => (state.guide ? walkthrough() : [...opening(), ...(guided() ? walkthrough() : [passkeys()])]);
-  // Where the walk is left out, this is the last step.
-  const final = () => (guided() && way !== "now" ? PAGES.findIndex((p) => p.id === "signin") : pages.length - 1);
+  const bringing = () => ({
+    id: "signin",
+    say: ["Bring your sign-ins over.", "They stay on this Mac."],
+    pick: () =>
+      `<div id="about-signin">${about("You are signed in to sites in Safari. floe can bring that along with one press.")}</div>
+      <div class="try"><button type="button" class="txt play later"><span>Not now</span></button></div>${HEARD}`,
+  });
+  const guided = () => state.mac;
+  const alone = () => !!state.safari?.alone;
+  const questions = () => (alone() ? fromSafari() : [...opening(), ...(guided() ? [bringing(), ...fromSafari()] : [passkeys()])]);
   const passkeys = () => ({
     id: "signin",
-    say: ["Sign in without a password.", `Ask ${who()}.`],
+    say: ["Sign in without a password.", "Ask Windows Hello."],
     tells: true,
     pick: () =>
-      `${steps(ways())}<div class="try"><button type="button" class="txt play"><span>Try the demo</span></button><span class="heard" role="status"></span></div>`,
+      `${steps(WAYS)}<div class="try"><button type="button" class="txt play"><span>Try the demo</span></button><span class="heard" role="status"></span></div>`,
   });
   const opening = () => [
     {
@@ -299,29 +269,27 @@ const tour = (() => {
   ];
   const DASH = "M2 7.4C9 4.6 19 4.2 28 5.6C29.6 5.9 29.4 7.6 27.8 7.8C19 8.8 10 8.6 3 9.4C1 9.6 .6 8 2 7.4Z";
   const HAND = '<svg class="hand" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l13 8.2-6 1.2-3 5.6z"/></svg>';
-  // The page in Safari, and the card of floe that floats over it.
-  const safariPicture = () => `<div class="mini shot" role="img" aria-label="Picture: a site in Safari. On top of it floats the small floe card with its button, Bring sign-in back to floe.">
-      <div class="crumb"><i></i><span><span class="where">example.com</span> in Safari</span></div><div class="shot-page"><b>You’re signed in</b><i></i><i></i></div>
-      <div class="shot-card"><b>Bring sign-in back to floe</b><small>Copies only your <span class="where">example.com</span> sign-in.</small></div>${HAND}</div>`;
-  /* What macOS will show, before it does. It is only a picture, and says so. The
-     name of the folder is the one that stands in the window. */
-  const folderPicture = () => `<div class="mini shot panel" role="img" aria-label="Picture of the window that your Mac will open. The right folder is already open. Press Allow, the blue button at the bottom.">
-      <p>This is the right folder. Press Allow.</p>
-      <div class="panel-bar"><i></i><i></i><span>${glyph("folder-open").outerHTML}Cookies</span><i class="long"></i></div>
-      <div class="panel-in"><div>${"<i></i>".repeat(5)}</div><div>${"<i></i>".repeat(4)}</div></div>
-      <div class="panel-foot"><span>Cancel</span><span class="allow">Allow</span></div>${HAND}</div>`;
-  const CAPTION = '<p class="hint" aria-hidden="true">Just a picture. The real one comes next.</p>';
+  // The switch of the system as one stroke of the brush. It is dry until it is on.
+  const TRACK = "M13 3.4C21 2.4 31 2.6 36 4.4C43 7 43.4 18.6 36.4 21.6C30 23.8 18 23.8 11.4 22.4C2.4 20.4 1.4 6.2 13 3.4Z";
+  const toggle = (on) => `<svg class="toggle${on ? " on" : ""}" viewBox="0 0 45 26" aria-hidden="true"><path d="${TRACK}"/>${on ? `<path class="wet" d="${TRACK}"/>` : ""}<circle cx="${on ? 32 : 13.4}" cy="13" r="8.2"/></svg>`;
+  /* What macOS will show, before it does. It is only a picture, and says so. */
+  const accessPicture = () => `<div class="mini shot access" role="img" aria-label="Picture of the list that opens. The switch beside floe is turned on.">
+      <p>Full Disk Access</p><div class="apps"><div><i></i><u></u>${toggle(false)}</div><div class="ours"><i><svg viewBox="0 0 30 12"><path d="${DASH}"/></svg></i><b>floe</b>${toggle(true)}</div><div><i></i><u class="long"></u>${toggle(false)}</div></div>${HAND}</div>
+    <p class="hint" aria-hidden="true">Just a picture. The real one opens next.</p>`;
   const stage = () => `<div class="stand" data-for="containers" inert><div class="mini" aria-label="Demo: two containers side by side" role="group">
       <div class="names" role="tablist" aria-label="Containers"></div><div class="lane"></div></div>
       <p class="hint" aria-hidden="true">Swipe it</p></div>
-    ${guided() ? `<div class="stand" data-for="back" inert>${safariPicture()}${CAPTION.replace("The real one comes next", "Look for the real one in Safari")}</div><div class="stand" data-for="folder" inert>${folderPicture()}${CAPTION}</div>` : ""}
-    <div class="stand" data-for="signin site" inert><div class="mini visit" aria-hidden="true"><div class="crumb"><i></i><span class="where">example.com</span></div>
-      <div class="door"><b class="hello">Welcome back</b><span class="box">ada@example.com</span><span class="press"></span></div>
+    ${
+      guided()
+        ? `<div class="stand" data-for="allow" inert>${accessPicture()}</div>`
+        : `<div class="stand" data-for="signin" inert><div class="mini visit" aria-hidden="true"><div class="crumb"><i></i><span>example.com</span></div>
+      <div class="door"><b class="hello">Welcome back</b><span class="box">ada@example.com</span><span class="press">Sign in with a passkey</span></div>
       <div class="inside"><svg viewBox="0 0 24 24"><path pathLength="1" d="M4.6 12.8C6.4 14.2 8 16 9.4 18.2C11.8 12.6 15.2 8.2 20 4.8"/></svg><b>You’re in</b></div></div>
       <div class="dim"></div>
       <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-demo sheet-name" aria-describedby="sheet-about" hidden>
-        <span class="demo" id="sheet-demo">Demo</span>${glyph("key-round").outerHTML}<b id="sheet-name"></b><p id="sheet-about"></p>
-        <div class="acts"><button type="button" class="no">Cancel</button><button type="button" class="yes">Continue</button></div></div></div>`;
+        <span class="demo" id="sheet-demo">Demo</span>${glyph("key-round").outerHTML}<b id="sheet-name">Sign in with Windows Hello</b><p id="sheet-about">Here Windows Hello would ask for you, and example.com would let you in. Nobody is asked and nothing is signed in.</p>
+        <div class="acts"><button type="button" class="no">Cancel</button><button type="button" class="yes">Continue</button></div></div></div>`
+    }`;
 
   const one = (s) => node.querySelector(s);
   const page = (id) => pages[PAGES.findIndex((p) => p.id === id)];
@@ -329,18 +297,16 @@ const tour = (() => {
 
   function build() {
     PAGES = questions();
-    node = el(`<div id="tour" role="dialog" aria-modal="true" aria-label="${state.guide ? "Bring sign-ins from Safari" : "Welcome to floe"}" aria-describedby="${state.guide ? "about-walk" : "about-floe"}" tabindex="-1">
+    node = el(`<div id="tour" role="dialog" aria-modal="true" aria-label="${alone() ? "Import from Safari" : "Welcome to floe"}" aria-describedby="${alone() ? "tells-allow" : "about-floe"}" tabindex="-1">
       <canvas aria-hidden="true"></canvas><svg class="streak" aria-hidden="true" viewBox="0 0 100 20" preserveAspectRatio="none"><path d="M0 11C20 6 34 13 52 10S82 7 100 11L100 13C80 10 66 14 50 13S18 11 0 14Z"/></svg>
       <div class="hold"></div>
       <div class="col">${PAGES.map(
-        // The answers carry the question already. Where there are none, the step does.
-        (p, i) => `<section class="pg" data-page="${p.id}" role="group" aria-label="Step ${i + 1} of ${guided() && !state.guide && !WALK.includes(p.id) ? PAGES.length - WALK.length : PAGES.length}${p.tells ? `. ${p.say.join(" ")}` : ""}"${p.tells && WALK.includes(p.id) ? ` aria-describedby="tells-${p.id}" tabindex="-1"` : ""}>${say(p.id, ...p.say)}<div class="pick">${p.pick()}</div></section>`,
+        (p) => `<section class="pg" data-page="${p.id}" role="group"${p.tells && WALK.includes(p.id) ? ` aria-describedby="tells-${p.id}" tabindex="-1"` : ""}>${say(p.id, ...p.say)}<div class="pick">${p.pick()}</div></section>`,
       ).join("")}
         <footer><button type="button" class="txt back"><span></span></button><span class="steps" role="img">${PAGES.map(
           () => `<svg viewBox="0 0 30 12" aria-hidden="true"><path d="${DASH}"/></svg>`,
         ).join("")}</span><button type="button" class="btn next"><span></span><kbd>Enter</kbd></button></footer></div>
       ${stage()}</div>`);
-    node.classList.toggle("guided", guided()); // more steps in the same place
     canvas = one("canvas");
     col = one(".col");
     pages = [...node.querySelectorAll(".pg")];
@@ -357,9 +323,8 @@ const tour = (() => {
     own.addEventListener("webglcontextrestored", () => own === canvas && (hang(), measure(), drift()));
     wireChoices(node);
     wireRows();
-    if (guided()) wireWalk();
     wireSwipe();
-    wireSheet();
+    guided() ? wireWalk() : wireSheet();
     // A press beside the open sheet doesn't take the keyboard out of it.
     node.addEventListener("pointerdown", () => node.classList.remove("keys"));
     node.addEventListener("mousedown", (e) => demo === "sheet" && !sheet().contains(e.target) && e.preventDefault());
@@ -374,7 +339,7 @@ const tour = (() => {
       // Enter goes on from an answer. On any other button it presses that.
       if (e.key === "Enter" && (!e.target.closest("button") || e.target.closest(".rows"))) {
         e.preventDefault();
-        if (!sheet().contains(e.target)) forward();
+        if (!sheet()?.contains(e.target)) forward();
       }
     });
   }
@@ -658,20 +623,12 @@ const tour = (() => {
   }
 
   /* ---------- the sign-in ---------- */
-  /* On a Mac the window is the real one of Safari, on a page that floe keeps for
-     this (demo.rs), so nothing of the system has to be drawn. Elsewhere, and where
-     macOS has none to give, it is a sheet of floe that says it is a demo. floe
-     never draws anything that asks for a face, a finger or a PIN. */
+  /* A sheet of floe that says it is a demo. floe never draws anything that asks for
+     a face, a finger or a PIN. */
   const sheet = () => one(".sheet");
   function wireSheet() {
     one(".play").onclick = play;
-    one(".press").onclick = () => (on("site") ? forward() : play());
-    one(".press").textContent = native() ? "Sign in with a passkey" : "Sign in with Safari";
-    sheet().classList.toggle("mac", state.mac);
-    one("#sheet-name").textContent = native() ? (state.mac ? "Sign in with a passkey" : "Sign in with Windows Hello") : "Sign in with Safari";
-    one("#sheet-about").textContent = native()
-      ? `Here ${who()} would ask for you, and example.com would let you in. Nobody is asked and nothing is signed in.`
-      : "Here Safari would open example.com in a small window. Nothing is opened and nothing is signed in.";
+    one(".press").onclick = play;
     sheet().querySelector(".yes").onclick = () => close(true);
     sheet().querySelector(".no").onclick = () => close(false);
     sheet().addEventListener("keydown", (e) => {
@@ -681,8 +638,8 @@ const tour = (() => {
     });
   }
   function mark(step) {
-    const list = page("signin").querySelector(".ways");
-    if (!list) return; // on a Mac that is a choice
+    const list = page("signin")?.querySelector(".ways");
+    if (!list) return; // on a Mac there is a button
     [...list.children].forEach((li, i) => {
       li.classList.toggle("on", i === step);
       li.classList.toggle("been", step > i || demo === "done");
@@ -693,13 +650,12 @@ const tour = (() => {
     list.style.setProperty("--i", step);
   }
   function play() {
-    if (!shown || going || demo === "asked" || demo === "sheet" || demo === "safari") return;
+    if (!shown || going || demo === "asked" || demo === "sheet") return;
     ring.set(0);
     one(".visit").classList.remove("done");
     demo = "asked";
     mark(1);
     told("signin", "");
-    if (guided()) return send("signInDemo");
     lift();
   }
   // The page goes dim, and the sheet rises where the button was pressed.
@@ -738,216 +694,95 @@ const tour = (() => {
     col.inert = false;
     mark(through ? 2 : 0);
     one(".visit").classList.toggle("done", through);
-    told("signin", through ? "That’s all there is to it." : guided() ? NOTE : "");
+    told("signin", through ? "That’s all there is to it." : "");
     change(one(".play").firstChild, through ? "Play it again" : "Try the demo");
     if (through) reduced() ? ring.set(1) : ring.to(1, RING);
     if (on("signin") && shown) (through ? one(".next") : one(".play")).focus({ preventScroll: true });
   }
-  // The host says what became of the window: it opened, it has closed, or there is none.
-  window.signInDemo = (now) => {
-    if (!node || !shown) return;
-    if (now === "open" && demo === "asked") {
-      demo = "safari";
-      told("signin", "Finish in Safari’s window, or close it.");
-    } else if (now === "none" && demo === "asked") lift();
-    else if (now === "shut" && (demo === "safari" || demo === "asked")) home(true);
-  };
 
-  /* ---------- the walk through a sign-in with Safari ---------- */
-  /* The host opens Safari, asks for the folder and copies (macos_guide.rs). It says
-     how far that is, and every word below is for somebody who has never done it. */
-  const SITES = [["google.com", "Google"], ["amazon.com", "Amazon"], ["github.com", "GitHub"]];
-  const hostOf = (url) => (/^https:/.test(url) ? new URL(url).hostname.replace(/^www\./, "") : "");
+  /* ---------- the import from Safari ---------- */
   function wireWalk() {
-    const ways_ = page("signin").querySelector(".which-way"),
-      sites = page("site").querySelector(".which-site"),
-      field = page("site").querySelector("input");
-    choices(ways_, (v) => {
-      way = v;
-      showWays();
-      label();
-    });
-    choices(sites, (v) => {
-      site = v;
-      showSites();
-      label();
-    });
-    const taken = () => {
-      typed = field.value.trim();
-      site = "";
-      showSites();
-      label();
-    };
-    // Whoever only passes through the field keeps the site that is picked.
-    field.onclick = () => field.value.trim() && taken();
-    field.oninput = () => {
-      told("site", "");
-      taken();
-    };
-    for (const b of node.querySelectorAll(".see")) b.onclick = () => peek(true);
+    const later = one(".later"); // not where the button was in Settings
+    if (later) later.onclick = () => walk !== "busy" && finish();
+    one(".see").onclick = () => peek(true);
     node.addEventListener("click", (e) => e.target.closest(".see") || peek(false));
-    page("came").querySelector(".another").onclick = () => {
-      typed = field.value = "";
-      // The next one that is not here yet is picked, so that Enter goes on.
-      const all = [...sites.children].map((b) => b.dataset.from);
-      site = all.find((h) => !came.some((c) => c === h || h.endsWith("." + c))) || all[0];
-      showSites();
-      turn(PAGES.findIndex((p) => p.id === "site"));
-    };
-  }
-  function showWays() {
-    const list = page("signin").querySelector(".which-way"),
-      all = [
-        ["now", glyph("key-round").outerHTML, "Bring one over now", "It takes about a minute"],
-        ...(main ? [] : [["main", glyph("globe").outerHTML, "Make floe my main browser", "Then Safari only opens a small window"]]),
-        ["later", glyph("history").outerHTML, "Not now", "You can find this in Settings"],
-      ];
-    if (list.children.length !== all.length) {
-      const held = list.contains(document.activeElement);
-      list.replaceChildren(...all.map((r) => row(...r)));
-      if (held) list.children[0].focus({ preventScroll: true });
-    }
-    ticked(list, all.findIndex(([v]) => v === way));
-    if (demo) return;
-    told("signin", way === "main" ? "Links from other apps will open in floe too. Your Mac asks you first. You can change it back." : NOTE);
-  }
-  function showSites() {
-    const list = page("site").querySelector(".which-site");
-    if (!list.children.length) {
-      const open = [...new Set(state.tabs.map((t) => hostOf(t.url)).filter(Boolean))].map((h) => [h, h]),
-        all = [...open, ...SITES.filter(([h]) => !open.some(([o]) => o === h || o.endsWith("." + h)))].slice(0, 3);
-      list.append(...all.map(([host, name]) => row(host, glyph("globe").outerHTML, name, name === host ? "It is open in floe" : host)));
-      site ||= all[0][0];
-    }
-    ticked(list, [...list.children].findIndex((b) => b.dataset.from === site));
-    page("site").querySelector(".other").classList.toggle("on", !site);
-    dress();
-  }
-  // The pictures show the site that it is about.
-  let visited = ""; // the site that Safari has, as the host calls it
-  function dress() {
-    // Of an address only the name of the site, whatever else was pasted with it.
-    const typed_ = typed.replace(/^\w+:\/\//, "").split(/[/?#]/)[0].split("@").at(-1),
-      name = on("signin") ? "" : (!on("site") && visited) || site || typed_;
-    for (const n of node.querySelectorAll(".where")) n.textContent = name || "example.com";
   }
   function peek(yes) {
     if (node.classList.contains("peeking") === yes) return;
     node.classList.toggle("peeking", yes);
-    for (const b of node.querySelectorAll(".see")) b.setAttribute("aria-expanded", yes);
-  }
-  // The hand in the picture shows it once more, from the start.
-  const again = () => node.querySelectorAll(".stand.on .shot, .stand.on .shot *").forEach((n) => n.getAnimations().forEach((a) => (a.currentTime = 0)));
-  function openSafari() {
-    const to = site || typed;
-    if (!to) {
-      told("site", "Type the name of a site first, like example.com.");
-      return page("site").querySelector("input").focus();
-    }
-    walk = "away";
-    send({ guide: { open: to } });
-  }
-  // The answer of macOS about the main browser. It comes without a question too.
-  function browser(current, finished) {
-    if (main === current && !finished) return;
-    main = current;
-    if (!shown || !guided()) return;
-    const asked_ = way === "main" && finished;
-    if (current && way === "main") way = "now";
-    showWays();
-    label();
-    if (asked_ && on("signin")) {
-      told("signin", current ? "Done. floe is your main browser now." : "Nothing has changed. You can still bring a sign-in over now.");
-      if (!current) way = "now";
-      ticked(page("signin").querySelector(".which-way"), 0);
-      label();
-      first(pages[at])?.focus({ preventScroll: true });
-    }
+    one(".see")?.setAttribute("aria-expanded", yes);
   }
   const go = (id) => turn(PAGES.findIndex((p) => p.id === id));
-  window.safariGuide = (now, name) => {
-    if (!shown || !guided() || !page("site")) return;
+  const LOOK = "Turn on floe in the list. If your Mac asks, press Quit & Reopen. floe goes on from here.";
+  // The host says how far it is: a word, how many sites there are and a few names.
+  function safari(now, info = {}) {
+    if (!shown || going || !page("came")) return;
     const here = PAGES[at].id,
       tell = (words, next) => {
         walk = next;
-        if (next === "again") again();
-        // It is said where they are. Safari may have been left behind already.
-        told(WALK.includes(here) ? here : "back", words);
+        told(here, words);
       };
-    if (now === "open") {
-      walk = "away";
-      visited = name;
-      dress();
-      told("back", "");
-      if (here === "site") go("back");
-    } else if (now === "unknown") {
+    if (now === "busy") tell("Bringing your sign-ins over…", "busy");
+    else if (now === "waiting") tell(LOOK, "waiting");
+    else if (now === "closed") {
       walk = "";
-      told("site", "That is not a site floe knows how to open. Try one like example.com.");
-      if (here !== "site") go("site");
-      page("site").querySelector("input").focus();
-    } else if (now === "folder") {
-      walk = "look";
-      told("folder", "");
-      if (here !== "folder") go("folder");
-    } else if (now === "busy") tell(`Bringing ${name} over…`, "busy");
-    else if (now === "shut") told("back", "Are you signed in? Then press the button below.");
-    else if (now === "cancelled") tell("That’s fine. Nothing was changed. Press Try again, then press Allow.", "again");
-    else if (now === "wrong") tell("That was a different folder. Press Try again. Then only press Allow.", "again");
-    else if (now === "refused") tell("Your Mac kept the folder closed. Press Try again, then press Allow.", "again");
-    else if (now === "empty") tell(`Safari has no saved sign-in for ${name} yet. Press Try again and sign in there.`, "restart");
-    else if (now === "unread") tell("That didn’t work this time. Press Try again, or use your password on the site.", "restart");
-    else if (now === "failed") tell("Safari didn’t open. Press Try again.", "restart");
-    else if (now === "stopped" && walk) {
+      told("signin", "");
+      told("allow", "");
+      if (here !== "allow") go("allow");
+    } else if (now === "none") tell(info.site ? `Safari has no sign-in for ${info.site} yet.` : "There are no sign-ins in Safari to bring over yet.", "again");
+    else if (now === "unread") tell("That didn’t work. Nothing in Safari was changed. Try once more.", "again");
+    else if (now === "done") {
       walk = "";
-      told("site", "You can start again whenever you like.");
-      if (here === "back" || here === "folder") go("site");
-    } else if (now === "done") {
-      walk = "";
-      if (!came.includes(name)) came.push(name);
-      page("came").querySelector(".came").replaceChildren(
-        ...came.slice(-3).map((host) => named(el(`<li class="opt">${cells(glyph("globe").outerHTML, "", "")}</li>`), host, "Copied from Safari")),
-      );
-      page("came").querySelector(".came").style.setProperty("--n", Math.min(3, came.length));
+      arrive(info);
       go("came");
     }
     label();
-  };
-  // Next, while the walk is on. Says whether it had something to do.
+  }
+  function arrive({ count, names, into }) {
+    const p = page("came"),
+      list = p.querySelector(".came"),
+      more = count - names.length;
+    PAGES.find((q) => q.id === "came").say[1] = p.querySelector("h1 .two").textContent = `for ${count.toLocaleString()} ${count === 1 ? "site" : "sites"}.`;
+    list.replaceChildren(...names.map((name) => named(el(`<li class="opt">${cells(glyph("globe").outerHTML, "", "")}</li>`), name, into ? `In ${into}` : "From Safari")));
+    list.style.setProperty("--n", names.length);
+    p.querySelector(".heard").textContent = `${more ? `And ${more.toLocaleString()} more. ` : ""}If a site still asks, sign in there once.`;
+  }
+  // They are back, and macOS still says no. After a moment there is more to say.
+  addEventListener("focus", () =>
+    setTimeout(() => {
+      if (shown && walk === "waiting" && on("allow") && document.hasFocus())
+        told("allow", "Is floe not in the list? Press + and pick it. Is the switch on? Then quit floe and open it again.");
+    }, 2500),
+  );
+  // Next, while the import is on. Says whether it had something to do.
   function step() {
-    if (!guided()) return false;
-    if (on("signin")) {
-      if (way !== "main") return false;
-      told("signin", "Your Mac is asking you now.");
-      send("setDefaultBrowser");
-    } else if (on("site")) openSafari();
-    else if (on("back") || on("folder")) {
-      if (walk === "busy") return true;
-      if (walk === "restart") {
-        told(PAGES[at].id, "");
-        openSafari();
-        go("back");
-      } else send({ guide: walk === "again" || on("folder") ? "folder" : "back" });
-    } else return false;
-    label();
+    if (!guided() || !(on("signin") || on("allow"))) return false;
+    if (walk === "busy") return true;
+    if (on("signin") || walk === "again") send({ fromSafari: "import" });
+    else {
+      // macOS may close floe for this. What was picked so far is safe then.
+      if (!alone()) keepSides();
+      send({ fromSafari: "allow" });
+    }
     return true;
   }
   const nextWord = () =>
-    !guided() ? ""
-    : on("signin") ? (way === "main" ? "Ask my Mac" : "")
-    : on("site") ? "Open Safari"
-    : on("back") || on("folder") ? (walk === "busy" ? "One moment" : walk === "again" || walk === "restart" ? "Try again" : on("back") ? "I’m signed in" : "Open window")
-    : "";
+    !guided() || !(on("signin") || on("allow")) ? ""
+    : walk === "busy" ? "One moment"
+    : walk === "again" ? "Try again"
+    : on("signin") ? "Import from Safari"
+    : "Open System Settings";
 
   /* ---------- from one page to the next ---------- */
   function back() {
-    if (!at) return finish(!state.guide);
+    if (!at || alone()) return finish(true);
     if (walk === "busy") return;
-    if (on("back") || on("folder")) {
+    if (walk) {
       walk = "";
-      send({ guide: "stop" });
-      return go("site");
+      told("signin", "");
+      send({ fromSafari: "stop" });
     }
-    on("came") ? go("site") : turn(at - 1);
+    on("came") ? go("signin") : turn(at - 1);
   }
   function forward() {
     if (going || !shown || demo === "sheet") return;
@@ -959,34 +794,45 @@ const tour = (() => {
       told("import", "Bringing your things over…");
       return label();
     }
-    at === final() ? finish() : turn(at + 1);
+    at === pages.length - 1 ? finish() : turn(at + 1);
   }
   function label() {
     if (!node || going) return;
     const next = one(".next"),
       first = next.firstChild,
       busy = (on("import") && importPanel.busy) || walk === "busy",
-      word = nextWord() || (at === 0 && !state.guide) ? nextWord() || "Begin" : on("import") && busy ? "Importing" : on("import") && source >= 0 && brought !== source ? "Import" : at === final() ? (state.guide ? "Done" : "Open floe") : "Next";
+      word =
+        nextWord() ||
+        (at === pages.length - 1 ? (alone() ? "Done" : "Open floe")
+        : !at ? "Begin"
+        : on("import") && busy ? "Importing"
+        : on("import") && source >= 0 && brought !== source ? "Import"
+        : "Next");
     change(first, word);
-    node.classList.toggle("walking", guided() && (state.guide || scene_(at) > 4));
+    node.classList.toggle("walking", guided() && (alone() || scene_(at) > 3));
+    node.classList.toggle("over", alone() && on("came")); // there is nothing to go back to
     next.setAttribute("aria-disabled", busy);
-    change(one(".back").firstChild, at ? "Back" : state.guide ? "Close" : "Skip the tour");
+    change(one(".back").firstChild, alone() ? "Close" : at ? "Back" : "Skip the tour");
+    // Nobody is told of a step before it is known that there is one.
+    if (on("allow")) allowed = true;
     const steps = one(".steps"),
-      asks = PAGES.findIndex((p) => p.id === "signin"),
-      // The walk isn't counted before somebody was asked about it.
-      last = at < asks ? asks : final();
-    steps.setAttribute("aria-label", `Step ${at + 1} of ${last + 1}`);
+      counts = PAGES.map((p) => (p.id === "allow" ? allowed : p.id === "came" ? alone() || at > PAGES.findIndex((q) => q.id === "signin") : true)),
+      nth = counts.filter((c, i) => c && i <= at).length,
+      words = `Step ${nth} of ${counts.filter(Boolean).length}`;
+    steps.setAttribute("aria-label", words);
     [...steps.children].forEach((d, i) => {
       d.classList.toggle("on", i <= at);
-      d.classList.toggle("off", i > last);
+      d.classList.toggle("off", !counts[i]);
     });
+    // The answers carry the question already. Where there are none, the step does.
+    pages[at].setAttribute("aria-label", words + (PAGES[at].tells ? `. ${PAGES[at].say.join(" ")}` : ""));
   }
   // How far the brush gets while page i is open.
   const reach = (i) => scene_(i) * strokeArt.STEP + (["signin", "came"].includes(PAGES[i].id) ? -0.12 : 0.44);
   // The painting has five places, also when a page is left out, and goes on behind the walk.
   const scene_ = (i) => ["welcome", "import", "containers", "light", "signin", ...WALK].indexOf(PAGES[i].id);
   // Where there is only something to read, that is read first.
-  const first = (p) => (p.tabIndex === -1 && p.hasAttribute("tabindex") ? p : null) || p.querySelector("[aria-checked=true][role=radio],[role=radio][tabindex='0'],[role=checkbox],.play:not(.which-way + .try *, .another)");
+  const first = (p) => (p.tabIndex === -1 && p.hasAttribute("tabindex") ? p : null) || p.querySelector("[aria-checked=true][role=radio],[role=radio][tabindex='0'],[role=checkbox],.play:not(.later, .see)");
 
   function turn(to) {
     if (going || to < 0 || to >= pages.length || to === at) return;
@@ -998,7 +844,6 @@ const tour = (() => {
       calm = reduced();
     at = to;
     settle();
-    if (on("signin") && guided()) send("browserStatus");
     if (on("import") && !importPanel.profiles.length) importPanel.detect();
     if (on("containers")) present();
     // The words change first. Nobody waits for the painting.
@@ -1015,7 +860,6 @@ const tour = (() => {
       };
     next.animate({ opacity: [0, 1] }, { duration: calm ? FADE.duration : IN, delay: out, easing: floeCurve.CSS, fill: "backwards" });
     stand();
-    if (guided()) dress();
     label();
     travel(calm);
     (first(next) || one(".next")).focus({ preventScroll: true });
@@ -1030,7 +874,7 @@ const tour = (() => {
       tip.to(reach(at), LEAD);
       cam.to(x, FOLLOW);
     }
-    // At the end of the walk the stroke closes around the sun, for a sign-in that is here.
+    // At the end of the import the stroke closes around the sun, for a sign-in that is here.
     if (on("came")) calm ? ring.set(1) : ring.to(1, RING);
     else if (!on("signin") && ring.target) calm ? ring.set(0) : ring.to(0, 500);
   }
@@ -1051,65 +895,70 @@ const tour = (() => {
     document.body.append(node);
     shown = true;
     going = open = false;
-    at = 0;
+    // macOS closed floe to turn the switch on. They are where they were.
+    walk = state.safari?.waits ? "waiting" : "";
+    at = Math.max(0, walk ? PAGES.findIndex((p) => p.id === "allow") : 0);
     source = -1;
     brought = asked = null;
-    demo = walk = site = typed = visited = "";
-    way = "now";
-    came = [];
+    demo = "";
+    allowed = alone();
     hang();
     gather();
     showSources();
     showSides();
-    if (guided()) {
-      showWays();
-      showSites();
-      if (on("signin")) send("browserStatus");
-    }
+    if (walk) told("allow", LOOK);
     updateChoices();
     mark(0);
     label();
     pages.forEach((p, i) => {
-      p.inert = !!i;
-      p.style.visibility = i ? "hidden" : "visible";
+      p.inert = i !== at;
+      p.style.visibility = i === at ? "visible" : "hidden";
     });
     stand();
     // What stands on the painting waits until there is one.
-    if (state.guide && !reduced()) one(".stand.on")?.animate({ opacity: [0, 1] }, { duration: 700, delay: 1500, easing: floeCurve.CSS, fill: "backwards" });
+    if (alone() && !reduced()) one(".stand.on")?.animate({ opacity: [0, 1] }, { duration: 700, delay: 1500, easing: floeCurve.CSS, fill: "backwards" });
     dusk.set(+isNight());
     gone.set(0);
     ring.set(0);
     swipe.set(0);
-    cam.set(scene_(0) * strokeArt.STEP);
+    cam.set(scene_(at) * strokeArt.STEP);
     measure();
     if (reduced() || !art) {
-      tip.set(reach(0));
+      tip.set(reach(at));
       bloom.set(1);
     } else {
       tip.set(cam.value - 0.62);
       bloom.set(0);
-      tip.to(reach(0), OPENING);
+      tip.to(reach(at), OPENING);
       setTimeout(() => shown && bloom.to(1, OPENING), 500);
     }
-    if (!state.guide) importPanel.setup(heard);
+    if (!alone()) importPanel.setup(heard);
     drift();
     // A typeface that arrives late would drop into the middle of the first line.
     const mine = node;
     col.style.opacity = 0;
-    (first(pages[0]) || one(".next")).focus({ preventScroll: true });
+    (first(pages[at]) || one(".next")).focus({ preventScroll: true });
     typefaces().then(() => {
       if (node !== mine) return;
       col.style.opacity = "";
       col.animate({ opacity: [0, 1] }, reduced() ? FADE : { duration: 700, delay: 350, easing: floeCurve.CSS, fill: "backwards" });
     });
   }
+  // The containers that were picked are there from now on.
+  function keepSides() {
+    const fresh = sides.filter((s) => s.wanted && !s.there);
+    if (!fresh.length) return;
+    send({ seedContainers: fresh.map((s) => [s.name, s.color]) });
+    for (const s of fresh) s.there = true;
+    one(".sides")?.replaceChildren();
+    showSides();
+  }
   function finish(skipped) {
     if (going || !shown) return;
     going = true;
     // At once, because the first new tab may hold up the next frames.
-    if (!state.guide) one(skipped ? ".back" : ".next").firstChild.textContent = "Opening";
-    const fresh = skipped ? [] : sides.filter((s) => s.wanted && !s.there).map((s) => [s.name, s.color]);
-    if (fresh.length) send({ seedContainers: fresh });
+    if (!alone()) one(skipped ? ".back" : ".next").firstChild.textContent = "Opening";
+    if (!skipped && !alone()) keepSides();
     send({ preferences: { ...prefs, appearance: prefs.appearance || "system", onboarded: true } });
   }
   /* Drawn for the first time, the new tab holds up the window for most of a second:
@@ -1181,7 +1030,7 @@ const tour = (() => {
     hide,
     turn,
     light,
-    browser,
+    safari,
     get node() {
       return node;
     },

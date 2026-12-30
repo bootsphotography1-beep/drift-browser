@@ -363,20 +363,25 @@ new secrets — are described above in their fixed form, not repeated here.
   Windows passkeys go through WebView2 and Windows Hello.
   <!-- Sources: docs/architecture.md:185-191,207; tools/macos-app.sh:9-13,63-96;
        README.md:94; src/address.rs (handoff); bundle-proof.md Not checked. -->
-- **Bringing a sign-in back from Safari opens Safari's cookies to floe.**
-  This happens only on a Mac, only after you press **Bring sign-in back to
-  floe**, and only after you choose Safari's cookie folder in the macOS
-  dialog. That folder holds the cookies of every site you use in Safari, and
-  macOS cannot open it for one site alone. floe reads the file once per press
-  and copies only the cookies of the site you are signing in to, into the
-  container of that tab. It does not log or store the rest. But for as long as
-  macOS keeps the folder open to floe, a compromised floe could read all of
-  it. If you do not want that, press Cancel in the dialog and use a password
-  or a code. The site then has the same sign-in in both browsers, so signing
-  out in one can sign you out in the other. Copied cookies are kept by the web
-  engine like any others, outside floe's profile encryption.
-  <!-- Sources: src/desktop/macos_return.rs; src/jar.rs;
-       docs/architecture.md "Bringing a sign-in back from Safari". -->
+- **Bringing sign-ins over from Safari needs Full Disk Access.** This happens
+  only on a Mac, and only after you press **Import from Safari**, **Import
+  again** or **Bring sign-in back to floe**. macOS keeps Safari's cookie file
+  closed until you turn on the floe switch under Privacy & Security → Full
+  Disk Access. That switch is wider than floe needs, and macOS has no smaller
+  one: while it is on, a compromised floe could read any of your files. You
+  can turn it off again after the import, and what came over stays.
+  floe reads that one file, only to read it, once per press, in memory. The
+  import copies the cookies of sites you seem to be signed in to, and the
+  card copies those of one site. Trackers on floe's blocklist, expired
+  cookies and cookies tied to another site stay behind. They go into the
+  container that is in front, where they replace cookies of the same name.
+  floe never copies the file, and never logs or stores a value itself. The
+  same sign-in is then in both browsers, so signing out in one can sign you
+  out in the other. Copied cookies are kept by the web engine like any
+  others, outside floe's profile encryption.
+  <!-- Sources: src/desktop/macos_safari.rs; src/desktop/macos_return.rs;
+       src/jar.rs; src/waiting.rs;
+       docs/architecture.md "Import from Safari". -->
 - **Some sign-ins cannot come back from Safari.** Safari does not save cookies
   that end with the session, and floe cannot get at sign-ins in local storage,
   private windows or named Safari profiles. floe says that it copied cookies,

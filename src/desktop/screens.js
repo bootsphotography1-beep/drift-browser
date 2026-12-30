@@ -109,6 +109,7 @@ function updateChoices() {
   }
   widgets.sync();
   showValues(selected);
+  if (!settings.querySelector("#bring-sign-ins button:disabled")) settings.tellSafari?.();
 }
 function change(key, value) {
   const field = { tabs: "tab_position", side: "sidebar_mode", heard: "heard_from", icon: "tab_icon" }[key] || key;

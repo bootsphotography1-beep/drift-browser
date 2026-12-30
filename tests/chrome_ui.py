@@ -60,13 +60,15 @@ def state(tabs=None, folders=(), splits=(), **more):
 
 
 class Chrome:
-    def __init__(self, browser, html, first=None, width=1100, height=800):
+    def __init__(self, browser, html, first=None, width=1100, height=800, apple=False):
         self.page = browser.new_page(viewport={"width": width, "height": height})
         self.page.set_default_timeout(5000)
         self.errors = []
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
         self.page.evaluate("""window.calls=[];window.ipc={postMessage:s=>calls.push(JSON.parse(s.slice(7)))};
             window.TILES=""" + json.dumps(TILES))
+        if apple:  # what only a Mac has in its Settings
+            self.page.evaluate("Object.defineProperty(navigator, 'platform', {get: () => 'MacIntel'}); 0")
         self.page.set_content(html)
         self.js = self.page.evaluate
         self.render(first or state())
@@ -717,7 +719,6 @@ def the_tour_gets_over_a_change_of_mind(browser, html):
     turn(app, 1)
     label = "tour.node.querySelector('[data-page=%s]').getAttribute('aria-label')"
     assert app.js(label % "import") == "Step 2 of 5"
-    assert app.js(label % "signin") == "Step 5 of 5. Sign in without a password. Ask Windows Hello."
     # The arrows go past a browser that cannot be read.
     picked = "tour.node.querySelector('.from [aria-checked=true] b').textContent"
     app.page.keyboard.press("ArrowDown")
@@ -780,6 +781,7 @@ def a_long_list_of_browsers_fits_in_a_low_window(browser, html):
 def the_tour_keeps_the_keyboard(browser, html):
     app = begin_tour(browser, html)
     turn(app, 4)
+    assert app.js("tour.node.querySelector('[data-page=signin]').getAttribute('aria-label')") == "Step 5 of 5. Sign in without a password. Ask Windows Hello."
     assert app.js("tour.node.matches('[role=dialog][aria-modal=true]')")
     stops = []
     for _ in range(4):
@@ -806,179 +808,200 @@ def the_tour_keeps_the_keyboard(browser, html):
     app.page.keyboard.press("Enter")
     app.until("tour.demo === 'done' && document.activeElement.matches('.next')")
     assert app.js("tour.page") == "signin", "the same press does not leave the tour"
-    assert sent(app, "signInDemo") == [] and "signInDemo" not in app.js("calls")
+    assert sent(app, "fromSafari") == []
     app.close()
 
 
-def the_walk_through_safari_goes_one_step_at_a_time(browser, html):
-    """The host is played by hand. It says how far things are, and the tour what to press."""
-    says = lambda word, site="example.org": app.js("a => window.safariGuide(...a)", [word, site])
-    word = "tour.node.querySelector('.next').firstChild.textContent"
-    heard = "tour.node.querySelector('[data-page=%s] .heard').textContent"
-    asked = lambda: [c["guide"] for c in app.js("calls.filter(c => c.guide)")]
+def safari_state(alone=False, imported=False, waits=False):
+    return {"alone": alone, "imported": imported, "waits": waits}
+
+
+def says(app, word, count=0, names=(), into=None):
+    """The host is played by hand. It says how far the import is."""
+    app.js("a => window.safariImport(...a)", [word, {"count": count, "names": list(names), "into": into} if count else {}])
+
+
+WORD = "tour.node.querySelector('.next').firstChild.textContent"
+HEARD = "tour.node.querySelector('[data-page=%s] .heard').textContent"
+COUNT = "tour.node.querySelector('.steps').getAttribute('aria-label')"
+SITES = ("google.com", "github.com", "amazon.com")
+
+
+def safari_comes_over_with_one_button(browser, html):
+    app = begin_tour(browser, html, mac(setup=True, safari=safari_state(), spaces=FRESH, prefs={"onboarded": False}))
+    assert app.js("[...tour.node.querySelectorAll('.pg')].map(p => p.dataset.page)")[-3:] == ["signin", "allow", "came"]
+    turn(app, 4)
+    # What may not be needed is not counted.
+    assert app.js(COUNT) == "Step 5 of 5" and app.js(WORD) == "Import from Safari"
+    assert "Windows" not in app.js("tour.node.textContent")
+    assert sent(app, "fromSafari") == [], "nothing is read unasked"
+    # The host may say something new at any time.
+    app.render(mac(url="https://another.test/", setup=True, safari=safari_state(), spaces=FRESH, prefs={"onboarded": False}))
+    app.page.keyboard.press("Enter")
+    assert sent(app, "fromSafari") == ["import"]
+    says(app, "busy")
+    app.until(WORD + " === 'One moment'")
+    app.page.keyboard.press("Enter")
+    app.js("tour.node.querySelector('.back').click(); tour.node.querySelector('.later').click()")
+    assert sent(app, "fromSafari") == ["import"] and app.js("tour.page") == "signin", "it is on its way"
+    for word, part in (("none", "no sign-ins"), ("unread", "didn’t work")):
+        says(app, word)
+        app.until(HEARD % "signin" + f".includes('{part}') && " + WORD + " === 'Try again'")
+    app.page.keyboard.press("Enter")
+    assert sent(app, "fromSafari") == ["import"] * 2
+    says(app, "busy")
+    says(app, "done", 1204, SITES, "Personal")
+    app.until("tour.page === 'came' && tour.resting")
+    # The screen between them never came, so there are six and not seven.
+    assert app.js(COUNT) == "Step 6 of 6"
+    words = app.js("tour.node.querySelector('[data-page=came]').innerText.replace(/\\s+/g, ' ')")
+    assert words.startswith("Brought over sign-ins for 1,204 sites.") and "And 1,201 more." in words, words
+    assert "If a site still asks, sign in there once." in words, "it promises no more than it knows"
+    assert app.js("[...tour.node.querySelectorAll('.came b')].map(b => b.textContent)") == list(SITES)
+    assert words.count("In Personal") == 3, words
+    read = app.js("(n => [n.getAttribute('aria-label'), document.getElementById(n.getAttribute('aria-describedby')).textContent])(document.activeElement)")
+    assert "Brought over sign-ins for 1,204 sites." in read[0] and "google.com" in read[1], read
+    says(app, "done", 1, ["<b>one</b>.test"])
+    app.until("tour.node.querySelector('[data-page=came] h1').textContent.endsWith('for 1 site.')")
+    assert app.js("tour.node.querySelector('.came b').textContent") == "<b>one</b>.test" and "more" not in app.js(HEARD % "came")
+    app.page.keyboard.press("Enter")
+    assert sent(app, "preferences")[0]["onboarded"] is True
+    app.close()
+    # Whoever wants none of it is done here, with what they picked.
+    app = begin_tour(browser, html, mac(setup=True, safari=safari_state(), spaces=FRESH, prefs={"onboarded": False}))
+    turn(app, 4)
+    app.js("tour.node.querySelector('.later').click()")
+    assert sent(app, "preferences")[0]["onboarded"] is True and sent(app, "fromSafari") == []
+    assert sent(app, "seedContainers") == [[["Work", "rust"]]]
+    app.close()
+
+
+def the_one_screen_that_explains_the_switch(browser, html):
     for alone in (True, False):
-        app = begin_tour(browser, html, mac(setup=True, guide=alone, prefs={"onboarded": alone}))
+        safari = safari_state(alone=alone)
+        app = begin_tour(browser, html, mac(setup=True, safari=safari, spaces=FRESH, prefs={"onboarded": alone}))
         pages = app.js("[...tour.node.querySelectorAll('.pg')].map(p => p.dataset.page)")
-        assert pages[-5:] == ["signin", "site", "back", "folder", "came"] and (len(pages) == 5) == alone, pages
-        turn(app, len(pages) - 5) if not alone else None
-        # The walk has a name and an introduction of its own.
-        name = app.js("[tour.node.getAttribute('aria-label'), document.getElementById(tour.node.getAttribute('aria-describedby'))?.textContent]")
-        assert name[0] == ("Bring sign-ins from Safari" if alone else "Welcome to floe") and name[1], name
-        # Whoever wants none of it is done here.
-        assert app.js(word) == "Next"
-        app.page.keyboard.press("ArrowUp")
-        app.until(word + (" === 'Done'" if alone else " === 'Open floe'"))
-        # The host may say something new at any time, and the answer stays.
-        app.render(mac(url="https://another.test/", setup=True, guide=alone, prefs={"onboarded": alone}))
-        assert app.js("[...tour.node.querySelectorAll('.which-way [role=radio]')].map(r => r.getAttribute('aria-checked'))") == ["false", "false", "true"]
-        app.page.keyboard.press("ArrowUp")
-        app.until(word + " === 'Ask my Mac'")
-        app.page.keyboard.press("Enter")
-        assert app.js("calls.filter(c => c === 'setDefaultBrowser').length") == 1 and app.js("tour.page") == "signin"
-        app.js("tour.browser(false, true)")
-        app.until(heard % "signin" + ".startsWith('Nothing has changed')")
-        app.until(word + " === 'Next'")
-        app.page.keyboard.press("Enter")
-        app.until("tour.page === 'site' && tour.resting")
-        # The keyboard passes through the empty field, and the site stays picked.
-        picked = "tour.node.querySelectorAll('.which-site [aria-checked=true]').length"
-        app.page.locator(".other input").focus()
-        assert app.js(picked) == 1
-        # One was typed, and then another picked after all. That one stays too.
-        app.page.locator(".other input").fill("example.net")
-        app.js("tour.node.querySelector('.which-site [role=radio]').click()")
-        app.page.locator(".other input").focus()
-        assert app.js(picked) == 1
-        # A site of their own.
-        app.page.locator(".other input").fill("example.org")
-        assert app.js("tour.node.querySelectorAll('.which-site [aria-checked=true]').length") == 0
-        # Of a whole address the pictures show the name only.
-        app.page.locator(".other input").fill("https://example.org/account?token=secret")
-        assert app.js("[...new Set([...tour.node.querySelectorAll('.where')].map(n => n.textContent))]") == ["example.org"]
-        app.page.locator(".other input").fill("example.org")
-        app.page.keyboard.press("Enter")
-        assert asked() == [{"open": "example.org"}] and app.js("tour.page") == "site", "it waits for the host"
-        says("unknown")
-        app.until(heard % "site" + ".includes('not a site')")
-        assert app.js("document.activeElement.matches('.other input')")
-        app.page.wait_for_timeout(300)
-        assert "not a site" in app.js(heard % "site"), "the field takes the keyboard, and the reason stays"
-        app.page.keyboard.press("Enter")
-        says("open")
-        # What there is to read has the keyboard, with the steps as its description.
-        app.until("tour.page === 'back' && tour.resting && document.activeElement.matches('[data-page=back]')")
-        read = app.js("(n => [n.getAttribute('aria-label'), document.getElementById(n.getAttribute('aria-describedby')).textContent])(document.activeElement)")
-        assert "Come back to floe" in read[0] and "Press its button" in read[1], read
-        shown = "[...tour.node.querySelectorAll('.stand.on .where')].map(n => n.textContent)"
-        assert set(app.js(shown)) == {"example.org"}
-        assert app.js(word) == "I’m signed in"
-        app.page.keyboard.press("Enter")
-        assert asked()[-1] == "back"
-        # The picture is there before the window of the Mac is.
-        says("folder")
-        app.until("tour.page === 'folder' && tour.resting")
-        assert "folder" not in asked()
-        picture = app.js("tour.node.querySelector('.stand.on [role=img]').getAttribute('aria-label')")
-        assert "Press Allow" in picture and picture.startswith("Picture"), picture
-        for wrong in ("cancelled", "wrong", "refused"):
-            app.until(word + (" === 'Open window'" if wrong == "cancelled" else " === 'Try again'"))
+        assert (pages == ["allow", "came"]) == alone, pages
+        if not alone:
+            turn(app, 4)
             app.page.keyboard.press("Enter")
-            assert asked()[-1] == "folder"
-            says(wrong)
-            app.until(heard % "folder" + ".includes('Try again') && " + word + " === 'Try again'")
-        assert asked().count("folder") == 3
-        # Nothing was saved there, so it starts over with the same site.
-        says("empty")
-        app.until(heard % "folder" + ".includes('no saved sign-in for example.org')")
+            says(app, "busy")
+        says(app, "closed")
+        app.until("tour.page === 'allow' && tour.resting && document.activeElement.matches('[data-page=allow]')")
+        name = app.js("[tour.node.getAttribute('aria-label'), document.getElementById(tour.node.getAttribute('aria-describedby'))?.textContent]")
+        assert name[0] == ("Import from Safari" if alone else "Welcome to floe") and name[1], name
+        read = app.js("(n => [n.getAttribute('aria-label'), document.getElementById(n.getAttribute('aria-describedby')).textContent])(document.activeElement)")
+        assert "macOS asks you to allow this once." in read[0] and "Turn on the floe switch" in read[1], read
+        assert app.js(COUNT) == ("Step 1 of 2" if alone else "Step 6 of 7")
+        picture = app.js("tour.node.querySelector('.stand.on [role=img]').getAttribute('aria-label')")
+        assert picture.startswith("Picture") and "switch beside floe" in picture, picture
+        assert app.js(WORD) == "Open System Settings" and "allow" not in sent(app, "fromSafari")
         app.page.keyboard.press("Enter")
-        assert asked()[-1] == {"open": "example.org"}
-        says("open")
-        app.until("tour.page === 'back' && tour.resting")
-        says("busy")
-        app.until(word + " === 'One moment'")
-        count = len(asked())
-        app.page.keyboard.press("Enter")
-        app.js("tour.node.querySelector('.back').click()")
-        assert len(asked()) == count and app.js("tour.page") == "back", "it is on its way"
-        says("done")
+        assert sent(app, "fromSafari")[-1] == "allow"
+        # macOS may close floe now, so what was picked is handed over before that.
+        assert sent(app, "seedContainers") == ([] if alone else [[["Work", "rust"]]])
+        says(app, "waiting")
+        app.until(HEARD % "allow" + ".includes('Turn on floe in the list')")
+        # Back in floe, and the switch is still off.
+        app.js("document.hasFocus = () => true; dispatchEvent(new Event('focus')); 0")
+        app.until(HEARD % "allow" + ".includes('Press + and pick it')", 6)
+        if alone:
+            assert app.js("tour.node.querySelector('.back').innerText") == "Close"
+        else:
+            app.js("tour.node.querySelector('.back').click()")
+            app.until("tour.page === 'signin' && tour.resting")
+            assert sent(app, "fromSafari")[-1] == "stop"
+            app.page.keyboard.press("Enter")
+            says(app, "closed")
+            app.until("tour.page === 'allow' && tour.resting")
+            app.page.keyboard.press("Enter")
+            says(app, "waiting")
+        # The switch is on. Nobody has to press anything any more.
+        count = len(app.js("calls"))
+        says(app, "busy")
+        app.until(WORD + " === 'One moment'")
+        says(app, "done", 23, SITES)
         app.until("tour.page === 'came' && tour.resting")
-        came = "[...tour.node.querySelectorAll('.came b')].map(b => b.textContent)"
-        assert app.js(came) == ["example.org"]
-        words = app.js("tour.node.querySelector('[data-page=came]').innerText")
-        assert "Copied from Safari" in words and "If a site still asks" in words, "it promises no more than it knows"
-        app.js("tour.node.querySelector('.another').click()")
-        app.until("tour.page === 'site' && tour.resting")
-        assert app.js("document.activeElement.matches('[aria-checked=true]')")
-        count, next_ = len(asked()), app.js("document.activeElement.dataset.from")
+        assert not [c for c in app.js("calls")[count:] if "fromSafari" in c]
+        words = app.js("tour.node.querySelector('[data-page=came]').innerText.replace(/\\s+/g, ' ')")
+        assert words.startswith("Brought over sign-ins for 23 sites.") and "And 20 more." in words, words
+        assert app.js(COUNT) == ("Step 2 of 2" if alone else "Step 7 of 7")
+        assert app.js(WORD) == ("Done" if alone else "Open floe")
+        text = app.js("[...tour.node.querySelectorAll('[data-page=signin],[data-page=allow],[data-page=came],[data-for=allow]')].map(n => n.textContent).join(' ')").lower()
+        assert not [w for w in ("cookie", "container", "sandbox", "folder", "directory", "binary", "file") if w in text], text
         app.page.keyboard.press("Enter")
-        assert asked()[count:] == [{"open": next_}]
-        says("open", "google.com")
-        app.until("tour.page === 'back' && tour.resting")
-        # They went back, and the host is told.
-        app.js("tour.node.querySelector('.back').click()")
-        app.until("tour.page === 'site' && tour.resting")
-        assert asked()[-1] == "stop"
-        says("done", "google.com")
-        app.until("tour.page === 'came' && tour.resting")
-        assert app.js(came) == ["example.org", "google.com"]
-        text = app.js("tour.node.querySelector('.col').textContent").lower()
-        assert not [w for w in ("cookie", "container", "directory", "touch id") if w in text.split("tabs and sign-ins")[-1]]
-        app.page.keyboard.press("Enter")
-        assert sent(app, "preferences")[0]["onboarded"] is True
+        assert sent(app, "preferences")[-1]["onboarded"] is True
+        assert len(sent(app, "seedContainers")) == (0 if alone else 1), "once is enough"
         app.close()
-    # Whoever opens it from Settings gets it, also where the Mac asks for passkeys itself.
-    app = begin_tour(browser, html, mac(setup=True, guide=True, access="authorized", prefs={"onboarded": True}))
-    assert app.js("[...tour.node.querySelectorAll('.pg')].length") == 5
-    app.close()
     # In a small window the picture comes when it is asked for, and goes with any key.
-    app = begin_tour(browser, html, mac(setup=True, guide=True, prefs={"onboarded": True}), width=700, height=440)
-    turn(app, 2)
+    app = begin_tour(browser, html, mac(setup=True, safari=safari_state(alone=True), prefs={"onboarded": True}), width=700, height=440)
     seen = "tour.node.querySelector('.stand.on .shot').checkVisibility()"
     assert not app.js(seen)
-    assert "It says: Bring sign-in back to floe" in app.js("tour.node.querySelector('[data-page=back]').innerText")
     app.page.keyboard.press("Tab")
+    assert app.js("document.activeElement.matches('.see')")
     app.page.keyboard.press("Enter")
     assert app.js(seen) and app.js("document.activeElement.matches('.see[aria-expanded=true]')")
     app.page.keyboard.press("Escape")
-    assert not app.js(seen) and app.js("tour.page") == "back"
+    assert not app.js(seen) and app.js("tour.page") == "allow"
     app.close()
-    # Settings leads there as well.
-    if browser.browser_type.name == "webkit" or sys.platform == "darwin":
-        app = Chrome(browser, html, mac())
-        if app.js("macBrowser"):
-            app.js("document.querySelector('#bring-sign-ins button').click()")
-            assert "bringSignIns" in app.js("calls") and "Bring sign-ins from Safari" in app.js("document.querySelector('#bring-sign-ins').textContent")
+    # The wide button keeps clear of the marks beside it, and stays in the window.
+    for width, height in ((1220, 800), (920, 600), (460, 820), (420, 320), (360, 480)):
+        app = begin_tour(browser, html, mac(setup=True, safari=safari_state(alone=True), prefs={"onboarded": True}), width=width, height=height)
+        back, steps, next_ = (app.js(WHERE + f"('{n}')") for n in (".back", ".steps", ".next"))
+        marks = app.js("(s => s.checkVisibility({visibilityProperty: true}))(tour.node.querySelector('.steps'))")
+        assert next_[0] + next_[2] <= width and back[0] + back[2] <= next_[0], (width, back, next_)
+        assert not marks or back[0] + back[2] <= steps[0] and steps[0] + steps[2] <= next_[0], (width, back, steps, next_)
+        app.close()
+    # Where nothing may move, the switch of the picture is on.
+    app = Chrome(browser, html)
+    app.page.emulate_media(reduced_motion="reduce")
+    app.js("strokeArt.make = () => null; 0")
+    app.render(mac(setup=True, safari=safari_state(alone=True), prefs={"onboarded": True}))
+    app.until("tour.node && tour.resting")
+    assert app.js("tour.node.querySelector('.stand').getAnimations({subtree: true}).length") == 0
+    assert app.js("getComputedStyle(tour.node.querySelector('.wet')).clipPath") == "none"
+    app.close()
+
+
+def floe_goes_on_after_it_was_opened_again(browser, html):
+    """macOS closes floe when the switch is turned on, and opens it again."""
+    for alone in (False, True):
+        app = begin_tour(browser, html, mac(setup=True, safari=safari_state(alone=alone, waits=True), prefs={"onboarded": alone}, spaces=[[1, "Personal", "indigo", 1], [2, "Work", "rust", 0]]))
+        assert app.js("tour.page") == "allow" and app.js("[...tour.node.querySelectorAll('.pg')].filter(p => !p.inert).length") == 1
+        assert "Turn on floe" in app.js(HEARD % "allow")
+        says(app, "busy")
+        says(app, "done", 2, SITES[:2])
+        app.until("tour.page === 'came' && tour.resting")
+        app.page.keyboard.press("Enter")
+        assert sent(app, "preferences")[0]["onboarded"] is True and sent(app, "seedContainers") == []
         app.close()
 
 
-def the_tour_of_a_mac_opens_the_window_of_safari(browser, html):
-    app = begin_tour(browser, html, mac(setup=True))
-    # The walk is not among the steps before somebody asks for it.
-    count = "tour.node.querySelector('.steps').getAttribute('aria-label')"
-    ask = app.js("[...tour.node.querySelectorAll('.pg')].findIndex(p => p.dataset.page === 'signin')")
-    assert app.js(count) == f"Step 1 of {ask + 1}", app.js(count)
-    turn(app, ask)
-    assert app.js(count) == f"Step {ask + 1} of {ask + 5}", app.js(count)
-    words = app.js("tour.node.querySelector('[data-page=signin]').innerText")
-    assert "Safari" in words and "Windows" not in app.js("tour.node.textContent"), words
-    play = "tour.node.querySelector('.play').click()"
-    app.js(play)
-    app.js(play)
-    assert app.js("calls.filter(c => c === 'signInDemo').length") == 1, "asked once"
-    app.js("window.signInDemo('open')")
-    assert app.js("tour.demo") == "safari" and app.js("tour.node.querySelector('.sheet').hidden"), "nothing is drawn over it"
-    app.js("window.signInDemo('shut')")
-    app.until("tour.demo === 'done'")
-    # Another browser would get the window. Then floe draws a demo and says so.
-    app.js(play)
-    app.js("window.signInDemo('none')")
-    app.until("tour.demo === 'sheet'")
-    assert "Demo" in app.js("tour.node.querySelector('.sheet').innerText")
+def settings_import_again(browser, html):
+    settings = lambda **k: mac(url="floe:settings", safari=safari_state(**k))
+    app = Chrome(browser, html, settings(), apple=True)
+    row = "document.querySelector('#bring-sign-ins')"
+    value, told, button = row + ".querySelector('.value').textContent", row + ".querySelector('small')", row + ".querySelector('button')"
+    assert app.js(f"{row}.isConnected && {row}.querySelectorAll('button').length") == 1, "one button"
+    assert app.js(value) == "Import" and app.js(told + ".hidden")
+    app.js(button + ".click()")
+    assert sent(app, "fromSafari") == ["import"]
+    says(app, "busy")
+    assert app.js(value) == "Importing…" and app.js(button + ".disabled")
+    app.render(settings())
+    assert app.js(value) == "Importing…", "the host may say something else meanwhile"
+    says(app, "done", 23, SITES, "Work")
+    assert app.js(value) == "Import again" and not app.js(button + ".disabled")
+    assert app.js(told + ".textContent") == "Brought over sign-ins for 23 sites: google.com, github.com, amazon.com and 20 more. They are in Work."
+    assert app.js(f"(t => t.scrollWidth <= t.clientWidth && t.getBoundingClientRect().bottom <= {row}.getBoundingClientRect().bottom)({told})"), "all of it can be read"
+    says(app, "unread")
+    assert "didn’t work" in app.js(told + ".textContent") and app.js(value) == "Import again"
+    # If macOS keeps Safari closed, the tour has the screen for it, and the row is as before.
+    says(app, "closed")
+    assert app.js(told + ".hidden") and not app.js(button + ".disabled")
     app.close()
-    # A build with Apple's entitlement has the passkeys of the Mac itself.
-    app = begin_tour(browser, html, mac(setup=True, access="authorized"))
-    text = app.js("tour.node.textContent")
-    assert "Your Mac asks" in text and "Safari" not in text and "Touch ID" not in text
+    app = Chrome(browser, html, settings(imported=True), apple=True)
+    app.until(value + " === 'Import again'")
     app.close()
 
 
@@ -1037,7 +1060,7 @@ def windows_never_hears_of_safari(browser, html):
 
 TESTS = [saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
          windows_never_hears_of_safari, the_frame_of_the_tour_never_moves, the_tour_is_left_with_what_was_picked, the_tour_gets_over_a_change_of_mind, a_long_list_of_browsers_fits_in_a_low_window, the_tour_keeps_the_keyboard,
-         the_walk_through_safari_goes_one_step_at_a_time, the_tour_of_a_mac_opens_the_window_of_safari, the_stroke_is_painted_and_follows_the_answers, the_tour_is_calm_and_does_without_a_painting, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,
+         safari_comes_over_with_one_button, the_one_screen_that_explains_the_switch, floe_goes_on_after_it_was_opened_again, settings_import_again, the_stroke_is_painted_and_follows_the_answers, the_tour_is_calm_and_does_without_a_painting, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,
          a_dragged_tab_lands_where_it_always_did, of_two_places_in_one_spot_the_first_is_taken,
          dragging_keeps_up_with_the_pointer, every_row_of_a_long_menu_can_be_read,
          the_view_is_still_there_for_the_next_new_tab, the_view_is_painted_between_frames,

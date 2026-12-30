@@ -10,15 +10,9 @@ mod windows;
 use windows as platform;
 
 mod canvas;
-#[cfg(any(test, target_os = "macos"))]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod demo;
 #[cfg(target_os = "macos")]
 mod dialogs;
 mod downloads;
-#[cfg(target_os = "macos")]
-#[path = "macos_guide.rs"]
-mod guide;
 mod handoff;
 mod history;
 mod icons;
@@ -27,6 +21,9 @@ mod keyboard;
 #[cfg(target_os = "macos")]
 #[path = "macos_offer.rs"]
 mod offer;
+#[cfg(target_os = "macos")]
+#[path = "macos_safari.rs"]
+mod safari;
 #[cfg(target_os = "macos")]
 #[path = "macos_sheet.rs"]
 mod sheet;
@@ -290,15 +287,9 @@ enum Command {
     AddWorkspace(String, Option<String>),
     /// The containers picked in the tour, by name and color. None is opened.
     SeedContainers(Vec<(String, String)>),
-    /// Show how a sign-in with Safari goes, on a page that floe keeps for it.
+    /// Bring the sign-ins of Safari over, from the tour or from Settings.
     #[cfg(target_os = "macos")]
-    SignInDemo,
-    /// A step of the walk through a sign-in with Safari.
-    #[cfg(target_os = "macos")]
-    Guide(guide::Ask),
-    /// That walk by itself, from Settings.
-    #[cfg(target_os = "macos")]
-    BringSignIns,
+    FromSafari(safari::Ask),
     Go(String),
     Suggest(u64, u64, TabId, bool, String),
     Back,
@@ -374,14 +365,7 @@ impl Command {
     /// Whether the chrome may ask for this while the tour covers the window.
     fn in_setup(&self) -> bool {
         #[cfg(target_os = "macos")]
-        if matches!(
-            self,
-            Self::SignInDemo
-                | Self::Guide(_)
-                | Self::BrowserStatus
-                | Self::SetDefaultBrowser
-                | Self::BrowserSettings
-        ) {
+        if matches!(self, Self::FromSafari(_)) {
             return true;
         }
         matches!(
@@ -527,9 +511,9 @@ enum Event {
     /// How far the way back from Safari with this number has come.
     #[cfg(target_os = "macos")]
     Trip(u64, trip::Step),
-    /// The window of Safari that the tour showed has closed.
+    /// How far the import with this number has come.
     #[cfg(target_os = "macos")]
-    DemoShut,
+    FromSafari(u64, safari::Step),
     /// Where the offer over this page may hang.
     #[cfg(target_os = "macos")]
     Anchor(TabId, offer::Hint),
@@ -944,12 +928,9 @@ struct Shell {
     /// Where the last sign-in from Safari went.
     #[cfg(target_os = "macos")]
     brought: Option<trip::Brought>,
-    /// The sign-in that the tour shows, and the page in it.
+    /// The import of everything that Safari is signed in to.
     #[cfg(target_os = "macos")]
-    demo: Option<(sheet::Sheet, demo::Door)>,
-    /// The walk through a sign-in with Safari, once it has begun.
-    #[cfg(target_os = "macos")]
-    guide: Option<guide::Guide>,
+    safari: safari::Import,
     /// The paper of floe is a dark one.
     #[cfg(target_os = "macos")]
     dark: bool,
@@ -1776,7 +1757,7 @@ impl Shell {
         #[cfg(target_os = "macos")]
         {
             state["passkeys"] = json!(platform::passkeys());
-            state["guide"] = json!(self.guide.as_ref().is_some_and(|g| g.alone));
+            state["safari"] = self.safari.state();
         }
         state
     }
@@ -2269,6 +2250,8 @@ impl Shell {
                 trace("chrome ready");
                 self.heard = true;
                 Self::send_font(&self.chrome, self.prefs.font)?;
+                #[cfg(target_os = "macos")]
+                self.resume_import()?;
                 if let Some(url) = self.startup_url.take() {
                     startup_tab(&mut self.model);
                     self.command(Command::Go(url))?;
@@ -2384,7 +2367,7 @@ impl Shell {
             Command::PauseSite(..) => {}
             Command::Replay => {
                 #[cfg(target_os = "macos")]
-                self.guide_over()?;
+                self.leave_import();
                 self.setup = true;
                 self.sync()?;
             }
@@ -2410,11 +2393,13 @@ impl Shell {
                 if self.setup && done {
                     self.setup = false;
                     #[cfg(target_os = "macos")]
-                    {
-                        self.demo = None;
-                        self.guide_over()?;
-                    }
-                    if self.model.tab(active).is_some_and(|t| t.url == SETTINGS) {
+                    let alone = self.import_alone();
+                    #[cfg(not(target_os = "macos"))]
+                    let alone = false;
+                    #[cfg(target_os = "macos")]
+                    self.leave_import();
+                    // Whoever came from Settings for one screen goes back there.
+                    if !alone && self.model.tab(active).is_some_and(|t| t.url == SETTINGS) {
                         self.model.new_tab(BLANK.into());
                     }
                     self.sync()?;
@@ -2794,24 +2779,7 @@ impl Shell {
                 }
             }
             #[cfg(target_os = "macos")]
-            Command::Guide(ask) => return self.guide(ask),
-            #[cfg(target_os = "macos")]
-            Command::BringSignIns => self.guide_from_settings()?,
-            #[cfg(target_os = "macos")]
-            Command::SignInDemo => {
-                if self.setup {
-                    let proxy = self.proxy.clone();
-                    self.demo = demo::open().ok().and_then(|(url, door)| {
-                        let shut = move || {
-                            let _ = proxy.send_event(Event::DemoShut);
-                        };
-                        Some((sheet::open(&self.window, &url, shut)?, door))
-                    });
-                    let now = if self.demo.is_some() { "open" } else { "none" };
-                    self.chrome
-                        .evaluate_script(&format!("window.signInDemo('{now}')"))?;
-                }
-            }
+            Command::FromSafari(ask) => return self.import_from_safari(ask),
         }
         Ok(())
     }
@@ -2999,11 +2967,7 @@ impl Shell {
             #[cfg(target_os = "macos")]
             Event::Anchor(id, hint) => return self.anchor(id, hint),
             #[cfg(target_os = "macos")]
-            Event::DemoShut => {
-                self.demo = None;
-                self.chrome.evaluate_script("window.signInDemo('shut')")?;
-                return Ok(());
-            }
+            Event::FromSafari(no, step) => return self.import_step(no, step),
             #[cfg(target_os = "macos")]
             Event::Offer(id, choice) => {
                 return match choice {
@@ -3421,9 +3385,7 @@ fn new_shell(
         #[cfg(target_os = "macos")]
         brought: None,
         #[cfg(target_os = "macos")]
-        demo: None,
-        #[cfg(target_os = "macos")]
-        guide: None,
+        safari: safari::Import::load(),
         #[cfg(target_os = "macos")]
         dark: false,
         menu: None,
@@ -3879,9 +3841,7 @@ mod tests {
             r#""detectBrowsers""#,
             r#"{"seedContainers":[["Work","rust"]]}"#,
             #[cfg(target_os = "macos")]
-            r#""signInDemo""#,
-            #[cfg(target_os = "macos")]
-            r#"{"guide":{"open":"example.com"}}"#,
+            r#"{"fromSafari":"import"}"#,
         ] {
             assert!(read(sent).in_setup(), "{sent}");
         }
@@ -3917,15 +3877,14 @@ mod tests {
         for (sent, known) in [
             (r#"{"passkeys":true}"#, true),
             (r#"{"passkeys":false}"#, true),
-            (r#""signInDemo""#, true),
-            (r#"{"signInDemo":"https://example.org/"}"#, false),
-            // The walk names a site, and has no say in the folder or the tab.
-            (r#""bringSignIns""#, true),
-            (r#"{"guide":{"open":"example.org"}}"#, true),
-            (r#"{"guide":"back"}"#, true),
-            (r#"{"guide":"folder"}"#, true),
-            (r#"{"guide":{"folder":"/tmp"}}"#, false),
-            (r#"{"guide":{"back":4}}"#, false),
+            // The import has no say in the file, the sites or the container.
+            (r#"{"fromSafari":"import"}"#, true),
+            (r#"{"fromSafari":"allow"}"#, true),
+            (r#"{"fromSafari":"stop"}"#, true),
+            (r#"{"fromSafari":{"import":"/tmp"}}"#, false),
+            (r#"{"fromSafari":{"import":4}}"#, false),
+            (r#"{"fromSafari":["import","example.org"]}"#, false),
+            (r#""fromSafari""#, false),
             // Nothing in a web view can accept or close the offer.
             (r#"{"safari":4}"#, false),
             (r#"{"dismissPasskeys":4}"#, false),

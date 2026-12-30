@@ -540,7 +540,7 @@ fn passkeys(tour: &mut Tour, other: &str) {
         .unwrap();
     check(tour, "the page in Safari", Passkey::Sent, &[&at_b]);
     comes_back(tour, id, &at_b);
-    led_there(tour, &at_b);
+    imports(tour, id);
     tour.shell.command(Command::Select(id)).unwrap();
     let private = format!("{other}/b?code=private");
     tour.go(&private);
@@ -597,10 +597,29 @@ fn jar() -> Vec<u8> {
     jar
 }
 
-/// The same way, one screen at a time, for somebody who came from Settings.
-fn led_there(tour: &mut Tour, at: &str) {
-    use guide::{test::SAID, Ask};
-    use trip::test::{ASKED, CHOSEN, FOLDER};
+/// Safari's file as macOS shows it to floe: closed, or open to be read.
+fn allow(folder: &std::path::Path, open: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::Permissions::from_mode(if open { 0o600 } else { 0o0 });
+    std::fs::set_permissions(folder.join("Cookies.binarycookies"), mode).unwrap();
+}
+
+/// What the interface was told last about an import.
+fn imported() -> String {
+    safari::test::SAID.with_borrow(|all| all.last().cloned().unwrap_or_default())
+}
+
+/// The last button of the screen that explains the switch.
+fn leave_screen(tour: &mut Tour) {
+    let mut prefs = tour.shell.prefs;
+    prefs.onboarded = true;
+    tour.shell.command(Command::Preferences(prefs)).unwrap();
+}
+
+/// Everything that Safari is signed in to, by the one button.
+fn imports(tour: &mut Tour, id: TabId) {
+    use platform::SETTINGS_OPENED;
+    use safari::{test::SAID, Ask};
     let say = |tour: &mut Tour, name: &str, ok: bool| {
         let said = SAID.with_borrow(|all| all.join(", "));
         println!(
@@ -614,166 +633,132 @@ fn led_there(tour: &mut Tour, at: &str) {
         );
         tour.failed += usize::from(!ok);
     };
-    let heard = || SAID.with_borrow(|all| all.last().cloned().unwrap_or_default());
     let ask = |tour: &mut Tour, ask: Ask, want: &str| {
         SAID.take();
-        tour.shell.command(Command::Guide(ask)).unwrap();
-        tour.run(6., |_| heard() == want);
-        tour.run(0.2, |_| false);
-        heard() == want
+        tour.shell.command(Command::FromSafari(ask)).unwrap();
+        tour.run(6., |_| imported().starts_with(want));
+        tour.run(0.3, |_| false);
+        imported().starts_with(want)
     };
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("Cookies.binarycookies"), jar()).unwrap();
-    trip::test::forget();
-    FOLDER.set(Some(dir.path().into()));
-    CHOSEN.set(None);
-    let (asked, gone) = (ASKED.get(), platform::HANDED.with_borrow(Vec::len));
-    let handed = || platform::HANDED.with_borrow(Vec::len) - gone;
-    let tabs = |tour: &Tour| tour.shell.model.current().tabs.len();
-
-    SAID.take();
-    tour.shell
-        .command(Command::Guide(Ask::Open(at.into())))
-        .unwrap();
-    tour.run(0.5, |_| false);
-    let quiet = SAID.with_borrow(Vec::is_empty) && handed() == 0 && tour.shell.trip.is_none();
-    say(tour, "nothing starts the walk while no tour is open", quiet);
-
-    let before = tabs(tour);
-    tour.shell.command(Command::BringSignIns).unwrap();
-    let ok = ask(tour, Ask::Open("how to bake bread".into()), "unknown ");
-    say(
-        tour,
-        "words are no site",
-        ok && handed() == 0 && tabs(tour) == before,
-    );
-    let ok = ask(tour, Ask::Back, "stopped ") && ask(tour, Ask::Folder, "stopped ");
-    say(
-        tour,
-        "no step can be skipped",
-        ok && ASKED.get() == asked && tour.shell.trip.is_none(),
-    );
-    let ok = ask(tour, Ask::Open(at.into()), "open localhost");
-    let id = tour.shell.guide.as_ref().and_then(|g| g.waits());
-    say(
-        tour,
-        "Safari gets the site, and floe opens no page of its own for it",
-        ok && handed() == 1 && id.is_some_and(|id| !tour.shell.pages.contains_key(&id)),
-    );
-    let Some(id) = id else { return };
-    let ok = ask(tour, Ask::Back, "folder localhost");
-    say(
-        tour,
-        "the tour shows the picture before the dialog",
-        ok && ASKED.get() == asked,
-    );
-    let ok = ask(tour, Ask::Folder, "cancelled localhost");
-    say(tour, "a closed dialog", ok && ASKED.get() == asked + 1);
-    CHOSEN.set(Some("/tmp".into()));
-    let ok = ask(tour, Ask::Folder, "wrong localhost");
-    say(tour, "another folder", ok && ASKED.get() == asked + 2);
-    CHOSEN.set(Some(dir.path().into()));
-    let ok = ask(tour, Ask::Folder, "done localhost");
-    tour.run(6., |shell| {
-        shell.pages.get(&id).is_some_and(|p| !p.loading) && shell.model.current().active == id
-    });
+    let one = r#"done {"count":1,"into":null,"names":["localhost"]}"#;
     let cookies =
         "document.cookie.split('; ').filter(c => /^(plain|httponly|lax)=/.test(c)).sort().join()";
+    let forget = "for (const n of ['plain','lax']) document.cookie = n + '=;Max-Age=0;path=/'; 1";
+    let dir = tempfile::tempdir().unwrap();
+    let write = |bytes: &[u8]| {
+        std::fs::write(dir.path().join("Cookies.binarycookies"), bytes).unwrap();
+    };
+    write(&jar());
+    allow(dir.path(), false);
+    trip::test::FOLDER.set(Some(dir.path().into()));
+    let gone = SETTINGS_OPENED.get();
+    let opened = || SETTINGS_OPENED.get() - gone;
+    tour.shell.command(Command::Select(id)).unwrap();
+    tour.script(forget);
+
+    SAID.take();
+    tour.shell.command(Command::FromSafari(Ask::Allow)).unwrap();
+    tour.shell.command(Command::FromSafari(Ask::Stop)).unwrap();
+    tour.run(0.3, |_| false);
+    let quiet = SAID.with_borrow(Vec::is_empty) && opened() == 0 && !tour.shell.setup;
+    say(tour, "nothing begins without the button", quiet);
+
+    let ok = ask(tour, Ask::Import, "closed");
+    say(
+        tour,
+        "a closed file opens one screen, and nothing else",
+        ok && opened() == 0 && tour.shell.setup && tour.shell.import_alone(),
+    );
+    let ok = ask(tour, Ask::Allow, "waiting") && opened() == 1;
+    say(tour, "the button opens System Settings, and floe waits", ok);
+    tour.shell.command(Command::FromSafari(Ask::Stop)).unwrap();
+    allow(dir.path(), true);
+    tour.run(0.5, |_| false);
     let there = tour.script(cookies);
     say(
         tour,
-        "the sign-in is in the tab that waited for it",
-        ok && ASKED.get() == asked + 3 && there == "\"lax=1,plain=1\"",
-    );
-    // The folder is open now. A second site needs no dialog, and a step back ends it.
-    let ok = ask(tour, Ask::Open(at.into()), "open localhost");
-    tour.shell.command(Command::Guide(Ask::Stop)).unwrap();
-    say(
-        tour,
         "a step back calls it off",
-        ok && tour.shell.trip.is_none(),
+        imported().starts_with("waiting") && there == "\"\"",
     );
-    // Nobody may be left waiting, whatever ends a trip.
-    ask(tour, Ask::Open(at.into()), "open localhost");
-    let no = tour.shell.trip.as_ref().map_or(0, trip::Trip::no);
-    let waits = tour.shell.guide.as_ref().and_then(|g| g.waits());
-    let tab = waits.unwrap_or(id);
-    tour.shell.departed(tab, no - 1, Passkey::Failed).unwrap();
+    allow(dir.path(), false);
+    let ok = ask(tour, Ask::Import, "closed") && ask(tour, Ask::Allow, "waiting");
+    allow(dir.path(), true);
+    tour.run(6., |_| imported().starts_with("done"));
+    let there = tour.script(cookies);
     say(
         tour,
-        "a late answer about an older trip changes nothing",
-        tour.shell.trip.as_ref().is_some_and(|t| t.no() == no) && heard() == "open localhost",
+        "the switch is all it takes: the sign-ins come by themselves",
+        ok && imported() == one && there == "\"lax=1,plain=1\"",
     );
-    tour.shell.command(Command::Guide(Ask::Back)).unwrap();
-    let busy = heard() == "busy localhost";
+    leave_screen(tour);
+    say(
+        tour,
+        "the screen goes, and the same tab is there",
+        !tour.shell.setup && !tour.shell.import_alone() && tour.shell.model.current().active == id,
+    );
+    tour.script(forget);
+    let ok = ask(tour, Ask::Import, "done") && imported() == one;
+    let there = tour.script(cookies);
+    say(
+        tour,
+        "a second import needs no screen",
+        ok && !tour.shell.setup && opened() == 2 && there == "\"lax=1,plain=1\"",
+    );
+    write(b"cook\0\0\0\0");
+    let ok = ask(tour, Ask::Import, "none");
+    say(tour, "a Safari without sign-ins is called that", ok);
+    write(b"another format");
+    let ok = ask(tour, Ask::Import, "unread");
+    say(tour, "a file that floe cannot read is called that", ok);
+    write(&jar());
+    tour.shell
+        .command(Command::FromSafari(Ask::Import))
+        .unwrap();
     let late = std::time::Instant::now() + std::time::Duration::from_secs(600);
-    tour.shell.expire_trip(late);
-    let ended = heard() == "unread localhost" && tour.shell.trip.is_none();
+    tour.shell.expire_import(late);
     tour.run(1., |_| false);
     say(
         tour,
         "a copy that never ends is given up, and nothing comes of it later",
-        busy && ended && heard() == "unread localhost" && !tour.shell.pages.contains_key(&tab),
+        imported().starts_with("unread"),
     );
-    ask(tour, Ask::Open(at.into()), "open localhost");
-    let tab = tour.shell.guide.as_ref().and_then(|g| g.waits());
-    tour.shell.model.close(tab.unwrap_or(id));
-    tour.shell.expire_trip(std::time::Instant::now());
+    // macOS closes floe when the switch is turned on, and opens it again.
+    SAID.take();
+    safari::test::reopened(&mut tour.shell, None);
+    tour.shell.resume_import().unwrap();
+    tour.run(6., |_| imported().starts_with("done"));
     say(
         tour,
-        "the tour hears of it when the tab is gone",
-        heard() == "stopped " && tour.shell.trip.is_none(),
+        "floe goes on after it was opened again",
+        imported() == one && tour.shell.setup && opened() == 2,
     );
-    // Called off before macOS answers that Safari did not open.
-    let state = tour.shell.pages.get(&id).map(|p| p.passkey);
-    tour.shell.departed(id, no, Passkey::Failed).unwrap();
+    safari::test::reopened(&mut tour.shell, Some("example.org"));
+    tour.shell.resume_import().unwrap();
+    tour.run(6., |_| imported().starts_with("none"));
     say(
         tour,
-        "a failure of a trip that is over is not shown",
-        tour.shell.pages.get(&id).map(|p| p.passkey) == state && state != Some(Passkey::Failed),
+        "one site never turns into all of them",
+        imported().starts_with("none"),
     );
-    // In the whole tour nothing has begun yet when the first site is asked for.
-    tour.shell.guide_over().unwrap();
-    let before = tabs(tour);
-    let ok = ask(tour, Ask::Open("https://github.io/".into()), "unknown ");
+    let ok = ask(tour, Ask::Import, "none");
+    say(tour, "and not when it is tried again either", ok);
+    allow(dir.path(), false);
+    safari::test::reopened(&mut tour.shell, None);
+    tour.shell.resume_import().unwrap();
+    tour.run(6., |_| imported().starts_with("closed"));
     say(
         tour,
-        "a site that cannot come back is answered and gets no tab",
-        ok && tabs(tour) == before && tour.shell.trip.is_none(),
+        "nobody is waited for longer than a quarter of an hour",
+        imported().starts_with("closed"),
     );
-    // A sign-in that began at the card in a page is not the walk's to end.
-    let url = url::Url::parse(at).unwrap();
-    let card = trip::Trip::new(id, &url, url.clone(), Passkey::Sent);
-    let no = card.as_ref().map(trip::Trip::no);
-    tour.shell.set_out(card).unwrap();
-    tour.shell.command(Command::BringSignIns).unwrap();
-    let ok = ask(tour, Ask::Back, "stopped ") && ask(tour, Ask::Folder, "stopped ");
-    tour.shell.command(Command::Guide(Ask::Stop)).unwrap();
-    tour.shell.guide_over().unwrap();
-    let still = tour.shell.trip.as_ref().map(trip::Trip::no);
-    say(
-        tour,
-        "the walk leaves the way back of another tab alone",
-        ok && still == no && no.is_some(),
-    );
-    tour.shell.set_out(None).unwrap();
-    let before = tabs(tour);
-    let ok = ask(tour, Ask::Open(at.into()), "open localhost") && tabs(tour) == before + 1;
-    tour.shell.guide_over().unwrap();
-    tour.shell.setup = false;
-    say(
-        tour,
-        "a tab that got no sign-in goes with the tour",
-        ok && tour.shell.trip.is_none() && tabs(tour) == before,
-    );
-    platform::HANDED.with_borrow_mut(|all| all.truncate(gone));
+    leave_screen(tour);
     tour.shell.command(Command::Select(id)).unwrap();
 }
 
 /// From Safari to the tab, by the card that floats over Safari. The page is in
 /// Safari already. Its cookies are those that WebKit wrote for the fixture.
 fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
-    use trip::test::{press, ASKED, CHOSEN, FOLDER, TOLD};
+    use trip::test::{press, FOLDER, TOLD};
     let say = |tour: &mut Tour, name: &str, ok: bool| {
         let (state, told) = (
             tour.shell.pages.get(&id).map(|p| p.passkey),
@@ -800,14 +785,14 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
     let cookies =
         "document.cookie.split('; ').filter(c => /^(plain|httponly|lax)=/.test(c)).sort().join()";
     let dir = tempfile::tempdir().unwrap();
-    let jar = jar();
-    trip::test::forget();
+    std::fs::write(dir.path().join("Cookies.binarycookies"), jar()).unwrap();
+    allow(dir.path(), false);
     // Safari was opened again for this, because the card is older than that.
     let no = tour.shell.trip.as_ref().unwrap().no();
     tour.shell.departed(id, no, Passkey::Sent).unwrap();
     let there = press(&tour.shell, true);
     tour.run(0.3, |_| false);
-    let quiet = ASKED.get() == 0 && platform::FORWARD.get() == 0;
+    let quiet = imported().is_empty() && platform::FORWARD.get() == 0;
     say(
         tour,
         "a click that comes with the card does nothing",
@@ -817,8 +802,9 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
     tour.shell.command(Command::New).unwrap();
     let elsewhere = tour.shell.model.current().active;
     FOLDER.set(Some(dir.path().into()));
+    let before = tour.script(cookies);
     let pressed = again(tour);
-    tour.run(3., |_| !TOLD.with_borrow(String::is_empty));
+    tour.run(3., |_| imported().starts_with("closed"));
     let state = tour.shell.pages[&id].passkey;
     let front = tour.shell.model.current().active == id && platform::FORWARD.get() == 1;
     say(
@@ -828,8 +814,14 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
     );
     say(
         tour,
-        "without the folder nothing is copied, and it can be tried again",
-        ASKED.get() == 1 && state == Passkey::Sent && told("Nothing was copied"),
+        "a closed file opens the screen that explains it, and nothing is copied",
+        imported().starts_with("closed") && tour.shell.setup && tour.shell.import_alone(),
+    );
+    leave_screen(tour);
+    say(
+        tour,
+        "whoever closes that screen has the card again",
+        !tour.shell.setup && state == Passkey::Sent && tour.shell.away(id),
     );
     // From here on with the card in the page.
     let card = |tour: &mut Tour| {
@@ -842,27 +834,24 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
         offer::test::press(&tour.shell, true);
         tour.run(0.1, |_| false);
     };
-    CHOSEN.set(Some("/tmp".into()));
+    safari::test::SAID.take();
     card(tour);
-    tour.run(3., |_| told("not Safari’s"));
-    say(
-        tour,
-        "another folder is not read",
-        ASKED.get() == 2 && told("not Safari’s"),
-    );
-    CHOSEN.set(Some(dir.path().into()));
-    std::fs::write(dir.path().join("Cookies.binarycookies"), &jar).unwrap();
-    let before = tour.script(cookies);
-    card(tour);
+    tour.run(3., |_| imported().starts_with("closed"));
+    tour.shell
+        .command(Command::FromSafari(safari::Ask::Allow))
+        .unwrap();
+    allow(dir.path(), true);
     let came = tour.run(6., |_| told("What Safari has saved for localhost"));
+    let counted = imported().contains(r#""names":["localhost"]"#);
+    leave_screen(tour);
     tour.run(6., |shell| {
         !shell.pages[&id].going && !shell.pages[&id].loading
     });
     let after = tour.script(cookies);
     say(
         tour,
-        "the cookies of the site are there after the folder was chosen",
-        came && before == "\"\"" && after == "\"lax=1,plain=1\"",
+        "the sign-in of the site is there once the switch is on",
+        came && counted && before == "\"\"" && after == "\"lax=1,plain=1\"",
     );
     say(tour, "the tab loaded its page again", {
         let tab = tour.shell.model.tab(id).unwrap();
@@ -876,7 +865,7 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
         "a site that still asks is not promised anything",
         offer::test::says(&tour.shell)[1].contains("stayed in Safari"),
     );
-    // The folder is open now. Another trip needs no dialog, and one can be called off.
+    // The file is open now. Another trip needs no screen, and one can be called off.
     let away = |tour: &mut Tour| {
         tour.run(1., |_| false);
         tour.shell
@@ -900,7 +889,7 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
         tour,
         "a site without cookies in Safari is called that",
         pressed
-            && ASKED.get() == 3
+            && !tour.shell.setup
             && told("Safari has saved no sign-in for localhost")
             && tour.shell.trip.is_none(),
     );
@@ -944,7 +933,7 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
     // The small window of Safari in front of floe, where macOS has one to give.
     use sheet::test::{close, count, ready, SHOWN, THERE};
     let handed = || platform::HANDED.with_borrow(Vec::len);
-    let (asked, gone) = (ASKED.get(), handed());
+    let gone = handed();
     let real = ready(&tour.shell.window);
     say(tour, "macOS would begin the session that floe makes", real);
     THERE.set(true);
@@ -956,11 +945,12 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
         shown.as_deref() == Some(at) && handed() == gone && tour.shell.away(id),
     );
     close();
+    TOLD.take();
     tour.run(0.3, |_| false);
     say(
         tour,
         "a closed window copies nothing by itself and leaves the offer",
-        ASKED.get() == asked && tour.shell.away(id) && !press(&tour.shell, true),
+        TOLD.with_borrow(String::is_empty) && tour.shell.away(id) && !press(&tour.shell, true),
     );
     tour.shell
         .handle(Event::Offer(id, offer::Choice::Stop))
@@ -1794,8 +1784,8 @@ fn a_session_goes_from_one_store_to_another(events: &EventLoop<Message>) {
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n{set}\r\n<title>{sent}</title>");
         }
     });
-    let ids = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
-    let [safari, floe] = ids.map(|id| Stage::new(events, Some(*id.as_bytes())));
+    let ids = [(); 3].map(|()| uuid::Uuid::new_v4());
+    let [safari, floe] = [0, 1].map(|i| Stage::new(events, Some(*ids[i].as_bytes())));
     safari.view.load_url(&format!("{site}/in")).unwrap();
     assert!(safari.until("document.title === 'nobody'"));
     let exe = std::env::current_exe().unwrap();
@@ -1823,6 +1813,25 @@ fn a_session_goes_from_one_store_to_another(events: &EventLoop<Message>) {
     trip::test::give(&floe.view, &haul, move |count| tell.set(Some(count)));
     assert!(wait(5., || landed.get().is_some()));
     assert_eq!(landed.get(), Some(1));
+    // All that Safari has, into a container that shows no page.
+    let trip::Haul::Cookies(all) = trip::haul(&folder, None) else {
+        panic!("nothing was read")
+    };
+    let sites = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let tell = sites.clone();
+    let store = platform::store(Some(*ids[2].as_bytes())).unwrap();
+    trip::put(&store, &all, move |_, names| *tell.borrow_mut() = names);
+    drop(store);
+    assert!(wait(5., || !sites.borrow().is_empty()));
+    assert_eq!(*sites.borrow(), ["localhost"]);
+    let later = Stage::new(events, Some(*ids[2].as_bytes()));
+    later.view.load_url(&format!("{site}/")).unwrap();
+    assert!(
+        later.until("document.title === 'sid=fixture'"),
+        "{}",
+        later.ask("document.title")
+    );
+    drop(later);
     floe.view.load_url(&format!("{site}/again")).unwrap();
     assert!(
         floe.until("document.title === 'sid=fixture'"),

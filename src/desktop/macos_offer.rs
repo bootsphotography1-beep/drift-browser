@@ -1083,6 +1083,7 @@ impl Shell {
     /// the event loop and says when it wants to run again.
     pub(super) fn show_offer(&mut self, now: Instant) -> Option<Instant> {
         self.expire_trip(now);
+        self.expire_import(now);
         let id = self.model.current().active;
         let stayed = self.stayed(id, now);
         let bounds = (self.placed.iter())

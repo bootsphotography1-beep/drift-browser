@@ -13,3 +13,5 @@ pub mod preferences;
 pub mod profile;
 pub mod sound;
 pub mod storage;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod waiting;

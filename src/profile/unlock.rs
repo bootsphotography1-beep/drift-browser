@@ -60,6 +60,7 @@ pub(super) fn limit(name: &str) -> Option<u64> {
         "session.json" | "pins.json" => Some(128 * MIB),
         "preferences.json" | "downloads.json" | "shield.json" | "canvas.json" => Some(MIB),
         "canvas.id" => Some(16),
+        "safari.json" => Some(64 * 1024),
         "icons.json" => Some(64 * MIB),
         "background.image" => Some(crate::backdrop::LIMIT as u64),
         _ if history::is_store(name) => Some(history::LIMIT),

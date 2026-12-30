@@ -1,10 +1,13 @@
-//! Reads the cookies of one site out of the file in which WebKit keeps them, and
-//! nothing about any other site. Safari's file has this form too.
+//! Reads sign-ins out of the file in which WebKit keeps its cookies. Safari's file
+//! has this form too. `read` takes those of one site and nothing about any other.
+//! `read_all` takes those of every site that seems to have signed somebody in.
+//! Both only look at bytes in memory. Neither opens, writes or logs anything.
 //!
 //! Apple does not document the format. `tests/fixtures/webkit.binarycookies` was
 //! written by WebKit on macOS 27 for a local page. Anything that does not fit is
 //! left out, so a new format brings back fewer cookies and never wrong ones.
 use crate::address;
+use std::collections::HashSet;
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
@@ -25,8 +28,13 @@ impl Site {
         if !address::permitted(url) {
             return None;
         }
-        let Host::Domain(name) = url.host()? else {
-            let host = url.host_str()?.to_owned();
+        Self::named(url.host_str()?)
+    }
+
+    /// The site that a host belongs to.
+    pub fn named(host: &str) -> Option<Self> {
+        let Host::Domain(name) = &Host::parse(host).ok()? else {
+            let host = host.to_owned();
             return Some(Self { host, wide: false });
         };
         if let Some(host) = psl::domain_str(name) {
@@ -35,7 +43,7 @@ impl Site {
         }
         // `github.io` belongs to everybody under it. `localhost` is on no list.
         let shared = psl::suffix(name.as_bytes()).is_some_and(|s| s.is_known());
-        let host = name.to_owned();
+        let host = name.clone();
         (!shared).then_some(Self { host, wide: false })
     }
 
@@ -61,6 +69,8 @@ pub enum SameSite {
 }
 
 pub struct Cookie {
+    /// The site that it belongs to, as `Site::name` has it.
+    pub site: String,
     pub name: String,
     pub value: Zeroizing<String>,
     pub domain: String,
@@ -70,10 +80,78 @@ pub struct Cookie {
     pub same_site: Option<SameSite>,
     /// In seconds since 1970.
     pub expires: f64,
+    /// When the site set it, on the same scale.
+    pub made: f64,
 }
 
-/// `now` is in seconds since 1970. `None` if this is no such file.
+/// The cookies of one site. `now` is in seconds since 1970. `None` if this is no
+/// such file.
 pub fn read(bytes: &[u8], site: &Site, now: f64) -> Option<Vec<Cookie>> {
+    scan(bytes, now, |domain| {
+        site.holds(domain).then(|| site.name().to_owned())
+    })
+}
+
+/// Set for everybody by the services in front of a site, to tell people from robots
+/// or to find the same server again. Scripts cannot read them either, but nobody is
+/// signed in with one.
+const NO_SESSION: [&str; 17] = [
+    "__cf_bm",
+    "_cfuvid",
+    "__cfruid",
+    "__cflb",
+    "cf_clearance",
+    "_abck",
+    "ak_bmsc",
+    "bm_sv",
+    "bm_sz",
+    "bm_mi",
+    "datadome",
+    "AWSALB",
+    "AWSALBCORS",
+    "AWSALBTG",
+    "AWSALBTGCORS",
+    "ARRAffinity",
+    "ARRAffinitySameSite",
+];
+
+/// Whether somebody may be signed in with it. Only the site knows for sure.
+fn may_sign_in(cookie: &Cookie) -> bool {
+    let name = &*cookie.name;
+    cookie.http_only
+        && !NO_SESSION.contains(&name)
+        && !["incap_ses_", "visid_incap_", "nlbi_"]
+            .iter()
+            .any(|start| name.starts_with(start))
+}
+
+/// The cookies of every site that seems to have signed somebody in: it has at least
+/// one that scripts cannot read, as a session has. Whoever only counts visits or
+/// remembers a language is left out, and so is every host that `skip` names.
+pub fn read_all(bytes: &[u8], now: f64, skip: impl Fn(&str) -> bool) -> Option<Vec<Cookie>> {
+    let mut all = scan(bytes, now, |domain| {
+        let host = domain.strip_prefix('.').unwrap_or(domain);
+        let host = host.to_ascii_lowercase();
+        let site = Site::named(&host).filter(|site| site.holds(&host))?;
+        (!skip(&host)).then(|| site.name().to_owned())
+    })?;
+    let signed_in: HashSet<_> = sites(&all).into_iter().collect();
+    all.retain(|c| signed_in.contains(&c.site));
+    Some(all)
+}
+
+/// The sites that somebody seems to be signed in to, the latest first.
+pub fn sites<'a>(cookies: impl IntoIterator<Item = &'a Cookie>) -> Vec<String> {
+    let mut all: Vec<_> = (cookies.into_iter()).filter(|c| may_sign_in(c)).collect();
+    all.sort_by(|a, b| b.made.total_cmp(&a.made).then_with(|| a.site.cmp(&b.site)));
+    let mut seen = HashSet::new();
+    (all.iter().filter(|c| seen.insert(&*c.site)))
+        .map(|c| c.site.clone())
+        .collect()
+}
+
+/// `whose` says which site a domain belongs to, or that it is none to look at.
+fn scan(bytes: &[u8], now: f64, whose: impl Fn(&str) -> Option<String>) -> Option<Vec<Cookie>> {
     let rest = bytes.strip_prefix(b"cook")?;
     let count = u32::from_be_bytes(*rest.first_chunk()?) as usize;
     let sizes = rest.get(4..)?;
@@ -100,7 +178,7 @@ pub fn read(bytes: &[u8], site: &Site, now: f64) -> Option<Vec<Cookie>> {
                 return Some(all);
             };
             left = rest;
-            all.extend(cookie(row, site, now));
+            all.extend(cookie(row, now, &whose));
         }
     }
     Some(all)
@@ -124,19 +202,21 @@ fn row(page: &[u8], at: usize) -> Option<&[u8]> {
     page.get(at..at.checked_add(number(page, at)?)?)
 }
 
-fn cookie(row: &[u8], site: &Site, now: f64) -> Option<Cookie> {
+fn cookie(row: &[u8], now: f64, whose: impl Fn(&str) -> Option<String>) -> Option<Cookie> {
     let text = |place: usize| {
         let from = row.get(number(row, place)?..)?;
         let end = from.iter().position(|b| *b == 0)?;
         std::str::from_utf8(&from[..end]).ok()
     };
     // First of all, so that nothing else of another site is even looked at.
-    let domain = text(16).filter(|d| site.holds(d))?;
+    let domain = text(16)?;
+    let site = whose(domain)?;
     // It counts only inside another site, and the store cannot be told which.
     if row.windows(16).any(|w| w == b"StoragePartition") {
         return None;
     }
-    let expires = f64::from_le_bytes(*row.get(40..)?.first_chunk()?) + EPOCH;
+    let time = |place: usize| Some(f64::from_le_bytes(*row.get(place..)?.first_chunk()?) + EPOCH);
+    let expires = time(40)?;
     if !expires.is_finite() || expires <= now {
         return None;
     }
@@ -146,6 +226,7 @@ fn cookie(row: &[u8], site: &Site, now: f64) -> Option<Cookie> {
     let value = text(28).filter(|v| clean(v))?;
     let flags = number(row, 8)?;
     Some(Cookie {
+        site,
         name: name.to_owned(),
         value: Zeroizing::new(value.to_owned()),
         domain: domain.to_owned(),
@@ -158,6 +239,7 @@ fn cookie(row: &[u8], site: &Site, now: f64) -> Option<Cookie> {
             _ => None,
         },
         expires,
+        made: time(48)?,
     })
 }
 
@@ -208,6 +290,12 @@ mod tests {
         all.extend((page.len() as u32).to_be_bytes());
         all.extend(page);
         all
+    }
+
+    const HTTP: u32 = HTTP_ONLY as u32;
+
+    fn all(bytes: &[u8]) -> Vec<Cookie> {
+        read_all(bytes, THEN, |host| host.ends_with("tracker.test")).unwrap()
     }
 
     fn names(bytes: &[u8], url: &str) -> Vec<String> {
@@ -315,6 +403,96 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_site_that_signed_somebody_in_comes_with_all_it_needs() {
+        let jar = file(&[
+            (".github.com", "session", HTTP, 60.),
+            ("github.com", "theme", 0, 60.),
+            ("Accounts.Google.com", "sid", HTTP | SECURE as u32, 60.),
+            (".google.com", "language", 0, 60.),
+            ("news.example.org", "visits", 0, 60.),
+            ("alice.github.io", "own", HTTP, 60.),
+            ("customer.pro.typeform.com", "own", HTTP, 60.),
+            ("localhost", "own", HTTP, 60.),
+            ("127.0.0.1", "own", HTTP, 60.),
+        ]);
+        let found = all(&jar);
+        let seen: Vec<_> = found.iter().map(|c| (&*c.site, &*c.name)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("github.com", "session"),
+                ("github.com", "theme"),
+                ("google.com", "sid"),
+                ("google.com", "language"),
+                ("alice.github.io", "own"),
+                ("customer.pro.typeform.com", "own"),
+                ("localhost", "own"),
+                ("127.0.0.1", "own"),
+            ]
+        );
+        assert_eq!(sites(&found).len(), 6);
+        // One that only ever counts visits is no sign-in.
+        assert!(!sites(&found).contains(&"example.org".to_owned()));
+    }
+
+    #[test]
+    fn what_nobody_wants_or_nobody_owns_stays_behind() {
+        let jar = file(&[
+            ("tracker.test", "id", HTTP, 60.),
+            (".ads.tracker.test", "id", HTTP, 60.),
+            // A cookie for everybody under a public suffix, and names that are none.
+            (".com", "id", HTTP, 60.),
+            ("github.io", "id", HTTP, 60.),
+            ("", "id", HTTP, 60.),
+            (".", "id", HTTP, 60.),
+            ("a b.test", "id", HTTP, 60.),
+            // Signed out by now, so what is left of the site is no sign-in.
+            ("old.test", "session", HTTP, -1.),
+            ("old.test", "theme", 0, 60.),
+            // Set for everybody who comes by.
+            ("shop.test", "__cf_bm", HTTP, 60.),
+            ("shop.test", "visid_incap_42", HTTP, 60.),
+            ("shop.test", "basket", 0, 60.),
+        ]);
+        let left: Vec<_> = all(&jar).iter().map(|c| c.domain.clone()).collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(sites(&all(&jar)).is_empty());
+        assert!(read_all(b"SQLite format 3\0", THEN, |_| false).is_none());
+        assert!(read_all(b"cook\0\0\0\0", THEN, |_| false)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn the_latest_sign_in_is_named_first() {
+        let mut found = all(&file(&[
+            ("a.test", "s", HTTP, 60.),
+            ("b.test", "s", HTTP, 60.),
+            ("b.test", "t", HTTP, 60.),
+            ("c.test", "s", HTTP, 60.),
+        ]));
+        for (cookie, made) in found.iter_mut().zip([1., 2., 9., 5.]) {
+            cookie.made = made;
+        }
+        assert_eq!(sites(&found), ["b.test", "c.test", "a.test"]);
+        // A time that is none does not upset the order of the rest.
+        found[0].made = f64::NAN;
+        assert_eq!(sites(&found).len(), 3);
+    }
+
+    #[test]
+    fn what_webkit_wrote_is_read_whole_as_well() {
+        let found = all(REAL);
+        assert_eq!(sites(&found), ["localhost"]);
+        assert_eq!(
+            found.len(),
+            7,
+            "all but the session cookie and the partitioned one"
+        );
+        assert!(found.iter().all(|c| (c.made - THEN).abs() < 3600.));
+    }
+
     /// Many places that all point at one cookie would take hours and all memory.
     #[test]
     fn a_file_yields_no_more_than_it_holds() {
@@ -350,11 +528,16 @@ mod tests {
         assert!(read(b"SQLite format 3\0", &at, THEN).is_none());
         for end in 0..REAL.len() {
             let _ = read(&REAL[..end], &at, THEN);
+            let _ = read_all(&REAL[..end], THEN, |_| false);
         }
         for place in 0..REAL.len() {
             for value in [0, 1, 0x7f, 0xff] {
                 let mut torn = REAL.to_vec();
                 torn[place] = value;
+                for cookie in read_all(&torn, THEN, |_| false).unwrap_or_default() {
+                    let site = Site::named(&cookie.site).unwrap();
+                    assert!(site.holds(&cookie.domain));
+                }
                 for cookie in read(&torn, &at, THEN).unwrap_or_default() {
                     assert_eq!(
                         cookie.domain.trim_start_matches('.').to_lowercase(),

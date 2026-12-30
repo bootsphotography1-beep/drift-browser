@@ -113,12 +113,35 @@ settings
       `<div class="row" id="replay">${lineOf(glyph("rotate-ccw").outerHTML, "Replay the tour", "", false)}</div>`,
     ),
   );
+/* The host says how far an import from Safari is (macos_safari.rs). If macOS keeps
+   Safari closed, the tour has a screen for that and is told the same. */
+window.safariImport = (now, info = {}) => {
+  if (now === "done") state.safari = { ...state.safari, imported: true };
+  tour.safari(now, info);
+  settings.safari?.(now, info);
+};
 if (macBrowser) {
   const row = el(`<div class="row" id="default-browser">
     ${lineOf(glyph("globe").outerHTML, "Default browser", "Checking…", false)}
   </div>`);
-  const bring = el(`<div class="row" id="bring-sign-ins">${lineOf(glyph("key-round").outerHTML, "Bring sign-ins from Safari", "", false)}</div>`);
-  bring.querySelector("button").onclick = () => send("bringSignIns");
+  const bring = el(`<div class="row" id="bring-sign-ins">${lineOf(glyph("key-round").outerHTML, "Bring sign-ins from Safari", "Import", false)}</div>`),
+    bringer = bring.querySelector("button"),
+    came = el('<small role="status" hidden></small>');
+  bring.querySelector(".name").append(came);
+  bringer.onclick = () => send({ fromSafari: "import" });
+  settings.safari = (now, info) => {
+    const { count = 0, names = [], into } = info,
+      more = count - names.length;
+    came.textContent =
+      now === "done" ? `Brought over sign-ins for ${count.toLocaleString()} ${count === 1 ? "site" : "sites"}: ${names.join(", ")}${more ? ` and ${more.toLocaleString()} more` : ""}.${into ? ` They are in ${into}.` : ""}`
+      : now === "none" ? "There are no sign-ins in Safari to bring over yet."
+      : now === "unread" ? "That didn’t work. Nothing in Safari was changed. Try once more."
+      : "";
+    came.hidden = !came.textContent;
+    bringer.disabled = now === "busy";
+    settings.tellSafari(now === "busy");
+  };
+  settings.tellSafari = (busy) => (bring.querySelector(".value").textContent = busy ? "Importing…" : state?.safari?.imported ? "Import again" : "Import");
   settings.querySelector("[data-section=general]").append(row, bring);
   const button = row.querySelector("button"), value = row.querySelector(".value");
   const status = el(`<small>Checking macOS…</small>`);
@@ -127,7 +150,6 @@ if (macBrowser) {
   button.disabled = true;
   let pending = false, manual = false;
   window.browserStatus = (current, finished) => {
-    tour.browser(current, finished);
     if (finished) pending = false;
     if (pending) return;
     manual = !current && (finished || manual);
