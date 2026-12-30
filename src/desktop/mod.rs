@@ -2566,7 +2566,10 @@ impl Shell {
                     }
                 }
             }
-            Command::ClearData(id) => self.clear_data(id)?,
+            Command::ClearData(id) => {
+                self.proxy.plain.clear();
+                self.clear_data(id)?;
+            }
             Command::Minimize => self.window.set_minimized(true),
             Command::Maximize => self.window.set_maximized(!self.window.is_maximized()),
             Command::Move => {
@@ -2793,6 +2796,7 @@ impl Shell {
             }
             Command::Close(id) => {
                 self.refresh_url(id);
+                self.let_go(id);
                 let Some(mut tab) = self
                     .model
                     .current()
@@ -3285,7 +3289,6 @@ impl Shell {
                 #[cfg(target_os = "macos")]
                 if !finished {
                     self.proxy.plain.came(id, &url);
-                    self.proxy.plain.done(id);
                 }
                 if finished {
                     // The engine is silent if two pages have the same title.

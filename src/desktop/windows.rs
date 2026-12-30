@@ -49,8 +49,9 @@ fn favicon(
     unsafe {
         let (mut uri, mut page) = (PWSTR::null(), PWSTR::null());
         core.FaviconUri(&mut uri)?;
-        core.Source(&mut page)?;
-        let page = take_pwstr(page);
+        let source = core.Source(&mut page);
+        let (uri, page) = (take_pwstr(uri), take_pwstr(page));
+        source?;
         // The icon of a site is kept by its name, so only https may bring one.
         if !url::Url::parse(&page).is_ok_and(|url| floe::address::permitted(&url)) {
             if finished {
@@ -58,7 +59,7 @@ fn favicon(
             }
             return Ok(());
         }
-        if take_pwstr(uri).is_empty() {
+        if uri.is_empty() {
             // It is also empty for a moment at the start of every navigation.
             if finished {
                 let _ = proxy.send_event(Event::Icon(id, page, None));

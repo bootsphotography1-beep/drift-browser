@@ -21,13 +21,15 @@ const ROUNDS: Duration = Duration::from_secs(10);
 /// One attempt over https.
 struct Try {
     http: Url,
-    /// None before the page is asked for, and after it has begun to come.
+    /// None before the page is asked for.
     until: Option<Instant>,
     /// WebView2 shows a page about the error before it says what went wrong.
     failed: bool,
     /// The engine has yet to begin with this. What it begins with after that is
     /// not this attempt any more.
     ahead: bool,
+    /// The site itself has the word. After a redirect to another one it does not.
+    own: bool,
 }
 
 #[derive(Default)]
@@ -65,6 +67,7 @@ impl Plain {
             until: None,
             failed: false,
             ahead: true,
+            own: true,
         };
         self.tries.borrow_mut().insert(tab, attempt);
         https
@@ -101,7 +104,7 @@ impl Plain {
             *address = self.aim(tab, url).into();
         }
         if let Some(attempt) = self.tries.borrow_mut().get_mut(&tab) {
-            attempt.ahead = true;
+            (attempt.ahead, attempt.own) = (true, true);
         }
         self.depart(tab, Instant::now());
     }
@@ -117,8 +120,14 @@ impl Plain {
     /// answers with the http address of the same site has no use for https. Only
     /// its own answer counts, a redirect, and not what another page asks for.
     pub fn passes(&self, tab: TabId, url: &Url, redirected: bool) -> bool {
-        if redirected && self.awaits(tab, url) {
-            self.without.borrow_mut().insert(origin(url));
+        if let Some(attempt) = (self.tries.borrow_mut().get_mut(&tab)).filter(|_| redirected) {
+            let https = address::secured(&attempt.http).map(|https| origin(&https));
+            if address::permitted(url) {
+                attempt.own = https == Some(origin(url));
+            } else if attempt.own && address::viewable(url) && origin(&attempt.http) == origin(url)
+            {
+                self.without.borrow_mut().insert(origin(url));
+            }
         }
         address::permitted(url) || self.known(url)
     }
@@ -139,12 +148,11 @@ impl Plain {
         address::viewable(url) && self.without.borrow().contains(&origin(url))
     }
 
-    /// A document has come from `url`. If that was over https, the site does have
-    /// it, whatever a bad connection made of it before.
+    /// A document has come from `url`, so the attempt is over, even if the rest of
+    /// it never comes. If that was over https, the site does have it, whatever a
+    /// bad connection made of it before.
     pub fn came(&self, tab: TabId, url: &Url) {
-        if let Some(attempt) = self.tries.borrow_mut().get_mut(&tab) {
-            attempt.until = None;
-        }
+        self.done(tab);
         let mut http = url.clone();
         if url.scheme() == "https" && http.set_scheme("http").is_ok() {
             self.without.borrow_mut().remove(&origin(&http));
@@ -188,6 +196,12 @@ impl Plain {
     /// This tab went somewhere, or gave up.
     pub fn done(&self, tab: TabId) {
         self.tries.borrow_mut().remove(&tab);
+    }
+
+    /// Browsing data is cleared, and this came from browsing.
+    pub fn clear(&self) {
+        self.without.borrow_mut().clear();
+        self.turns.borrow_mut().clear();
     }
 
     /// The page of this tab goes away. Tells which address was meant, if that was
@@ -280,6 +294,21 @@ mod tests {
     }
 
     #[test]
+    fn only_the_site_itself_can_send_a_tab_to_its_http_address() {
+        let plain = Plain::default();
+        let old = at("http://old.test/");
+        plain.aim(1, old.clone());
+        assert!(plain.passes(1, &at("https://other.test/"), true));
+        assert!(!plain.passes(1, &at("http://old.test/else"), true));
+        assert!(!plain.known(&old));
+        // Back at the site, it may say so again.
+        assert!(plain.passes(1, &at("https://old.test/back"), true));
+        assert!(plain.passes(1, &old, true));
+        plain.clear();
+        assert!(!plain.known(&old));
+    }
+
+    #[test]
     fn a_script_cannot_send_a_tab_back_and_forth_forever() {
         let plain = Plain::default();
         let (now, old) = (Instant::now(), at("http://old.test/"));
@@ -338,6 +367,8 @@ mod tests {
         assert!(plain.next(|_| true).is_some());
         plain.came(1, &at("https://old.test/"));
         assert_eq!(plain.next(|_| true), None);
+        // It is there, so what goes wrong after that is no reason for http.
+        assert_eq!(plain.fall(1), None);
         assert!(!plain.failed(1));
     }
 

@@ -265,7 +265,8 @@ the network can cause it, as in other browsers. An address typed with
 with a redirect to its `http://` address, floe follows that. Cookies that a
 site did not mark as `Secure` are sent over HTTP too, also those imported
 from Safari. floe does not save or fill passwords on such a page. HTTPS pages
-still load nothing over HTTP and cannot send a form there.
+still load nothing over HTTP and cannot post a form there. A form that only
+makes a longer address (GET) counts as a link.
 <!-- Sources: src/address.rs (secured, unsecured); src/desktop/plain.rs;
      src/filter.rs (webkit_policy); tests/plain_http.py. -->
 

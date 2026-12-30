@@ -696,7 +696,9 @@ mod native {
                 return true;
             };
             if address::secured(&url).is_none() {
-                if tab && !redirected {
+                if tab && redirected {
+                    me.proxy.plain.passes(me.from.tab, &url, true);
+                } else if tab {
                     me.proxy.plain.left(me.from.tab, &url);
                 }
                 return true;
