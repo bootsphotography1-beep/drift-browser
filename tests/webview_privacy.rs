@@ -74,7 +74,7 @@ fn callback_parameters_do_not_reappear_in_headers_logs_or_floe_state() {
             .env("FLOE_DIAGNOSTICS", "1")
             .env("LOCALAPPDATA", root)
             .env("APPDATA", root)
-            .env("WEBVIEW2_USER_DATA_FOLDER", root.join("WebView2"))
+            .env("WEBVIEW2_USER_DATA_FOLDER", data.join("WebView2"))
             .env("FLOE_DOWNLOADS", root.join("Downloads"))
             .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
             .arg(url)

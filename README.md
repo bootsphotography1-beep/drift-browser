@@ -9,7 +9,7 @@ An experimental desktop browser built in Rust with [Tao](https://github.com/taur
 
 **v0.2 is a development build.** Use it for testing. The main window restores containers, pins, folders, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Files go to the system's Downloads folder. There are no extensions. See the [architecture and limits](docs/architecture.md).
 
-The first launch encrypts existing floe profile files automatically. **Do not open the upgraded profile with an older build.** Keep the folder and its matching Keychain or Windows Credential Manager entry together. A folder copy alone cannot restore your data. WebKit and WebView2 manage their own site data and caches. Turn on FileVault or BitLocker for whole-device protection.
+floe encrypts its own saved tabs, pins, settings and history files on your device. **Do not open the upgraded profile with an older build.** Keep the folder and its matching Keychain or Windows Credential Manager entry together. A folder copy alone cannot restore your encrypted data. A full backup can include readable engine history, cookies, caches and site data. Protect the device with FileVault or BitLocker and encrypt backups separately. See [what floe protects](docs/security.md).
 
 ### If the local profile won't open
 

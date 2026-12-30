@@ -22,6 +22,8 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import psutil
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
 from perf import App, Fixture, Hand, STILL, wait_for
 
@@ -35,6 +37,15 @@ HEARD = []  # what the server was sent: the page and its cookies
 class Site(Fixture):
     def do_GET(self):
         HEARD.append((self.headers.get("Host"), self.path, self.headers.get("Cookie")))
+        if self.path == "/attachment":
+            body = b"Synthetic download 1229"
+            self.send_response(200)
+            self.send_header("Content-Disposition", 'attachment; filename="review-note.txt"')
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         super().do_GET()
 
 
@@ -362,7 +373,112 @@ def saved_rows_unload_remove_and_restart(exe, base):
         app.close()
 
 
-TESTS = [saved_rows_unload_remove_and_restart, a_damaged_session_starts_clean, damaged_settings_start_clean,
+def download_records_are_sealed(exe, base):
+    with Place(exe, base) as place:
+        app = place.start()
+        for count in (1, 2):
+            app.js(f"send({{go:'{base}/attachment'}})")
+            app.check(f"downloads.list.length==={count} && downloads.list[0].state==='completed'")
+        app.close()
+        paths = sorted((place.root / f"files-{place.root.name}").glob("*.txt"))
+        assert [p.name for p in paths] == ["review-note (1).txt", "review-note.txt"]
+        for path in paths:
+            assert path.read_bytes() == b"Synthetic download 1229"
+            assert "ZoneId=3" in Path(str(path) + ":Zone.Identifier").read_text()
+        data = (place.files / "downloads.json").read_bytes()
+        assert data.startswith(b"FLOE\x00\x01") and b"review-note" not in data
+
+
+def engine_forgets_visit_urls(exe, base):
+    with Place(exe, base) as place:
+        app = place.start()
+        marker = "floe-review-marker-1229"
+        for space in ("Personal", "Work"):
+            if space == "Work":
+                app.js("send({addWorkspace:['Work',null]})")
+                app.check("state.spaces.length===2 && state.current===state.spaces[1][0]")
+            url = f"{base}/{marker}-{space}"
+            app.js(f"send({{go:'{url}'}})")
+            app.check(f"active().url==='{url}' && active().title==='Local fixture' && !active().loading")
+            time.sleep(0.7)
+        engines = psutil.Process(app.proc.pid).children()
+        app.close()
+        _, alive = psutil.wait_procs(engines, timeout=10)
+        assert not alive
+        assert not any(marker in line or "cleanup" in line for line in app.lines)
+        assert len(list(place.files.glob("history*.json"))) == 2
+        for path in place.files.glob("*.json"):
+            data = path.read_bytes()
+            assert data.startswith(b"FLOE\x00\x01") and marker.encode() not in data, path
+        for root in ("WebView2", "Containers"):
+            folder = place.files / root
+            assert folder.is_dir()
+        assert not marker_files(place.files, marker), marker_files(place.files, marker)
+
+
+def marker_files(folder, marker):
+    # Include SQLite journals and large cache files. Do not skip a busy file.
+    def contains_marker(path):
+        with path.open("rb") as f:
+            tail = b""
+            while chunk := f.read(1024 * 1024):
+                data = tail + chunk
+                if any(marker.encode(enc) in data for enc in ("ascii", "utf-16-le")):
+                    return True
+                tail = data[-2 * len(marker):]
+        return False
+
+    return [str(f.relative_to(folder)) for f in folder.rglob("*") if f.is_file() and contains_marker(f)]
+
+
+def legacy_temp_files_are_sealed(exe, base):
+    with Place(exe, base) as place:
+        place.files.mkdir()
+        for phase in ("upgrade", "restart"):
+            samples = {
+                "session.4242.tmp": b'{"tabs":[{"url":"https://session-fixture.example/"}]}',
+                "preferences.json.tmp": b'{"sidebar_mode":"push"}',
+                ".tmpABC123": b'{"example":"old-named-tempfile"}',
+            }
+            for name, sample in samples.items():
+                (place.files / name).write_bytes(sample)
+            app = place.start()
+            app.close()
+            readable = [name for name, sample in samples.items()
+                        if not (place.files / name).read_bytes().startswith(b"FLOE\x00\x01")
+                        or sample in (place.files / name).read_bytes()]
+            assert not readable, (phase, readable)
+            assert not place.kept()
+
+
+def malformed_history_requires_consent(exe, base):
+    with Place(exe, base) as place:
+        place.files.mkdir()
+        path = place.files / "history.json"
+        broken = b'{"pages":['
+        path.write_bytes(broken)
+        for decision in (IDTRYAGAIN, IDCANCEL, IDCONTINUE):
+            if decision != IDCANCEL:
+                app = place.start(attach=False)
+            hwnd, _, body, _, default = wait_dialog(app.proc.pid)
+            assert path.name in body and default == IDTRYAGAIN
+            assert path.read_bytes() == broken and not place.kept()
+            answer_dialog(hwnd, decision)
+            if decision == IDCANCEL:
+                app.proc.wait(timeout=10)
+                assert path.read_bytes() == broken and not place.kept()
+        app.attach()
+        app.check(REST)
+        app.js(f"send({{go:'{base}/floe-review-marker-1229'}})")
+        app.check("active().title==='Local fixture' && !active().loading")
+        app.close()
+        assert place.kept() == [broken]
+        assert path.read_bytes().startswith(b"FLOE\x00\x01")
+
+
+TESTS = [engine_forgets_visit_urls, legacy_temp_files_are_sealed, malformed_history_requires_consent,
+         download_records_are_sealed,
+         saved_rows_unload_remove_and_restart, a_damaged_session_starts_clean, damaged_settings_start_clean,
          a_second_start_hands_its_link_over, personal_can_be_cleared]
 
 

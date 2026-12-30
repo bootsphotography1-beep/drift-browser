@@ -391,8 +391,32 @@ fn top_url(view: Option<ICoreWebView2>) -> Option<String> {
 /// Answer blocked requests of a page or popup before they leave.
 pub fn block(view: &WebView, proxy: Proxy) -> Result<()> {
     let core = view.webview();
-    // No browser-managed password suggestions or certificate bypass interstitials.
+    // Include popups and same-document navigations (pushState, fragments).
+    // The completion handler also catches redirects and the HTTP cache write.
     unsafe {
+        core.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(|web, args| {
+                if let (Some(web), Some(args)) = (web, args) {
+                    let mut new_document = BOOL::default();
+                    args.IsNewDocument(&mut new_document)?;
+                    if !new_document.as_bool() {
+                        forget_visits(&web, || {})?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+        core.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(|web, _| {
+                if let Some(web) = web {
+                    forget_visits(&web, || {})?;
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+        // No browser-managed password suggestions or certificate bypass interstitials.
         let settings = core.Settings()?.cast::<ICoreWebView2Settings4>()?;
         settings.SetIsPasswordAutosaveEnabled(false)?;
         settings.SetIsGeneralAutofillEnabled(false)?;
@@ -618,6 +642,28 @@ pub fn draw(view: &WebView, on: bool) {
     }
 }
 
+// Keep cookies, local storage and IndexedDB across restarts. ClearBrowsingDataAll
+// is reserved for the user's explicit Clear browsing data command.
+fn forget_visits(web: &ICoreWebView2, done: impl FnOnce() + 'static) -> windows::core::Result<()> {
+    let finished = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+        if result.is_err() {
+            eprintln!("floe: WebView2 history cleanup failed");
+        }
+        done();
+        Ok(())
+    }));
+    unsafe {
+        let profile = web.cast::<ICoreWebView2_13>()?.Profile()?;
+        profile.cast::<ICoreWebView2Profile2>()?.ClearBrowsingData(
+            COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
+            &finished,
+        )
+    }
+    .inspect_err(|_| eprintln!("floe: could not start WebView2 history cleanup"))
+}
+
 pub fn containers(chrome: &WebView) -> bool {
     chrome
         .environment()
@@ -649,6 +695,21 @@ pub fn container_context(key: [u8; 16]) -> Result<wry::WebContext> {
 pub fn verify_store(view: &WebView, expected: Option<[u8; 16]>) -> Result<()> {
     unsafe {
         let profile = view.webview().cast::<ICoreWebView2_13>()?.Profile()?;
+        // Never automatically erase a profile redirected outside floe by a
+        // runtime override. Require the selective cleanup interface up front.
+        profile.cast::<ICoreWebView2Profile2>()?;
+        let folder = match expected {
+            Some(id) => container_directory(id)?,
+            None => profile_directory().ok_or("Missing WebView2 directory")?,
+        };
+        let mut path = PWSTR::null();
+        profile.ProfilePath(&mut path)?;
+        let actual = std::path::PathBuf::from(take_pwstr(path));
+        if floe::storage::linked(&folder.symlink_metadata()?)
+            || !actual.canonicalize()?.starts_with(folder.canonicalize()?)
+        {
+            return Err("Unexpected WebView2 profile directory".into());
+        }
         let mut private = BOOL::default();
         profile.IsInPrivateModeEnabled(&mut private)?;
         if private.as_bool() {
@@ -685,6 +746,69 @@ fn hidden(window: &tao::window::Window, chrome: &WebView, id: [u8; 16]) -> Resul
         .build_as_child(window)?;
     verify_store(&view, Some(id))?;
     Ok(view)
+}
+
+// Keep hidden controllers alive until the asynchronous clears finish. Use
+// Tao's event loop even during close so a hung renderer cannot block exit.
+#[derive(Default)]
+pub struct VisitCleanup {
+    pending: Vec<(Rc<std::cell::Cell<bool>>, Option<WebView>)>,
+    deadline: Option<std::time::Instant>,
+}
+
+impl VisitCleanup {
+    pub fn start(&mut self, window: &tao::window::Window, chrome: &WebView) -> Result<()> {
+        verify_store(chrome, None)?;
+        self.clear(chrome, None)?;
+        // Include sleeping containers, even if their session file was lost.
+        let parent = floe::preferences::path()
+            .ok_or("Missing profile")?
+            .with_file_name("Containers");
+        if parent.try_exists()? {
+            floe::storage::directory(&parent)?;
+            for entry in std::fs::read_dir(parent)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(id) = name
+                    .to_str()
+                    .and_then(|s| s.strip_prefix("floe-"))
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                    .map(|id| *id.as_bytes())
+                else {
+                    continue;
+                };
+                if name != std::ffi::OsStr::new(&profile_name(id))
+                    || !entry.file_type()?.is_dir()
+                    || floe::storage::linked(&entry.metadata()?)
+                {
+                    continue;
+                }
+                let view = hidden(window, chrome, id)?;
+                self.clear(chrome, Some(view))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn clear(&mut self, chrome: &WebView, view: Option<WebView>) -> Result<()> {
+        let done = Rc::new(std::cell::Cell::new(false));
+        let signal = done.clone();
+        forget_visits(&view.as_ref().unwrap_or(chrome).webview(), move || {
+            signal.set(true)
+        })?;
+        self.pending.push((done, view));
+        self.deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        Ok(())
+    }
+
+    pub fn pending(&mut self, now: std::time::Instant) -> bool {
+        self.pending.retain(|(done, _)| !done.get());
+        if !self.pending.is_empty() && self.deadline.is_some_and(|at| now >= at) {
+            eprintln!("floe: WebView2 history cleanup timed out");
+            self.pending.clear();
+        }
+        !self.pending.is_empty()
+    }
 }
 
 pub fn delete_store(

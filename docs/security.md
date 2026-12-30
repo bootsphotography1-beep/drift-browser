@@ -1,8 +1,7 @@
 # floe security, in plain language
 
 This page describes what floe protects, what it does not protect, and what is
-still missing. It follows the code at commit `77809bc` (2026-12-29).
-<!-- Source: bundle-proof.md — staging HEAD 77809bccc4d2acd8306407b4e550239a28dfdf0e. -->
+still missing. Updated 29 December 2026.
 
 floe is at version 0.2.0 and is still a development build, so treat this page
 as a description of a work in progress, not of a finished product.
@@ -10,13 +9,14 @@ as a description of a work in progress, not of a finished product.
 
 ## The short version
 
-- floe encrypts the profile files it owns on disk. A copy of those files on
-  their own is not readable without the matching key in your system
+- floe encrypts its own saved tabs, pins, settings and history files on your
+  device. Reading those files requires the matching key in your system
   credential store.
 <!-- Sources: docs/architecture.md:16,32; src/profile.rs:29-33,65-92. -->
-- floe does not encrypt data it does not own — most importantly the web
-  engine's cookies, caches and site data, and files you download. Use
-  FileVault on macOS or BitLocker on Windows for whole-disk protection.
+- The web engine can keep separate readable history, cookies, caches and
+  site data. Full-folder backups can include these records. Downloads are
+  ordinary files. Use FileVault or BitLocker to protect a locked device
+  and encrypt your backups separately.
 <!-- Sources: docs/architecture.md:32; README.md:12. -->
 - If a profile file is damaged, floe asks before it sets anything aside,
   and it never falls back to reading the file as plain text.
@@ -86,7 +86,7 @@ format version and filename are bound into the authentication.
 The files covered are:
 
 - `session.json`, `pins.json`, and their invalid-model recovery copies
-  (`session.invalid-*`, `pins.invalid-*`): open tabs, workspaces,
+  (`session.invalid-*`, `pins.invalid-*`) cover open and Saved tabs, workspaces,
   containers, profile identifiers, bookmarks, folders, and splits;
 <!-- Sources: docs/architecture.md:26; encryption proof.md:9. -->
 - `history.json` (Personal) and `history-<container UUID>.json` (added
@@ -102,6 +102,14 @@ The files covered are:
   the download list, blocker choices, tab icons, your custom background
   picture, and Canvas identifiers.
 <!-- Sources: docs/architecture.md:28; encryption proof.md:11. -->
+
+floe encrypts these records in memory before writing a temporary file.
+It syncs that file and atomically replaces the destination in the same
+directory. Every startup also checks for recognized temporary files left
+by older writers, even after an upgrade. It replaces readable copies with
+encrypted copies under their original names so they remain recoverable
+without replacing newer settings or tabs. This cannot erase earlier disk
+blocks, snapshots or backups.
 
 Saved **passwords themselves** and your current Canvas token are not in
 those files. They live in separate entries in the system credential store.
@@ -160,8 +168,14 @@ profile:
 
 - **The web engine's own storage.** WebKit on macOS and WebView2 on Windows
   manage cookies, caches, site data (localStorage, IndexedDB) and their own
-  browsing records. floe's encryption does not cover that data, and starting
-  a fresh floe profile does not sign you out of websites.
+  browsing records. These records can contain readable URLs. Starting a
+  fresh floe profile does not sign you out of websites.
+  On Windows, floe asks WebView2 to clear browsing and download history
+  and its disk cache at startup, after navigation and on normal exit.
+  Cookies and site storage remain available for sign-in. This cleanup is
+  asynchronous. A live copy, a crash before cleanup, or an engine failure
+  can leave readable records. floe retries on the next startup. WebKit on
+  macOS manages its own records separately.
   <!-- Sources: docs/architecture.md:32; crypto-proof.md security statement. -->
   Settings → **Clear browsing data** (in the Browsing section) can erase
   the open container's history and ask the engine to erase its cookies,
@@ -192,10 +206,12 @@ profile:
 
 ## If a file is damaged
 
-floe authenticates its recognized stores before any loader can substitute
-defaults. If a file fails that check, or the profile key is missing, or the
-key marker is damaged, floe offers a grouped prompt: **Try Again**, an
-explicit set-aside action, or quit.
+floe authenticates recognized encrypted stores before loading them. It
+also checks that it can decode Personal and container history, including
+legacy history before migration. Incomplete JSON or a malformed history
+entry triggers the same prompt as an authentication failure. You can
+choose **Try Again**, explicitly set files aside, or quit. A missing key
+or damaged key marker also requires a decision.
 <!-- Sources: docs/architecture.md:16-18; src/profile/unlock.rs:188-259,267-320;
      bundle-proof.md conflict resolution 7. -->
 

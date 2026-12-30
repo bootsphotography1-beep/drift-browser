@@ -833,6 +833,8 @@ struct Shell {
     palette: Option<Palette>,
     pages: HashMap<TabId, Page>,
     snapshots: HashMap<TabId, Snapshot>,
+    #[cfg(windows)]
+    visit_cleanup: platform::VisitCleanup,
     chrome: Rc<WebView>,
     window: Window,
     proxy: Proxy,
@@ -1874,6 +1876,10 @@ impl Shell {
 
     fn request_close(&mut self) -> bool {
         if self.transition.as_ref().is_some_and(|t| t.closing) {
+            #[cfg(windows)]
+            if self.visit_cleanup.pending(Instant::now()) {
+                return false;
+            }
             return true;
         }
         self.leaving.store(true, Ordering::Relaxed);
@@ -1890,6 +1896,20 @@ impl Shell {
             true,
             self.motion.unwrap_or(false),
         ));
+        #[cfg(windows)]
+        {
+            // Stop writers first. The chrome and hidden controllers do not
+            // visit pages and can outlive the last real tab.
+            self.pages.clear();
+            self.parked.clear();
+            if self
+                .visit_cleanup
+                .start(&self.window, &self.chrome)
+                .is_err()
+            {
+                eprintln!("floe: WebView2 exit cleanup incomplete");
+            }
+        }
         false
     }
 
@@ -3199,6 +3219,13 @@ fn new_shell(
         .build_as_child(&window)?;
     trace("chrome view created");
     let chrome = Rc::new(chrome);
+    #[cfg(windows)]
+    let visit_cleanup = {
+        // Retry after a crash and remove visits kept by older builds.
+        let mut cleanup = platform::VisitCleanup::default();
+        cleanup.start(&window, &chrome)?;
+        cleanup
+    };
     keyboard::register(window.id(), Rc::downgrade(&chrome));
     #[cfg(windows)]
     platform::shortcuts(&chrome, proxy.clone())?;
@@ -3230,9 +3257,11 @@ fn new_shell(
         palette: None,
         pages: HashMap::new(),
         snapshots: HashMap::new(),
+        #[cfg(windows)]
+        visit_cleanup,
         chrome,
         window,
-        search: search::Worker::start(&model, &proxy),
+        search: search::Worker::start(&model, &proxy)?,
         proxy,
         model,
         icons: icons::Icons::load(),
@@ -3400,10 +3429,20 @@ pub fn run() -> Result<()> {
         let now = Instant::now();
         let mut wake = next;
         shells.retain(|_, shell| {
+            #[cfg(windows)]
+            let cleaning = shell.visit_cleanup.pending(now);
+            #[cfg(windows)]
+            if cleaning {
+                wake = wake.min(now + Duration::from_millis(16));
+            }
             if let Some(next) = shell.bury(now) {
                 wake = wake.min(next);
             }
             if let Some(t) = &mut shell.transition {
+                #[cfg(windows)]
+                if t.closing && cleaning && now.saturating_duration_since(t.start) >= t.duration {
+                    return true;
+                }
                 if t.advance(now) {
                     if t.closing {
                         return false;
@@ -3501,6 +3540,10 @@ pub fn run() -> Result<()> {
                 let Some(shell) = shells.get_mut(&window_id) else {
                     return;
                 };
+                #[cfg(windows)]
+                if shell.leaving.load(Ordering::Relaxed) {
+                    return;
+                }
                 if matches!(event, Event::Command(Command::Motion(_))) {
                     *flow = ControlFlow::Poll;
                 }

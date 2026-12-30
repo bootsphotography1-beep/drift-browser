@@ -1,11 +1,18 @@
 # Security policy
 
-<!-- Prepared 2026-12-29 against commit 77809bc. Source for the private
+<!-- Source for the private
      reporting route: audit A, finding P2-08
      (floe-audits-2026-12-28/audit-a-security.md). -->
 
 This file is for people who find a security problem in floe. For what floe
 does and does not protect, see [docs/security.md](docs/security.md).
+
+floe encrypts its own saved tabs, pins, settings and history files on your
+device. The web engine can keep separate readable history, cookies and
+caches. Full-folder backups can include these records. Downloads are
+ordinary files. Windows cleanup of WebView2 history and disk cache can be
+interrupted. Please report failures using a disposable profile and a
+synthetic URL.
 
 ## Supported versions
 

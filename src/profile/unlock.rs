@@ -18,6 +18,43 @@ fn sidecar(name: &str) -> bool {
             .any(|suffix| name.ends_with(suffix))
 }
 
+// Writers before encrypted staging used three different naming schemes.
+// Match only their exact basenames, including the decimal PID or canonical
+// UUID. A leftover is a recovery copy, never a replacement for a live store.
+fn legacy_temp_limit(name: &str) -> Option<u64> {
+    if name == "preferences.json.tmp" {
+        return Some(MIB);
+    }
+    if name == "background.image.tmp" {
+        return Some(crate::backdrop::LIMIT as u64);
+    }
+    if name
+        .strip_prefix(".tmp")
+        .is_some_and(|id| id.len() == 6 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        return Some(128 * MIB);
+    }
+    let canonical_uuid = |s: &str| Uuid::parse_str(s).is_ok_and(|id| id.to_string() == s);
+    if name.strip_prefix("canvas.").is_some_and(canonical_uuid) {
+        return Some(MIB);
+    }
+    let (base, pid) = name.strip_suffix(".tmp")?.rsplit_once('.')?;
+    if !pid
+        .parse::<u32>()
+        .is_ok_and(|n| n != 0 && n.to_string() == pid)
+    {
+        return None;
+    }
+    match base {
+        "session" | "pins" => Some(128 * MIB),
+        "downloads" => Some(MIB),
+        "icons" => Some(64 * MIB),
+        "history" => Some(history::LIMIT),
+        _ if base.strip_prefix("history-").is_some_and(canonical_uuid) => Some(history::LIMIT),
+        _ => None,
+    }
+}
+
 pub(super) fn limit(name: &str) -> Option<u64> {
     match name {
         "session.json" | "pins.json" => Some(128 * MIB),
@@ -25,16 +62,8 @@ pub(super) fn limit(name: &str) -> Option<u64> {
         "canvas.id" => Some(16),
         "icons.json" => Some(64 * MIB),
         "background.image" => Some(crate::backdrop::LIMIT as u64),
-        "history.json" => Some(32 * MIB),
+        _ if history::is_store(name) => Some(history::LIMIT),
         _ if sidecar(name) => Some(database::LIMIT),
-        // Older NamedTempFile writes could leave plaintext after a crash.
-        _ if name
-            .strip_prefix(".tmp")
-            .is_some_and(|id| id.len() == 6 && id.bytes().all(|b| b.is_ascii_alphanumeric())) =>
-        {
-            Some(128 * MIB)
-        }
-        _ if name.starts_with("history-") && name.ends_with(".json") => Some(32 * MIB),
         _ if name.starts_with("session.invalid-") || name.starts_with("pins.invalid-") => {
             Some(128 * MIB)
         }
@@ -43,7 +72,7 @@ pub(super) fn limit(name: &str) -> Option<u64> {
         {
             Some(database::LIMIT)
         }
-        _ => None,
+        _ => legacy_temp_limit(name),
     }
 }
 
@@ -283,14 +312,23 @@ impl Profile {
             let size = storage::open_regular(&path, u64::MAX)?.metadata()?.len();
             // The split login index was introduced with encryption. No
             // unsealed version of it can be a legitimate legacy input.
-            let sealed = !migrating || name.ends_with(".logins") || encrypted(&path)?;
+            // Older upgrades missed some plaintext scratch files. Seal them
+            // in place even on a ready profile. Never allow a plaintext live
+            // store on that path or rewrap a damaged envelope as plaintext.
+            let sealed = (!migrating && legacy_temp_limit(name).is_none())
+                || name.ends_with(".logins")
+                || encrypted(&path)?;
             if size > max + if sealed { OVERHEAD } else { 0 } {
                 damaged.push(path.clone());
             } else if sealed {
                 // Preflight before any defaulting loader runs. This does not
                 // poison the write guard for files explicitly set aside.
                 let bytes = storage::read(&path, max + OVERHEAD)?;
-                if self.open(name, &bytes).is_err() {
+                if self
+                    .open(name, &bytes)
+                    .and_then(|plain| history::validate(name, &plain))
+                    .is_err()
+                {
                     damaged.push(path.clone());
                 }
             } else if name.ends_with(".sqlite") {
@@ -302,7 +340,13 @@ impl Profile {
                 }
             } else {
                 let bytes = Zeroizing::new(storage::read(&path, max)?);
-                self.write(&path, &bytes)?;
+                if history::validate(name, &bytes).is_err() {
+                    // A declined upgrade must leave the original in place,
+                    // including its exact plaintext bytes.
+                    damaged.push(path.clone());
+                } else {
+                    self.write(&path, &bytes)?;
+                }
             }
             if !sealed && name.ends_with(".sqlite") && damaged.last() == Some(&path) {
                 for suffix in ["-journal", "-wal", "-shm"] {

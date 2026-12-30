@@ -1,8 +1,9 @@
 //! The chrome asks for a handful of matches. Full histories stay on the host.
 use super::{address, preferences, session};
 use floe::model::{Browser, TabId, Workspace};
+use floe::profile::history::{Book, Entry};
 use preferences::Search;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
     cell::OnceCell,
     collections::{HashMap, HashSet},
@@ -15,22 +16,6 @@ use url::Url;
 type Profile = Option<[u8; 16]>;
 const MAX_PAGES: usize = 1500;
 const MAX_SEARCHES: usize = 250;
-
-#[derive(Serialize, Deserialize)]
-struct Entry {
-    value: String,
-    title: String,
-    visits: u32,
-    last: u64,
-    #[serde(skip)]
-    folded: OnceCell<(String, String)>,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-struct Book {
-    pages: Vec<Entry>,
-    searches: Vec<Entry>,
-}
 
 // Keep the URL and owner at the time of the event, even if several page
 // changes share one pending session snapshot.
@@ -113,14 +98,14 @@ fn record(entries: &mut Vec<Entry>, value: &str, title: &str, limit: usize) {
 }
 
 impl History {
-    pub fn load(model: &Browser) -> Self {
+    pub fn load(model: &Browser) -> io::Result<Self> {
         Self::open(
             preferences::path().and_then(|p| p.parent().map(PathBuf::from)),
             model,
         )
     }
 
-    fn open(directory: Option<PathBuf>, model: &Browser) -> Self {
+    fn open(directory: Option<PathBuf>, model: &Browser) -> io::Result<Self> {
         let mut history = Self {
             directory,
             books: HashMap::new(),
@@ -130,11 +115,7 @@ impl History {
             let Some(path) = history.path(ws.profile) else {
                 continue;
             };
-            let Some(mut book) = super::local_profile()
-                .and_then(|p| p.read(&path, 32 * 1024 * 1024))
-                .ok()
-                .and_then(|data| serde_json::from_slice::<Book>(&data).ok())
-            else {
+            let Some(mut book) = super::local_profile()?.read_history(&path)? else {
                 continue;
             };
             book.pages.retain(|e| page_url(&e.value));
@@ -146,7 +127,7 @@ impl History {
             book.searches.truncate(MAX_SEARCHES);
             history.books.insert(ws.profile, book);
         }
-        history
+        Ok(history)
     }
 
     fn path(&self, profile: Profile) -> Option<PathBuf> {
@@ -342,7 +323,7 @@ mod tests {
     fn restart_retains_searches_and_late_titles_only_for_the_owner() {
         let dir = std::env::temp_dir().join(format!("floe-history-{}", uuid::Uuid::new_v4()));
         let mut model = Browser::default();
-        let mut history = History::open(Some(dir.clone()), &model);
+        let mut history = History::open(Some(dir.clone()), &model).unwrap();
         let personal = model.current().id;
         let work = model.add_workspace("Work".into());
         model.switch(work);
@@ -355,7 +336,7 @@ mod tests {
         model.tab_mut(id).unwrap().title = "Floe guide".into();
         history.page(Visit::capture(&model, id, false).unwrap());
         history.flush();
-        let mut history = History::open(Some(dir.clone()), &model);
+        let mut history = History::open(Some(dir.clone()), &model).unwrap();
         assert!(history
             .suggest(model.current(), "floe", || false)
             .is_empty());
@@ -383,7 +364,7 @@ mod tests {
         let mut model = Browser::default();
         let work = model.add_workspace("Work".into());
         let owner = model.workspaces[1].profile;
-        let mut history = History::open(Some(dir.path().into()), &model);
+        let mut history = History::open(Some(dir.path().into()), &model).unwrap();
         for profile in [None, owner] {
             history.search(profile, "ocean life");
         }
@@ -396,7 +377,7 @@ mod tests {
             .is_empty());
         assert!(!dir.path().join("history.json").exists());
 
-        let mut back = History::open(Some(dir.path().into()), &model);
+        let mut back = History::open(Some(dir.path().into()), &model).unwrap();
         assert!(back
             .suggest(&model.workspaces[0], "ocean", || false)
             .is_empty());
@@ -414,7 +395,7 @@ mod tests {
     #[test]
     fn queued_visit_keeps_its_url_and_late_titles_refresh_the_index() {
         let mut model = Browser::default();
-        let mut history = History::open(None, &model);
+        let mut history = History::open(None, &model).unwrap();
         let id = model.new_tab("https://one.test/".into());
         model.tab_mut(id).unwrap().title = "Ocean".into();
         let first = Visit::capture(&model, id, true).unwrap();
@@ -458,7 +439,7 @@ mod tests {
     #[test]
     fn ranks_pages_by_quality_frequency_and_age_then_searches_then_tabs() {
         let mut model = Browser::default();
-        let mut history = History::open(None, &model);
+        let mut history = History::open(None, &model).unwrap();
         let pinned = model.new_tab("https://rust.test/pinned".into());
         model.toggle_pin(pinned);
         let open = model.new_tab("https://rust.test/popular".into());

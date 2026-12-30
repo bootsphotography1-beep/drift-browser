@@ -40,7 +40,8 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub fn start(model: &Browser, proxy: &Proxy) -> Self {
+    pub fn start(model: &Browser, proxy: &Proxy) -> std::io::Result<Self> {
+        let mut history = History::load(model)?;
         let (tx, rx) = mpsc::channel();
         let latest = Arc::new(AtomicU64::new(0));
         let generation = latest.clone();
@@ -50,7 +51,6 @@ impl Worker {
         let sender = proxy.sender.clone();
         let window = proxy.target.get();
         let thread = thread::spawn(move || {
-            let mut history = History::load(&model);
             let mut imported: Option<(Instant, Request, String)> = None;
             let mut save = None;
             let flush = |model: &Browser| {
@@ -141,12 +141,12 @@ impl Worker {
                 }
             }
         });
-        Self {
+        Ok(Self {
             tx,
             latest,
             pending,
             thread: Some(thread),
-        }
+        })
     }
 
     pub fn update(&self, model: &Browser, visit: Option<(TabId, bool)>) {

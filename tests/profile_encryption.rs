@@ -85,8 +85,6 @@ fn native_key_survives_restart_and_migrates_every_store_without_plaintext() {
         "pins.json",
         "session.invalid-old",
         "pins.invalid-old",
-        "history.json",
-        "history-inactive.json",
         "downloads.json",
         "shield.json",
         "icons.json",
@@ -97,6 +95,11 @@ fn native_key_survives_restart_and_migrates_every_store_without_plaintext() {
     ];
     for file in files {
         fs::write(root.join(file), MARKER).unwrap();
+    }
+    let histories = ["history.json", "history-inactive.json"];
+    let book = br#"{"searches":[],"pages":[{"value":"https://unique-test-sensitive.test","title":"","visits":1,"last":1}]}"#;
+    for name in histories {
+        fs::write(root.join(name), book).unwrap();
     }
     fs::write(root.join("canvas.id"), &MARKER[..16]).unwrap();
     let path = root.join("imports-personal.sqlite");
@@ -118,6 +121,9 @@ fn native_key_survives_restart_and_migrates_every_store_without_plaintext() {
     assert!(Profile::unlock(&root).is_err());
     for file in files {
         assert_eq!(&profile.read(&root.join(file), 4096).unwrap()[..], MARKER);
+    }
+    for name in histories {
+        assert_eq!(&*profile.read(&root.join(name), 4096).unwrap(), book);
     }
     let login = database::logins(&path);
     let history = database::load(&profile, &path).unwrap();

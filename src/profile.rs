@@ -17,6 +17,8 @@ use zeroize::Zeroizing;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub mod database;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod history;
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 #[cfg(any(windows, target_os = "macos"))]
