@@ -46,6 +46,8 @@ const LIFETIME: Duration = Duration::from_secs(15 * 60);
 const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 4000 });
 /// How long a page that asks again is taken for one that kept its sign-in.
 const FRESH: Duration = Duration::from_secs(120);
+/// Nobody waits longer than this for a copy that takes seconds.
+const PATIENCE: Duration = Duration::from_secs(120);
 const JAR: &str = "Cookies.binarycookies";
 
 /// The folder was opened to floe since it started. macOS decides how long that
@@ -81,6 +83,8 @@ pub struct Trip {
     until: Instant,
     /// Since when it is on its way back.
     back: Option<Instant>,
+    /// Since when its cookies are being copied.
+    busy: Option<Instant>,
     pill: Option<offer::Pill>,
     /// Safari's small window in front of floe, unless Safari itself has the page.
     sheet: Option<sheet::Sheet>,
@@ -104,14 +108,24 @@ impl Trip {
             sent,
             until: Instant::now() + LIFETIME,
             back: None,
+            busy: None,
             pill: None,
             sheet: None,
         })
     }
 
+    pub fn no(&self) -> u64 {
+        self.no
+    }
+
     /// The tab it is for, and whether it is on its way back.
     pub fn whose(&self) -> (TabId, bool) {
         (self.tab, self.back.is_some())
+    }
+
+    /// Whether its cookies are being copied.
+    pub fn busy(&self) -> bool {
+        self.busy.is_some()
     }
 
     pub fn name(&self) -> &str {
@@ -291,6 +305,7 @@ impl Shell {
 
     pub(super) fn end_trip(&mut self, id: TabId) -> Result<()> {
         self.trip.take_if(|t| t.tab == id);
+        self.guide_lost()?;
         self.unsend(id)
     }
 
@@ -310,16 +325,23 @@ impl Shell {
     /// A window has one way back at a time. The last tab that went has it.
     pub(super) fn set_out(&mut self, trip: Option<Trip>) -> Result<()> {
         let last = std::mem::replace(&mut self.trip, trip);
+        self.guide_lost()?;
         last.map_or(Ok(()), |last| self.unsend(last.tab))
     }
 
     /// The tab shows another document. On another site there is nothing to bring
     /// back to.
-    pub(super) fn leave_trip(&mut self, id: TabId) {
+    pub(super) fn leave_trip(&mut self, id: TabId) -> Result<()> {
+        // Under the tour nobody can take the tab elsewhere. It only waits there for
+        // its cookies, and may be sent on by the site meanwhile.
+        if self.guide_leads() && self.trip.as_ref().is_some_and(Trip::busy) {
+            return Ok(());
+        }
         let now = self.model.tab(id).and_then(|t| Url::parse(&t.url).ok());
         let site = now.as_ref().and_then(Site::of);
         self.trip
             .take_if(|t| t.tab == id && site.as_ref() != Some(&t.site));
+        self.guide_lost()
     }
 
     /// The sign-in in a small window of Safari, so that nobody leaves floe. Says
@@ -339,6 +361,14 @@ impl Shell {
         // An unloaded tab has no page to drop, but it can be closed all the same.
         let model = &self.model;
         self.trip.take_if(|t| model.tab(t.tab).is_none());
+        let stuck = |t: &Trip| {
+            t.busy
+                .is_some_and(|b| now.saturating_duration_since(b) > PATIENCE)
+        };
+        if let Some(no) = self.trip.as_ref().filter(|t| stuck(t)).map(Trip::no) {
+            // What still comes of it has the number of a trip that is over.
+            let _ = self.returned(no, Step::Haul(Haul::Nothing));
+        }
         let over = |t: &mut Trip| t.back.is_none() && t.until <= now;
         if let Some(trip) = self.trip.take_if(over) {
             if self
@@ -348,8 +378,8 @@ impl Shell {
             {
                 let _ = self.passkey(trip.tab, Passkey::Dismissed);
             }
-            let _ = self.guide_says_of("stopped", trip.site.name());
         }
+        let _ = self.guide_lost();
     }
 
     /// The page asks for a passkey although its cookies just came from Safari.
@@ -362,10 +392,17 @@ impl Shell {
             && shown.as_ref().and_then(Site::of).as_ref() == Some(&last.site)
     }
 
-    /// macOS has opened Safari, or not.
-    pub(super) fn departed(&mut self, id: TabId, now: Passkey) -> Result<()> {
+    /// macOS has opened Safari for the trip with this number, or not. The number is
+    /// zero where the site cannot come back.
+    pub(super) fn departed(&mut self, id: TabId, no: u64, now: Passkey) -> Result<()> {
+        // An answer for a trip that another one has replaced since.
+        if (self.trip.as_ref()).is_some_and(|t| t.tab == id && t.no != no) {
+            return Ok(());
+        }
         if now == Passkey::Failed {
-            self.guide_says("failed")?;
+            if self.guide_leads() && self.trip.as_ref().is_some_and(|t| t.no == no) {
+                self.guide_ends("failed")?;
+            }
             self.end_trip(id)?;
             return self.passkey(id, now);
         }
@@ -390,16 +427,19 @@ impl Shell {
         };
         trip.back = Some(Instant::now());
         (trip.pill, trip.sheet) = (None, None);
+        self.guide_minds();
         // First of all somebody is back in floe, whatever comes of the rest.
         self.model.select(id);
         self.sync()?;
         platform::come_forward(&self.window);
         self.passkey(id, Passkey::Dismissed)?;
         if OPENED.load(Ordering::Relaxed) {
-            self.guide_says("busy")?;
+            if self.guide_leads() {
+                self.guide_says("busy")?;
+            }
             return self.fetch();
         }
-        if self.guided() {
+        if self.guide_leads() {
             // The tour shows what comes first, and asks for it then.
             return self.guide_says("folder");
         }
@@ -427,9 +467,11 @@ impl Shell {
     }
 
     fn fetch(&mut self) -> Result<()> {
-        let (Some(trip), Some(folder)) = (&self.trip, folder()) else {
-            return self.keep("Safari’s sign-ins could not be found. Nothing was copied.");
+        let (Some(trip), Some(folder)) = (&mut self.trip, folder()) else {
+            self.keep("Safari’s sign-ins could not be found. Nothing was copied.")?;
+            return self.guide_ends("unread");
         };
+        trip.busy = Some(Instant::now());
         let (no, site) = (trip.no, trip.site.clone());
         let ready = trip.back.unwrap_or_else(Instant::now) + SETTLE;
         let (sender, window) = (self.proxy.sender.clone(), self.window.id());
@@ -445,12 +487,15 @@ impl Shell {
     }
 
     pub(super) fn returned(&mut self, no: u64, step: Step) -> Result<()> {
+        self.guide_minds();
         // Whoever closed it is in floe again, where the card in the page is enough.
         // It says nothing about the sign-in, so nothing is copied for it.
         if let (Step::Shut, Some(trip)) = (&step, &mut self.trip) {
             if trip.no == no {
                 (trip.pill, trip.sheet) = (None, None);
-                self.guide_says("shut")?;
+                if self.guide_leads() {
+                    self.guide_says("shut")?;
+                }
             }
             return Ok(());
         }
@@ -459,12 +504,29 @@ impl Shell {
         };
         let (id, site) = (trip.tab, trip.site.name().to_owned());
         let right = matches!(&step, Step::Folder(Some(chosen)) if same(chosen));
-        let word = guide::word(&step, right);
-        if matches!(&step, Step::Haul(Haul::Cookies(all)) if !all.is_empty()) {
-            self.guide_page(id)?;
+        let (word, last) = guide::word(&step, right);
+        if !self.guide_leads() {
+            return self.take_step(id, &site, no, step);
         }
-        self.take_step(id, &site, no, step)?;
-        self.guide_says_of(word, &site)
+        if last {
+            self.guide_lets_go();
+        }
+        let arrives = matches!(&step, Step::Haul(Haul::Cookies(all)) if !all.is_empty());
+        let page = if arrives { self.guide_page(id) } else { Ok(()) };
+        if page
+            .and_then(|()| self.take_step(id, &site, no, step))
+            .is_err()
+        {
+            // Whatever it was, nobody is left waiting for it.
+            self.guide_lets_go();
+            self.end_trip(id)?;
+            return self.guide_says_of("unread", &site);
+        }
+        // A trip that ended on the way has been called off already.
+        if last || self.guide_leads() {
+            self.guide_says_of(word, &site)?;
+        }
+        Ok(())
     }
 
     fn take_step(&mut self, id: TabId, site: &str, no: u64, step: Step) -> Result<()> {
@@ -493,7 +555,7 @@ impl Shell {
             Step::Haul(Haul::Cookies(cookies)) if !cookies.is_empty() => {
                 OPENED.store(true, Ordering::Relaxed);
                 // The tab may have gone somewhere else since the press.
-                self.leave_trip(id);
+                self.leave_trip(id)?;
                 let (Some(_), Some(page)) = (&self.trip, self.pages.get(&id)) else {
                     self.end_trip(id)?;
                     return self.tell("The tab has moved on. Nothing was copied.", 8000);
@@ -533,7 +595,7 @@ impl Shell {
         let id = trip.tab;
         self.tell(
             &format!(
-                "Your {} sign-in came over from Safari. If it still asks, use a password or a code here.",
+                "What Safari has saved for {} is here now. If it still asks, use a password or a code here.",
                 trip.site.name()
             ),
             10_000,
@@ -543,7 +605,7 @@ impl Shell {
             site: trip.site,
             at: Instant::now(),
         });
-        self.guide_landed();
+        self.guide_landed(id);
         // A page that is not ready yet loads by itself as soon as it is.
         if let Some(page) = self.pages.get_mut(&id).filter(|p| p.ready) {
             page.restore = None;
@@ -557,7 +619,7 @@ impl Shell {
     /// again from the card in the page.
     fn keep(&mut self, why: &str) -> Result<()> {
         if let Some(trip) = &mut self.trip {
-            trip.back = None;
+            (trip.back, trip.busy) = (None, None);
             let (id, sent) = (trip.tab, trip.sent);
             self.passkey(id, sent)?;
         }
@@ -567,7 +629,7 @@ impl Shell {
     fn tell(&self, what: &str, hold: u32) -> Result<()> {
         #[cfg(test)]
         test::TOLD.set(what.into());
-        if self.guided() {
+        if self.guide_speaks() {
             return Ok(()); // the tour has words of its own
         }
         self.chrome

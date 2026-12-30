@@ -514,7 +514,7 @@ enum Event {
     BrowserChanged(bool),
     /// What became of handing this tab's page to Safari.
     #[cfg(target_os = "macos")]
-    Safari(TabId, Passkey),
+    Safari(TabId, u64, Passkey),
     /// A window that the page of this tab opened wants a passkey.
     #[cfg(target_os = "macos")]
     PasskeyBehind(TabId),
@@ -2989,7 +2989,7 @@ impl Shell {
             #[cfg(windows)]
             Event::Begun(id) => id,
             #[cfg(target_os = "macos")]
-            Event::Safari(id, now) => return self.departed(id, now),
+            Event::Safari(id, no, now) => return self.departed(id, no, now),
             #[cfg(target_os = "macos")]
             Event::Trip(no, step) => return self.returned(no, step),
             #[cfg(target_os = "macos")]
@@ -3011,7 +3011,6 @@ impl Shell {
                     offer::Choice::Safari => self.open_in_safari(id),
                     offer::Choice::Bring => self.bring(id),
                     offer::Choice::Stop => {
-                        self.guide_says("stopped")?;
                         self.end_trip(id)?;
                         self.passkey(id, Passkey::Dismissed)
                     }

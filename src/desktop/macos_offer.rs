@@ -1219,7 +1219,7 @@ impl Shell {
     /// Another page takes the place of this one. What was offered to the old one
     /// never lies over the new one.
     pub(super) fn leave_offer(&mut self, id: TabId) {
-        self.leave_trip(id);
+        let _ = self.leave_trip(id);
         if let Some(page) = self.pages.get_mut(&id) {
             page.passkey = Passkey::None;
             page.met = false;

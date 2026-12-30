@@ -693,14 +693,70 @@ fn led_there(tour: &mut Tour, at: &str) {
         "a step back calls it off",
         ok && tour.shell.trip.is_none(),
     );
+    // Nobody may be left waiting, whatever ends a trip.
+    ask(tour, Ask::Open(at.into()), "open localhost");
+    let no = tour.shell.trip.as_ref().map_or(0, trip::Trip::no);
+    let waits = tour.shell.guide.as_ref().and_then(|g| g.waits());
+    let tab = waits.unwrap_or(id);
+    tour.shell.departed(tab, no - 1, Passkey::Failed).unwrap();
+    say(
+        tour,
+        "a late answer about an older trip changes nothing",
+        tour.shell.trip.as_ref().is_some_and(|t| t.no() == no) && heard() == "open localhost",
+    );
+    tour.shell.command(Command::Guide(Ask::Back)).unwrap();
+    let busy = heard() == "busy localhost";
+    let late = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    tour.shell.expire_trip(late);
+    let ended = heard() == "unread localhost" && tour.shell.trip.is_none();
+    tour.run(1., |_| false);
+    say(
+        tour,
+        "a copy that never ends is given up, and nothing comes of it later",
+        busy && ended && heard() == "unread localhost" && !tour.shell.pages.contains_key(&tab),
+    );
+    ask(tour, Ask::Open(at.into()), "open localhost");
+    let tab = tour.shell.guide.as_ref().and_then(|g| g.waits());
+    tour.shell.model.close(tab.unwrap_or(id));
+    tour.shell.expire_trip(std::time::Instant::now());
+    say(
+        tour,
+        "the tour hears of it when the tab is gone",
+        heard() == "stopped " && tour.shell.trip.is_none(),
+    );
+    // In the whole tour nothing has begun yet when the first site is asked for.
+    tour.shell.guide_over().unwrap();
     let before = tabs(tour);
-    let ok = ask(tour, Ask::Open(at.into()), "open localhost");
+    let ok = ask(tour, Ask::Open("https://github.io/".into()), "unknown ");
+    say(
+        tour,
+        "a site that cannot come back is answered and gets no tab",
+        ok && tabs(tour) == before && tour.shell.trip.is_none(),
+    );
+    // A sign-in that began at the card in a page is not the walk's to end.
+    let url = url::Url::parse(at).unwrap();
+    let card = trip::Trip::new(id, &url, url.clone(), Passkey::Sent);
+    let no = card.as_ref().map(trip::Trip::no);
+    tour.shell.set_out(card).unwrap();
+    tour.shell.command(Command::BringSignIns).unwrap();
+    let ok = ask(tour, Ask::Back, "stopped ") && ask(tour, Ask::Folder, "stopped ");
+    tour.shell.command(Command::Guide(Ask::Stop)).unwrap();
+    tour.shell.guide_over().unwrap();
+    let still = tour.shell.trip.as_ref().map(trip::Trip::no);
+    say(
+        tour,
+        "the walk leaves the way back of another tab alone",
+        ok && still == no && no.is_some(),
+    );
+    tour.shell.set_out(None).unwrap();
+    let before = tabs(tour);
+    let ok = ask(tour, Ask::Open(at.into()), "open localhost") && tabs(tour) == before + 1;
     tour.shell.guide_over().unwrap();
     tour.shell.setup = false;
     say(
         tour,
         "a tab that got no sign-in goes with the tour",
-        ok && tour.shell.trip.is_none() && tabs(tour) < before,
+        ok && tour.shell.trip.is_none() && tabs(tour) == before,
     );
     platform::HANDED.with_borrow_mut(|all| all.truncate(gone));
     tour.shell.command(Command::Select(id)).unwrap();
@@ -739,7 +795,8 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
     let jar = jar();
     trip::test::forget();
     // Safari was opened again for this, because the card is older than that.
-    tour.shell.departed(id, Passkey::Sent).unwrap();
+    let no = tour.shell.trip.as_ref().unwrap().no();
+    tour.shell.departed(id, no, Passkey::Sent).unwrap();
     let there = press(&tour.shell, true);
     tour.run(0.3, |_| false);
     let quiet = ASKED.get() == 0 && platform::FORWARD.get() == 0;
@@ -789,7 +846,7 @@ fn comes_back(tour: &mut Tour, id: TabId, at: &str) {
     std::fs::write(dir.path().join("Cookies.binarycookies"), &jar).unwrap();
     let before = tour.script(cookies);
     card(tour);
-    let came = tour.run(6., |_| told("Your localhost sign-in came over"));
+    let came = tour.run(6., |_| told("What Safari has saved for localhost"));
     tour.run(6., |shell| {
         !shell.pages[&id].going && !shell.pages[&id].loading
     });
