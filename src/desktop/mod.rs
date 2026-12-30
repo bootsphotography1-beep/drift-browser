@@ -2802,7 +2802,9 @@ impl Shell {
                 if self.setup {
                     let proxy = self.proxy.clone();
                     self.demo = demo::open().ok().and_then(|(url, door)| {
-                        let shut = move || proxy.send(Event::DemoShut);
+                        let shut = move || {
+                            let _ = proxy.send_event(Event::DemoShut);
+                        };
                         Some((sheet::open(&self.window, &url, shut)?, door))
                     });
                     let now = if self.demo.is_some() { "open" } else { "none" };

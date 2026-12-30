@@ -35,6 +35,8 @@ On macOS, run `sh tools/macos-app.sh debug` and then `open target/debug/floe.app
 
 To install and register a release build, quit floe and run `sh tools/macos-app.sh release --install`. Open `/Applications/floe.app` and choose Settings → General → Default browser → Set as default, or select floe in macOS System Settings → Desktop & Dock → Default web browser. Links from other apps open in new tabs in the active workspace. Remote HTTP links upgrade to HTTPS. Local files and non-web schemes are ignored.
 
+`sh tools/macos-dmg.sh` packs the bundle into a disk image with a drag-to-Applications window. It needs `dmgbuild` from pip and doesn't sign or notarize.
+
 ### Windows installer
 
 Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install --id JRSoftware.InnoSetup --scope user`), then run:
@@ -49,7 +51,7 @@ Installers are written to `dist/floe-<version>-windows-<arch>-setup.exe` alongsi
 
 Release installers are **unsigned** by default. To enable Azure Trusted Signing later, set `FLOE_AZURE_SIGNING_ENDPOINT`, `FLOE_AZURE_SIGNING_ACCOUNT`, `FLOE_AZURE_SIGNING_CERT_PROFILE`, and `FLOE_TRUSTED_SIGNING_DLIB` (plus optional `FLOE_SIGNTOOL_PATH`), or supply a custom command template containing `$f` via `FLOE_SIGN_COMMAND`.
 
-Wizard sidebar and header images live in `packaging/windows/assets/` as drop-in placeholders; see [packaging/windows/assets/README.md](packaging/windows/assets/README.md) for exact pixel sizes and HiDPI variants.
+`python tools/ink.py` paints the pictures of the wizard and of the disk image with the brush of the tour. See [packaging/windows/assets/README.md](packaging/windows/assets/README.md) for their sizes.
 
 An optional HTTP(S) URL opens in the active tab. For example, run `cargo run --locked -- https://example.org/`. Set `FLOE_DIAGNOSTICS=1` to log startup, filter installation and page-load milestones without logging addresses.
 
@@ -93,7 +95,7 @@ Bookmarks become sleeping tabs in a collapsed **Imported bookmarks** folder. The
 
 Every window opens with a brief sweep of petals. Close twice to skip the closing animation. Reduced motion uses a short fade. On the first launch, a tour of five short steps leads into the browser. Take it again from **Replay the tour** in Settings.
 
-One brushstroke runs through the whole tour, and each step is a part of the same painting. It starts heavy and wet. Three other lines join it where you can bring bookmarks and history from another browser. It parts into the colors of your containers, and the line of the container in front thickens as you swipe the small window. It turns dry and warm where you pick light, dark or system appearance, and the painting goes from dawn to sunset with it. At the end it closes around the sun, once you have tried the sign-in demo: Windows Hello on Windows, Safari's own sign-in window on a Mac. The demo says that it is one, signs nothing in and never asks for a face, a finger or a PIN. Nothing is imported or created unless you pick it, and **Skip the tour** leaves at once.
+One brushstroke runs through the whole tour, and each step is a part of the same painting. It starts heavy and wet. Three other lines join it where you can bring bookmarks and history from another browser. It parts into the colors of your containers, and the line of the container in front thickens as you swipe the small window. It turns dry and warm where you pick light, dark or system appearance, and the painting goes from dawn to sunset with it. At the end it closes around the sun, once you have tried the sign-in demo: Windows Hello on Windows, Safari's own sign-in window on a Mac, or a sign-in that you really brought over. The demo says that it is one, signs nothing in and never asks for a face, a finger or a PIN. Nothing is imported or created unless you pick it, and **Skip the tour** leaves at once.
 
 Everything else is in Settings: the four places below, six Japanese inks, Side or Top tabs, the font (the system's own, Work Sans, Literata or Klee One), frosted glass or solid paper, how clear the glass is, and the search engine (Google, Bing, DuckDuckGo or Brave). With side tabs, the sidebar can float over the page, which keeps the viewport still, or make room for itself. The answer to “Heard about floe” is optional and stays on this device.
 
@@ -111,7 +113,7 @@ Split View tiles pages side by side inside the floe window. Press ⌘/Ctrl + D, 
 
 floe unloads eligible hidden tabs after two minutes or when more than two are hidden. The command palette labels sleeping tabs. The [built-in blocker](assets/blocklist.txt) checks third-party ads and trackers locally. No filter updates or remote lookups are needed. The address-bar shield shows this session's blocked requests. Click it to pause or resume on the exact host. Reload to retry content already blocked. **Settings → Security** turns blocking on or off across sites. Common sign-in services are exempt. Pausing leaves cleartext protection in place.
 
-Passkeys use Windows Hello on Windows. On macOS they need [Apple's browser entitlement](docs/architecture.md#edit-keys-and-passkeys-on-macos), which floe does not have yet. When a page asks for a passkey, floe offers **Sign in with Safari** right under the sign-in field, which opens the page in a small Safari window in front of floe. If your default browser is another one that takes such windows itself, Safari opens instead. When you are signed in, press **Bring sign-in back to floe** on the small card. You are back in the same tab, macOS asks you to open Safari’s cookie folder, and floe copies the cookies of that site only. A sign-in that ends with the browser session cannot come back, so use a password or a code there. Passwords, your password manager and other two-factor methods work in floe as usual. A key in the address bar brings the offer back on sign-in pages, and ⌘K finds **Passkey help** on any website.
+Passkeys use Windows Hello on Windows. On macOS they need [Apple's browser entitlement](docs/architecture.md#edit-keys-and-passkeys-on-macos), which floe does not have yet. When a page asks for a passkey, floe offers **Sign in with Safari** right under the sign-in field, which opens the page in a small Safari window in front of floe. If your default browser is another one that takes such windows itself, Safari opens instead. When you are signed in, press **Bring sign-in back to floe** on the small card. You are back in the same tab. Your Mac asks to open one folder of Safari, and floe takes the sign-in of that site and of no other. It stays on your Mac. The last step of the tour leads through this one screen at a time and shows the window of the Mac before it opens. You find it again under **Settings → General → Bring sign-ins from Safari**. A sign-in that ends with the browser session cannot come back, so use a password or a code there. Passwords, your password manager and other two-factor methods work in floe as usual. A key in the address bar brings the offer back on sign-in pages, and ⌘K finds **Passkey help** on any website.
 
 ## Artwork
 

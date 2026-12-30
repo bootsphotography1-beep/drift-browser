@@ -60,15 +60,16 @@ UninstallDisplayIcon={app}\{#AppExeName}
 UninstallDisplayName={#AppName}
 Compression=lzma2/max
 SolidCompression=yes
-WizardStyle=modern
+; The classic wizard has a picture of its own on the first and the last page.
+WizardStyle=classic
 DisableWelcomePage=no
 DisableDirPage=no
 DisableProgramGroupPage=no
 
-; Placeholder wizard artwork (replace files under packaging/windows/assets/;
-; see packaging/windows/assets/README.md for exact sizes and HiDPI variants).
-WizardImageFile=assets\wizard-large.bmp
-WizardSmallImageFile=assets\wizard-small.bmp
+; The brush of the first-run tour, painted by tools/ink.py. Setup takes the
+; picture that fits the scale of the screen.
+WizardImageFile=assets\wizard-large.bmp,assets\wizard-large-125.bmp,assets\wizard-large-150.bmp,assets\wizard-large-200.bmp
+WizardSmallImageFile=assets\wizard-small.bmp,assets\wizard-small-125.bmp,assets\wizard-small-150.bmp,assets\wizard-small-200.bmp
 
 ; Per-user install by default (no admin required), with a dialog option to
 ; install for all users when the user chooses to elevate.
@@ -113,8 +114,9 @@ Source: "..\..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
+; The first start opens the tour.
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "Open {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const

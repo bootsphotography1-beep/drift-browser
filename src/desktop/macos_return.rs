@@ -7,7 +7,8 @@
 //!
 //! What has to happen before anything is read:
 //! - Somebody pressed **Sign in with Safari** for this tab, and then the button
-//!   that brings the sign-in of that site back. No web view can do either.
+//!   that brings the sign-in of that site back: on the card, or in the tour of
+//!   floe (`guide`). No web page can do either.
 //! - They chose Safari's cookie folder in the system's own dialog. macOS keeps
 //!   it closed otherwise, and floe tries nothing else to get in.
 //!
