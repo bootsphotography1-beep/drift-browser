@@ -161,6 +161,14 @@ fn allowed(url: &str) -> bool {
     url.is_empty() || url == BLANK || Url::parse(url).is_ok_and(|u| address::permitted(&u))
 }
 
+/// A site that may have no https gets a tab of its own, where the address field
+/// can say so. It is not tied to the page that opened it.
+fn without_https(proxy: &Proxy, opener: TabId, url: &str) {
+    if let Some(url) = Url::parse(url).ok().filter(address::viewable) {
+        let _ = proxy.send_event(Event::Plain(opener, url, true));
+    }
+}
+
 /// What a page asked of its window besides the address.
 #[derive(Debug, Default, Clone, Copy)]
 struct Features {
@@ -557,6 +565,7 @@ mod native {
                 )
             };
             if !allowed(&url) {
+                without_https(&me.proxy, me.opener, &url);
                 return Ok(None);
             }
             // Return a related view even for target=_blank. WebKit keeps
@@ -840,7 +849,11 @@ mod native {
                     let mut uri = PWSTR::null();
                     args.Uri(&mut uri)?;
                     let url = take_pwstr(uri);
-                    if !wanted.as_bool() || !allowed(&url) {
+                    if !wanted.as_bool() {
+                        return Ok(());
+                    }
+                    if !allowed(&url) {
+                        without_https(&proxy, opener, &url);
                         return Ok(());
                     }
                     let features = args.WindowFeatures()?;

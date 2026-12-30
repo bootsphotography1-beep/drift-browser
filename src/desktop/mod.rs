@@ -38,6 +38,7 @@ mod passwords;
 #[cfg_attr(windows, path = "windows_gust.rs")]
 #[cfg_attr(target_os = "macos", path = "macos_petals.rs")]
 mod petals;
+mod plain;
 mod popup;
 mod search;
 mod session;
@@ -138,6 +139,7 @@ type Message = (WindowId, Event);
 #[derive(Clone)]
 struct Proxy {
     shield: Rc<shield::Shield>,
+    plain: Rc<plain::Plain>,
     sender: EventLoopProxy<Message>,
     target: Rc<Cell<WindowId>>,
 }
@@ -145,6 +147,7 @@ impl Proxy {
     fn for_window(&self, id: WindowId) -> Self {
         Self {
             shield: self.shield.clone(),
+            plain: self.plain.clone(),
             sender: self.sender.clone(),
             target: Rc::new(Cell::new(id)),
         }
@@ -375,6 +378,7 @@ impl Command {
                 | Self::Import(_, import::Source::Browser { .. })
                 | Self::Init
                 | Self::DarkMode(_)
+                | Self::Address
                 | Self::Go(_)
                 | Self::Preferences(_)
                 | Self::Choose(..)
@@ -549,8 +553,12 @@ enum Event {
     #[cfg(windows)]
     Begun(TabId),
     /// A page is no longer on its way anywhere, whether or not it got there.
-    /// Names the site that could not be reached.
-    Stopped(TabId, Option<String>),
+    /// Names the site that could not be reached, and tells whether the way it
+    /// failed means that there is no https.
+    Stopped(TabId, Option<String>, bool),
+    /// A page wants to go to a site that has not been asked for https yet, in
+    /// its own tab or in a new one.
+    Plain(TabId, Url, bool),
     /// The page's address when it was asked, and its icon if it has one.
     Icon(TabId, String, Option<Vec<u8>>),
     #[cfg(windows)]
@@ -826,20 +834,21 @@ impl Page {
 fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBuilder<'a> {
     let channel = uuid::Uuid::new_v4().simple().to_string();
     let (title, load, page) = (route.clone(), route.clone(), route.clone());
+    let plain = route.plain.clone();
     #[cfg(target_os = "macos")]
     let builder = platform::watch_passkeys(builder);
     builder
         .with_visible(false)
         .with_focused(false)
-        .with_navigation_handler(|url| {
-            url == BLANK || Url::parse(&url).is_ok_and(|u| address::permitted(&u))
+        .with_navigation_handler(move |url| {
+            url == BLANK || Url::parse(&url).is_ok_and(|u| plain.passes(id, &u))
         })
         .with_document_title_changed_handler(move |s| {
             let _ = title.send_event(Event::Title(id, s.chars().take(180).collect()));
         })
         .with_on_page_load_handler(move |phase, url| {
             // An empty document may be written into before the shell hears of it.
-            if Url::parse(&url).is_ok_and(|u| address::permitted(&u)) {
+            if Url::parse(&url).is_ok_and(|u| address::viewable(&u)) {
                 let _ =
                     load.send_event(Event::Loaded(id, matches!(phase, PageLoadEvent::Finished)));
             }
@@ -1011,7 +1020,7 @@ impl Shell {
         let Some(url) = platform::shown(&page.view) else {
             return false;
         };
-        if url == tab.url || !Url::parse(&url).is_ok_and(|u| address::permitted(&u)) {
+        if url == tab.url || !Url::parse(&url).is_ok_and(|u| address::viewable(&u)) {
             return false;
         }
         tab.url = url;
@@ -1120,8 +1129,10 @@ impl Shell {
         else {
             return Ok(());
         };
-        self.startup_url = None;
+        let meant = self.startup_url.take();
         let id = startup_tab(&mut self.model);
+        let meant = meant.as_deref().and_then(address::unsecured);
+        let url = self.proxy.plain.aim(id, meant.unwrap_or(url));
         if let Some(tab) = self.model.tab_mut(id) {
             tab.title = url.host_str().unwrap_or_default().into();
             tab.url = url.as_str().into();
@@ -1356,20 +1367,108 @@ impl Shell {
         self.model.tab(id).is_some() && self.model.current().tabs.iter().all(|t| t.id != id)
     }
 
+    /// Whether only the import from Safari was there, and nothing else of the tour.
+    fn leave_setup(&mut self) -> bool {
+        self.setup = false;
+        #[cfg(target_os = "macos")]
+        {
+            let alone = self.import_alone();
+            self.leave_import();
+            alone
+        }
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    /// A new tab on its way to `url`.
+    fn tab_for(&mut self, url: Url) {
+        let id = self.model.fresh_tab_id();
+        let first = self.proxy.plain.aim(id, url);
+        self.model.open_tab(id, first.into());
+    }
+
+    /// A page goes to a site that floe has not asked for https yet. The engine
+    /// has refused that, and the shell goes there instead: over https first.
+    fn upgrade(&mut self, id: TabId, url: Url, fresh: bool) -> Result<()> {
+        if fresh {
+            let here = self.model.current().tabs.iter().any(|t| t.id == id);
+            if !here {
+                return Ok(());
+            }
+            self.tab_for(url);
+            return self.sync();
+        }
+        let plain = self.proxy.plain.clone();
+        let Some(page) = self.pages.get_mut(&id).filter(|p| p.ready) else {
+            return Ok(());
+        };
+        let url = plain.turn(id, url, Instant::now());
+        page.restore = None;
+        page.going = page.occupied();
+        #[cfg(windows)]
+        {
+            page.asked = true;
+        }
+        page.view.load_url(url.as_str())?;
+        plain.depart(id, Instant::now());
+        self.render_page(id)
+    }
+
+    /// The site has no https. Load exactly the http address that was meant.
+    fn fall_back(&mut self, id: TabId) -> Result<bool> {
+        let Some(url) = self.proxy.plain.fall(id) else {
+            return Ok(false);
+        };
+        let Some(page) = self.pages.get_mut(&id) else {
+            return Ok(true);
+        };
+        trace("no https");
+        if !page.going {
+            if let Some(tab) = self.model.tab_mut(id) {
+                tab.url = url.as_str().into();
+            }
+        }
+        #[cfg(windows)]
+        {
+            page.asked = true;
+        }
+        page.view.load_url(url.as_str())?;
+        Ok(true)
+    }
+
+    /// Sites that never answer over https. Tells when to look again.
+    fn hurry(&mut self, now: Instant) -> Option<Instant> {
+        loop {
+            let plain = self.proxy.plain.clone();
+            let (id, until) = plain.next(|id| self.pages.contains_key(&id))?;
+            if until > now {
+                return Some(until);
+            }
+            if self.fall_back(id).is_err() {
+                eprintln!("floe: http address was not loaded");
+            }
+        }
+    }
+
     /// An address from another application, from a click on a link in one or
     /// from a second launch. Without one the window only comes forward.
     fn open(&mut self, url: Option<Url>) -> Result<()> {
         if let Some(url) = url {
-            let Some(url) = address::destination(url) else {
+            if !address::viewable(&url) {
                 return Ok(());
-            };
+            }
+            // Nobody clicks a link to see a tour. It was not had by that, so it
+            // is there again the next time floe starts.
+            if self.setup {
+                self.leave_setup();
+            }
             // A link that started floe goes ahead of the interface, like one on
             // the command line.
-            if !self.heard && !self.setup && self.pages.is_empty() {
+            if !self.heard && self.pages.is_empty() {
                 self.startup_url = Some(url.into());
                 return self.launch();
             }
-            self.model.new_tab(url.into());
+            self.tab_for(url);
         }
         // Init syncs links delivered by application:openURLs: during launch.
         // Motion and Init can arrive in either order.
@@ -2391,13 +2490,7 @@ impl Shell {
                 }
                 self.adopt(prefs)?;
                 if self.setup && done {
-                    self.setup = false;
-                    #[cfg(target_os = "macos")]
-                    let alone = self.import_alone();
-                    #[cfg(not(target_os = "macos"))]
-                    let alone = false;
-                    #[cfg(target_os = "macos")]
-                    self.leave_import();
+                    let alone = self.leave_setup();
                     // Whoever came from Settings for one screen goes back there.
                     if !alone && self.model.tab(active).is_some_and(|t| t.url == SETTINGS) {
                         self.model.new_tab(BLANK.into());
@@ -2590,7 +2683,8 @@ impl Shell {
                         Command::Forward => p.view.go_forward()?,
                         // There is no document yet that could be loaded again.
                         _ if !p.occupied() && p.ready => {
-                            if let Some(tab) = self.model.tab(active) {
+                            if let Some(tab) = self.model.tab_mut(active) {
+                                self.proxy.plain.head(active, &mut tab.url);
                                 p.view.load_url(&tab.url)?;
                             }
                         }
@@ -2626,6 +2720,9 @@ impl Shell {
                 } else {
                     active
                 };
+                let meant = terms.is_none().then(|| address::unsecured(&text)).flatten();
+                let plain = self.proxy.plain.clone();
+                let url = plain.aim(active, meant.unwrap_or(url));
                 let page = self.pages.get_mut(&active);
                 // A page that can be seen keeps its name until the next one is
                 // there. It may never come, and the engine need not say so.
@@ -2643,6 +2740,7 @@ impl Shell {
                     }
                     if p.ready {
                         p.view.load_url(url.as_str())?;
+                        plain.depart(active, Instant::now());
                     }
                 }
                 self.sync()?;
@@ -2953,7 +3051,8 @@ impl Shell {
             | Event::Page(id, _)
             | Event::Title(id, _)
             | Event::Loaded(id, _)
-            | Event::Stopped(id, _) => id,
+            | Event::Stopped(id, ..) => id,
+            Event::Plain(id, url, fresh) => return self.upgrade(id, url, fresh),
             #[cfg(windows)]
             Event::Begun(id) => id,
             #[cfg(target_os = "macos")]
@@ -3017,11 +3116,13 @@ impl Shell {
                 trace("content rules installed");
                 page.ready = true;
                 // The page that opened it has already sent it somewhere.
-                if page.opener.is_none()
-                    && page.sent.take().as_ref() != Some(&tab.url)
-                    && Url::parse(&tab.url).is_ok_and(|u| address::permitted(&u))
-                {
-                    page.view.load_url(&tab.url)?;
+                if page.opener.is_none() {
+                    self.proxy.plain.head(id, &mut tab.url);
+                    if page.sent.take().as_ref() != Some(&tab.url)
+                        && Url::parse(&tab.url).is_ok_and(|u| address::viewable(&u))
+                    {
+                        page.view.load_url(&tab.url)?;
+                    }
                 }
             }
             Event::Ready(_, false) => {
@@ -3101,7 +3202,7 @@ impl Shell {
             }
             #[cfg(windows)]
             Event::Begun(_) => page.asked = false,
-            Event::Stopped(_, unreached) if page.ready => {
+            Event::Stopped(_, unreached, no_https) if page.ready => {
                 #[cfg(windows)]
                 if page.asked {
                     return Ok(());
@@ -3110,6 +3211,20 @@ impl Shell {
                 if platform::busy(&page.view) {
                     return Ok(());
                 }
+                if no_https && self.fall_back(id)? {
+                    return Ok(());
+                }
+                // It is an error of another kind, and its page is there to be seen.
+                if self.proxy.plain.failed(id) {
+                    self.proxy.plain.done(id);
+                    self.handle(Event::Loaded(id, false))?;
+                    self.handle(Event::Loaded(id, true))?;
+                    return self.handle(Event::Stopped(id, unreached, false));
+                }
+                self.proxy.plain.done(id);
+                let Some(page) = self.pages.get_mut(&id) else {
+                    return Ok(());
+                };
                 // Most of the time it has arrived, and that is known already.
                 if unreached.is_none() && !page.going && !page.loading {
                     return Ok(());
@@ -3134,6 +3249,7 @@ impl Shell {
                     }
                 }
             }
+            Event::Loaded(..) if self.proxy.plain.failed(id) => {}
             Event::Loaded(_, finished) if page.ready => {
                 // WebKit gives a page that was written into the address of the one
                 // that wrote it. Only a document of its own has begun to load.
@@ -3142,10 +3258,14 @@ impl Shell {
                 }
                 let Some(url) = platform::shown(&page.view)
                     .and_then(|url| Url::parse(&url).ok())
-                    .filter(address::permitted)
+                    .filter(address::viewable)
                 else {
                     return Ok(());
                 };
+                #[cfg(windows)]
+                self.proxy.plain.arrived(id);
+                #[cfg(target_os = "macos")]
+                self.proxy.plain.done(id);
                 if finished {
                     // The engine is silent if two pages have the same title.
                     if let Some(title) = platform::title(&page.view) {
@@ -3303,6 +3423,7 @@ fn new_shell(
 
     let proxy = Proxy {
         shield,
+        plain: Rc::default(),
         sender,
         target: Rc::new(Cell::new(window.id())),
     };
@@ -3389,7 +3510,8 @@ fn new_shell(
         #[cfg(target_os = "macos")]
         dark: false,
         menu: None,
-        setup: !prefs.onboarded,
+        // A link comes before the tour, which is there again the next time.
+        setup: !prefs.onboarded && startup_url.is_none(),
         startup_url,
         heard: false,
         clearing: None,
@@ -3419,7 +3541,7 @@ pub fn run() -> Result<()> {
     let link = std::env::args()
         .nth(1)
         .and_then(|s| Url::parse(&s).ok())
-        .and_then(address::destination);
+        .filter(address::viewable);
     let opened = profile_recovery::open(&root, link.as_ref())
         .inspect_err(|e| trace(&format!("profile not opened: {:?}", e.kind())))?;
     let Some((opened, preflight)) = opened else {
@@ -3552,6 +3674,9 @@ pub fn run() -> Result<()> {
                 wake = wake.min(now + Duration::from_millis(16));
             }
             if let Some(next) = shell.bury(now) {
+                wake = wake.min(next);
+            }
+            if let Some(next) = shell.hurry(now) {
                 wake = wake.min(next);
             }
             #[cfg(target_os = "macos")]

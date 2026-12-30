@@ -64,6 +64,9 @@
 }
 
 /* The same shield in the address field and on the settings sheet. */
+/* Quiet, because it is the site that lacks it. Still a word and no picture. */
+#bar #insecure { flex: none; width: auto; height: 24px; padding: 0 7px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--secondary); font: 500 12px/16px var(--fu); white-space: nowrap }
+#bar #insecure[hidden] { display: none }
 #bar #shield { display: flex; width: auto; min-width: 32px; padding: 0 6px; gap: 4px; height: 28px; border-radius: 6px; font: 500 12px/16px var(--fu); font-variant-numeric: tabular-nums }
 #bar #shield[hidden] { display: none }
 #bar #shield[aria-checked=true] svg, .protection [aria-checked=true] .ic { color: var(--accent) }

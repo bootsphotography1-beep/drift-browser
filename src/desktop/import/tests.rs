@@ -159,10 +159,10 @@ fn open_regular_file_rejects_symlink_when_supported() {
 }
 
 #[test]
-fn imported_destinations_exclude_auth_returns_and_upgrade_http() {
+fn imported_destinations_exclude_auth_returns_and_keep_http() {
     assert!(Link::new("https://example.test/#access_token=fixture", "auth").is_none());
     assert_eq!(
         Link::new("http://example.test/", "example").unwrap().url,
-        "https://example.test/"
+        "http://example.test/"
     );
 }

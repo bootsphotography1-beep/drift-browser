@@ -327,6 +327,40 @@ pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
                     args.NavigationId(&mut id)?;
                     begun.set(id);
                     let _ = started.send_event(Event::Begun(tab));
+                    let mut uri = PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    let url = url::Url::parse(&take_pwstr(uri)).ok();
+                    let plain = &started.plain;
+                    let Some(url) = url else { return Ok(()) };
+                    if !plain.passes(tab, &url) {
+                        // Never send a form again, not even without what is in it.
+                        let mut form = BOOL::default();
+                        args.RequestHeaders()?
+                            .Contains(w!("Content-Type"), &mut form)?;
+                        if floe::address::viewable(&url) && !form.as_bool() {
+                            let _ = started.send_event(Event::Plain(tab, url, false));
+                        }
+                        return Ok(());
+                    }
+                    let mut redirected = BOOL::default();
+                    args.IsRedirected(&mut redirected)?;
+                    if !redirected.as_bool() {
+                        plain.left(tab, &url);
+                    }
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+        let plain = proxy.plain.clone();
+        view.webview().add_ContentLoading(
+            &webview2_com::ContentLoadingEventHandler::create(Box::new(move |_, args| {
+                let mut error = BOOL::default();
+                if let Some(args) = args {
+                    args.IsErrorPage(&mut error)?;
+                }
+                if error.as_bool() {
+                    plain.fail(tab);
                 }
                 Ok(())
             })),
@@ -338,7 +372,12 @@ pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
                     let mut id = 0;
                     args.NavigationId(&mut id)?;
                     if id == last.get() {
-                        let _ = stopped.send_event(Event::Stopped(tab, None));
+                        let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                        let mut arrived = BOOL::default();
+                        args.WebErrorStatus(&mut status)?;
+                        args.IsSuccess(&mut arrived)?;
+                        let missing = !arrived.as_bool() && no_https(status);
+                        let _ = stopped.send_event(Event::Stopped(tab, None, missing));
                     }
                 }
                 Ok(())
@@ -361,6 +400,27 @@ pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
     }
     proxy.send_event(Event::Ready(id, true)).ok();
     Ok(())
+}
+
+/// Whether a page that did not come says that there is no https. A name that is
+/// not known, or a computer that is offline, says nothing about the site.
+fn no_https(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> bool {
+    matches!(
+        status,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
+            | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+            | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
+            | COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT
+            | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE
+            | COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE
+            | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
+            | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
+            | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID
+            | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED
+            // Chromium has no status of its own for a failed handshake.
+            | COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR
+            | COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN
+    )
 }
 
 /// The address of the document that can be seen. WebView2 changes `Source` when
@@ -386,6 +446,23 @@ fn top_url(view: Option<ICoreWebView2>) -> Option<String> {
         view?.Source(&mut source).ok()?;
     }
     Some(take_pwstr(source))
+}
+
+/// Whether this cleartext request belongs to a page of a site without https: the
+/// page itself, on its way, or something in it.
+fn brings_http(
+    proxy: &Proxy,
+    uri: &str,
+    destination: Option<&str>,
+    view: Option<ICoreWebView2>,
+    args: &ICoreWebView2WebResourceRequestedEventArgs,
+) -> bool {
+    let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+    let document = unsafe { args.ResourceContext(&mut context) }.is_ok()
+        && context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
+    (document && proxy.plain.known(uri) && site(uri).as_deref() == destination)
+        || top_url(view)
+            .is_some_and(|top| top.starts_with("http://") && floe::address::plaintext_remote(&top))
 }
 
 /// Answer blocked requests of a page or popup before they leave.
@@ -470,8 +547,15 @@ pub fn block(view: &WebView, proxy: Proxy) -> Result<()> {
                 let uri = take_pwstr(uri);
                 // WebView2 supplies a canonical URI. Avoid parsing normal
                 // HTTPS traffic twice while preserving the HTTP/WS guard.
-                let plaintext =
-                    !uri.starts_with("https://") && floe::address::plaintext_remote(&uri);
+                let plaintext = !uri.starts_with("https://")
+                    && floe::address::plaintext_remote(&uri)
+                    && !brings_http(
+                        &proxy,
+                        &uri,
+                        destination.borrow().as_deref(),
+                        sender.clone(),
+                        &args,
+                    );
                 let shield = &proxy.shield;
                 let ad = !plaintext
                     && shield

@@ -22,7 +22,8 @@ fn durable(url: &mut String, title: &mut String) -> Option<()> {
     if url == BLANK || url == SETTINGS {
         return Some(());
     }
-    let parsed = address::destination(Url::parse(url).ok()?)?;
+    // An http address stays one. https is tried first again when it opens.
+    let parsed = Url::parse(url).ok().filter(address::viewable)?;
     if address::sensitive(&parsed) {
         *url = format!("{}/", parsed.origin().ascii_serialization());
         title.clear();
@@ -607,7 +608,7 @@ fn saved_credentials_are_not_replayed_or_written_to_pins() {
     let restored = decode(&serde_json::to_vec(&model).unwrap()).unwrap();
     assert_eq!(restored.tab(id).unwrap().url, "https://school.example/");
     assert!(restored.tab(id).unwrap().title.is_empty());
-    assert_eq!(restored.tab(old).unwrap().url, "https://site.test/");
+    assert_eq!(restored.tab(old).unwrap().url, "http://site.test/");
     save_to(&session, &pins, &model).unwrap();
     for file in [session, pins] {
         let data = super::local_profile()

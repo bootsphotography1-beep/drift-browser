@@ -784,10 +784,10 @@ def the_tour_keeps_the_keyboard(browser, html):
     assert app.js("tour.node.querySelector('[data-page=signin]').getAttribute('aria-label')") == "Step 5 of 5. Sign in without a password. Ask Windows Hello."
     assert app.js("tour.node.matches('[role=dialog][aria-modal=true]')")
     stops = []
-    for _ in range(4):
+    for _ in range(5):
         app.page.keyboard.press("Tab")
-        stops.append(app.js("document.activeElement.className.split(' ').pop()"))
-    assert stops == ["back", "next", "play", "back"], stops
+        stops.append(app.js("document.activeElement.className.split(' ').pop() || document.activeElement.ariaLabel"))
+    assert stops == ["back", "next", "Search or enter address", "play", "back"], stops
     assert app.js("getComputedStyle(document.activeElement).outlineStyle") == "solid", "the keyboard can be seen"
     app.js("tour.node.querySelector('.play').focus()")
     app.page.keyboard.press("Enter")
@@ -1052,6 +1052,80 @@ def the_stroke_is_painted_and_follows_the_answers(browser, html):
     app.close()
 
 
+FIELD = "tour.node.querySelector('.ask input')"
+
+
+def an_address_can_be_typed_from_the_first_moment(browser, html):
+    # It can be seen and pressed in every window, and lies on nothing else.
+    for os in (state, mac):
+        for width, height in ((1220, 800), (800, 700), (460, 820), (420, 640), (420, 320), (360, 480)):
+            app = begin_tour(browser, html, os(setup=True, spaces=FRESH, prefs={"onboarded": False}), width=width, height=height)
+            x, y, w, h = app.js(WHERE + "('.ask')")
+            assert w >= 150 and h >= 28 and x >= (84 if os is mac else 12) and x + w <= width - (12 if os is mac else 140), (width, height, x, y, w, h)
+            assert app.js(f"document.activeElement === {FIELD}"), "the caret is in it"
+            for page in range(5):
+                if page:
+                    turn(app, page)
+                assert app.js("([x, y]) => document.elementFromPoint(x, y)?.closest('.ask') !== null", [x + w // 2, y + h // 2])
+                for part in (".pg:not([inert]) h1", ".stand.on .mini"):
+                    under = app.js("s => { const n = tour.node.querySelector(s), r = n?.checkVisibility() && n.getBoundingClientRect(); return r ? r.top : 9999 }", part)
+                    assert under >= y + h, (width, height, page, part, under, y + h)
+            app.close()
+    # Without a press, before anything else: it opens, and the tour is over.
+    app = begin_tour(browser, html)
+    app.page.keyboard.type("neverssl.com/a?b")
+    assert app.js("getComputedStyle(tour.node.querySelector('.next kbd')).visibility") == "hidden", "Enter does something else now"
+    app.page.keyboard.press("Enter")
+    order = app.js("calls.filter(c => c.preferences || c.go).map(c => c.go || c.preferences.onboarded)")
+    assert order == [True, "neverssl.com/a?b"], order
+    assert sent(app, "seedContainers") == []
+    app.page.keyboard.press("Enter")
+    assert len(sent(app, "go")) == 1, "once"
+    app.js("floeCurve.rate = 1")
+    app.render(state([tab(1, url="https://neverssl.com/a?b") | {"loading": True}]))
+    app.until("!document.querySelector('#tour')", 2)
+    assert app.js("!$('bar').inert && address.value === 'https://neverssl.com/a?b'")
+    app.close()
+    # Nothing typed: Enter begins the tour, as the button says.
+    app = begin_tour(browser, html)
+    app.page.keyboard.press("Enter")
+    app.until("tour.page === 'import' && tour.resting")
+    assert sent(app, "go") == [] and app.js(f"document.activeElement !== {FIELD}")
+    # Later on a letter finds it, and so does the shortcut.
+    app.page.keyboard.type("floe")
+    assert app.js(f"document.activeElement === {FIELD} && {FIELD}.value === 'floe'")
+    app.js("tour.node.querySelector('.back').focus()")
+    app.js("window.openBar('url')")
+    assert app.js(f"document.activeElement === {FIELD} && {FIELD}.selectionEnd === 4")
+    # What cannot be opened is said, and the browser is there to try again.
+    app.page.keyboard.press("Enter")
+    app.render(state())
+    app.js("window.invalidAddress()")
+    assert app.js("$('message').textContent.includes('can’t be opened')") and app.js("address.value") == "floe"
+    app.close()
+    # The one screen that belongs to Settings has the address bar right behind it.
+    app = begin_tour(browser, html, mac(setup=True, safari=safari_state(alone=True), prefs={"onboarded": True}))
+    assert app.js("!tour.node.querySelector('.ask')")
+    app.js("window.openBar('url')")
+    app.close()
+
+
+def a_site_without_https_is_called_that(browser, html):
+    app = Chrome(browser, html, state([tab(1, url="https://safe.test/")]))
+    seen = "!$('insecure').hidden && $('insecure').checkVisibility()"
+    assert not app.js(seen)
+    for url, plain in (("http://old.test/", True), ("http://localhost.old.test/", True), ("http://localhost:8000/", False), ("http://127.0.0.1/", False),
+                       ("http://[::1]:80/", False), ("about:blank", False), ("https://http.test/", False), ("http://192.168.0.1/", True)):
+        app.render(state([tab(1, url=url)]))
+        assert bool(app.js(seen)) == plain, url
+    assert app.js("$('insecure').innerText") == "Not secure"
+    x, y, w, h = app.js("(() => { const r = $('insecure').getBoundingClientRect(), a = address.getBoundingClientRect(); return [r.x, r.width, a.right, a.width] })()")
+    assert y > 40 and x >= w and h > 60, (x, y, w, h)
+    app.js("$('insecure').click()")
+    assert "no secure connection" in app.js("$('message').textContent")
+    app.close()
+
+
 def the_tour_is_calm_and_does_without_a_painting(browser, html):
     app = Chrome(browser, html)
     app.page.emulate_media(reduced_motion="reduce")
@@ -1086,6 +1160,7 @@ def windows_never_hears_of_safari(browser, html):
 
 TESTS = [saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
          windows_never_hears_of_safari, the_frame_of_the_tour_never_moves, the_tour_is_left_with_what_was_picked, the_tour_gets_over_a_change_of_mind, a_long_list_of_browsers_fits_in_a_low_window, the_tour_keeps_the_keyboard,
+         an_address_can_be_typed_from_the_first_moment, a_site_without_https_is_called_that,
          safari_comes_over_with_one_button, the_one_screen_that_explains_the_switch, floe_goes_on_after_it_was_opened_again, settings_import_again, the_stroke_is_painted_and_follows_the_answers, the_tour_is_calm_and_does_without_a_painting, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,
          a_dragged_tab_lands_where_it_always_did, of_two_places_in_one_spot_the_first_is_taken,
          dragging_keeps_up_with_the_pointer, every_row_of_a_long_menu_can_be_read,

@@ -256,6 +256,16 @@ keeps its own address, and a website cannot put another site's address above
 its own content by starting a load that never ends. Versions before
 2026-12-29 did not do this in every case, so update if you built floe earlier.
 
+**"Not secure" means the page came over plain HTTP.** floe asks every site
+for HTTPS first. Only if the site has none does it open the `http://`
+address, and only the exact one that was asked for. Anyone on the network
+can then read or change that page, and somebody who can block HTTPS on
+the network can cause it, as in other browsers. An address typed with
+`https://` never falls back. floe does not save or fill passwords on such
+a page, and HTTPS pages still load nothing over HTTP.
+<!-- Sources: src/address.rs (secured, unsecured); src/desktop/plain.rs;
+     src/filter.rs (webkit_policy); tests/plain_http.py. -->
+
 ## Telemetry and floe's own network traffic
 
 This section is deliberately narrower than "floe sends nothing at all."

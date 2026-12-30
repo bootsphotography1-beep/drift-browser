@@ -633,7 +633,7 @@ def setup(exe, url):
             assert not j("tour.node.matches('.plain')"), "the painting is there"
             drawn = faces(app, "#say-welcome")
             assert drawn and all(x.startswith("Junicode") for x in drawn), drawn
-            assert j("$('panes').inert && document.activeElement.matches('#tour .next')")
+            assert j("$('panes').inert && document.activeElement.matches('#tour .ask input')")
             before = art(app)
             click(app, "#tour .next")
             app.check("tour.page==='import' && tour.resting")
@@ -700,6 +700,26 @@ def setup(exe, url):
             assert j("state.spaces.length===2 && state.prefs.appearance==='dark'")
             print("PASS the tour again, with reduced motion, and nothing changed")
             assert not app.errors, app.errors[:1]
+        finally:
+            app.cleanup()
+
+    # The very first launch, for somebody who only wants to go somewhere.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        app = App(exe, Path(folder), None, setup=True)
+        try:
+            app.attach()
+            app.look()
+            app.check("tour.node && document.activeElement.matches('#tour .ask input')")
+            early = app.js("tour.node.getAnimations({subtree:true}).length > 0 || !tour.resting")
+            app.rpc("Input.insertText", text=url)
+            start = time.perf_counter()
+            key(app, "Enter", 13, "\r")
+            app.check(f"!state.setup && !document.querySelector('#tour') && active().url==={json.dumps(url)} && !active().loading")
+            took = 1000 * (time.perf_counter() - start)
+            assert early and took < 4000, (early, took)
+            assert app.js("state.spaces.length===1 && state.prefs.onboarded && address.value===active().url")
+            assert not app.errors, app.errors[:1]
+            print("PASS an address typed while the tour still paints itself opens at once: ms", round(took))
         finally:
             app.cleanup()
 

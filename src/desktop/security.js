@@ -14,10 +14,10 @@ const security = (() => {
         ["lock", "Websites are kept out", "A page cannot run floe’s own commands, or read your settings, history or list of downloads."],
       ]],
     ["floe", 10000, "Ads and trackers stop here",
-      "With the blocker on, floe stops matching third-party requests before they leave your device. The page request continues over HTTPS.",
+      "With the blocker on, floe stops matching third-party requests before they leave your device. The page request goes over HTTPS wherever the site has it.",
       [
         ["shield-check", "Checked on your device", "The list comes with floe. No lookups or list downloads. Use the shield in the address bar to pause blocking for one site."],
-        ["lock", "HTTPS by default", "Plain HTTP is upgraded or refused, except on this computer. The web engine checks site certificates."],
+        ["lock", "HTTPS first", "The web engine checks site certificates. A site that has no HTTPS opens without it, and the address bar says “Not secure”."],
         ["check", "Referrers between sites", "By default, another site can see which site sent you, without the page path or search terms. Pages can set their own policy."],
       ]],
     ["Encrypted", 11000, "It crosses the network, encrypted",

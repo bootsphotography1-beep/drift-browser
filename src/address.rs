@@ -9,6 +9,42 @@ pub fn permitted(url: &Url) -> bool {
         && url.password().is_none()
 }
 
+/// Whether a tab may show `url` at all, a site without https included. What
+/// carries secrets or trust (passwords, Safari, icons) asks `permitted` instead.
+pub fn viewable(url: &Url) -> bool {
+    permitted(url)
+        || (url.scheme() == "http"
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none())
+}
+
+/// The same address over https, to try first. None if it is not plain http, or
+/// on this computer.
+pub fn secured(url: &Url) -> Option<Url> {
+    if permitted(url) || !viewable(url) {
+        return None;
+    }
+    let mut url = url.clone();
+    url.set_scheme("https").ok()?;
+    Some(url)
+}
+
+/// The http address that somebody meant, if https turns out to be missing there.
+/// They typed `http://`, or no scheme at all. After an explicit `https://` or a
+/// search there is none, and nor is there for a secret in a bare address.
+pub fn unsecured(input: &str) -> Option<Url> {
+    let text = input.trim();
+    let bare = !text.contains("://");
+    let url = if bare {
+        resolve_input(text, Search::default()).filter(|(_, terms)| terms.is_none())?;
+        Url::parse(&format!("http://{text}")).ok()?
+    } else {
+        Url::parse(text).ok()?
+    };
+    (secured(&url).is_some() && !(bare && sensitive(&url))).then_some(url)
+}
+
 fn loopback(url: &Url) -> bool {
     matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
 }
@@ -30,8 +66,8 @@ pub fn embeddable(url: &str) -> bool {
     }
 }
 
-/// Upgrade only destinations supplied directly to floe. Engine requests (including
-/// POSTs and redirects) are refused in place, never replayed by the host.
+/// Upgrade only destinations supplied directly to floe. `desktop/plain.rs` decides
+/// when the http address behind it may be loaded after all.
 pub fn destination(mut url: Url) -> Option<Url> {
     if url.scheme() == "http" && !loopback(&url) {
         url.set_scheme("https").ok()?;
@@ -261,6 +297,81 @@ mod tests {
             "https://example.org/",
         ] {
             assert!(!plaintext_remote(ok));
+        }
+    }
+
+    #[test]
+    fn the_http_address_is_kept_exactly_as_it_was_given() {
+        for (input, http, https) in [
+            (
+                "http://example.test/a%20b?q=1&r=#part",
+                "http://example.test/a%20b?q=1&r=#part",
+                "https://example.test/a%20b?q=1&r=#part",
+            ),
+            (
+                " HTTP://Example.test ",
+                "http://example.test/",
+                "https://example.test/",
+            ),
+            (
+                "example.test/docs",
+                "http://example.test/docs",
+                "https://example.test/docs",
+            ),
+            (
+                "http://example.test:8080/",
+                "http://example.test:8080/",
+                "https://example.test:8080/",
+            ),
+            (
+                "http://192.168.0.1/",
+                "http://192.168.0.1/",
+                "https://192.168.0.1/",
+            ),
+        ] {
+            let url = unsecured(input).unwrap();
+            assert_eq!(url.as_str(), http);
+            assert_eq!(secured(&url).unwrap().as_str(), https);
+            assert_eq!(resolve(input).unwrap().as_str(), https);
+        }
+    }
+
+    #[test]
+    fn only_addresses_without_https_in_them_may_go_without() {
+        for input in [
+            "https://example.test/",
+            "HTTPS://example.test/",
+            "two words",
+            "http://localhost:8000/",
+            "127.0.0.1:8000",
+            "http://user:secret@example.test/",
+            "example.test/reset?token=private",
+            "ftp://example.test/",
+            "javascript:alert(1)",
+            "//example.test/",
+            "user@example.test",
+            "",
+        ] {
+            assert!(unsecured(input).is_none(), "{input}");
+        }
+    }
+
+    #[test]
+    fn a_page_without_https_can_be_seen_but_is_not_trusted() {
+        let plain = Url::parse("http://example.test/login").unwrap();
+        assert!(viewable(&plain));
+        assert!(!permitted(&plain));
+        assert!(handoff(&plain).is_none());
+        assert!(!embeddable(plain.as_str()));
+        for text in [
+            "http://user@example.test/",
+            "ftp://example.test/",
+            "file:///tmp/a.html",
+            "data:text/html,x",
+            "about:blank",
+            "javascript:alert(1)",
+        ] {
+            assert!(!viewable(&Url::parse(text).unwrap()), "{text}");
         }
     }
 

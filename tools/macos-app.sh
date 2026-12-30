@@ -56,6 +56,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
             <string>public.html</string><string>public.xhtml</string><string>public.url</string>
         </array>
     </dict></array>
+    <key>NSAppTransportSecurity</key><dict>
+        <!-- Pages only, for sites that have no https. floe itself never uses http. -->
+        <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
+    </dict>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

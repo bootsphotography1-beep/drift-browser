@@ -64,6 +64,13 @@ function rest() {
   if (address.value !== text) address.value = text;
 }
 
+/* A site without https. While the next page is on its way, this one is still there. */
+function insecure() {
+  const { url } = active();
+  $("insecure").hidden = !url.startsWith("http://") || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(url);
+}
+$("insecure").onclick = () => notice("This site has no secure connection. Others on the network can read and change what you see and type here.", 8000);
+
 const noted = floeCurve.make(
   0,
   (o) =>
@@ -105,6 +112,7 @@ function shake(node) {
 }
 window.invalidAddress = () => {
   notice("That address can’t be opened. Try another, or a few words to search for.");
+  if (state?.setup) return tour.address();
   const form = views.find((v) => v.id === state.active && v.kind === "start")?.page.querySelector("form"),
     typed = form?.querySelector("input");
   if (typed?.value.trim()) {
@@ -542,6 +550,7 @@ window.typed = (typed, enter) => {
   if (floating && mode === "commands") fill(address, typed + address.value, enter);
 };
 window.openBar = (kind) => {
+  if (!floating && state?.setup) return tour.address();
   if (!floating && !TOP() && railMode !== "wide") {
     hovering = true;
     updateWidth();
@@ -760,6 +769,7 @@ window.pageChanged = (workspace, tab, shield) => {
   if (tab.id === state.active) {
     if (!mode && !editor) rest();
     passkeyUI.update();
+    insecure();
     if ("early" in root.dataset && !tab.fresh) appear();
   }
   const cell = cells.get(tab.id);
@@ -824,6 +834,7 @@ window.render = (next) => {
     return;
   }
   passkeyUI.update();
+  insecure();
   security.update(state.shield);
   state.slots = placesIn(state.shape, state.panes.length);
   maximized(state.maximized);

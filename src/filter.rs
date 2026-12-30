@@ -238,12 +238,21 @@ impl Filter {
         // loopback hosts can cancel the cleartext block.
         // WebKit content blockers support a subset of regex syntax without
         // alternation. Emit separate expressions for the schemes and hosts.
+        // A page of a site without https brings its own files the same way.
+        // `desktop/plain.rs` decides which page that may be. Every other one,
+        // also one on this computer, gets nothing in cleartext.
+        let here = ["localhost", r"127\.0\.0\.1", r"\[::1\]"];
+        let local = here.map(|host| format!("^http://{host}(:[0-9]+)?/"));
         for scheme in ["http", "ws"] {
             output.push(json!({
-                "trigger": {"url-filter": format!("^{scheme}://")},
+                "trigger": {"url-filter": format!("^{scheme}://"), "unless-top-url": ["^http://"]},
                 "action": {"type": "block"}
             }));
-            for host in ["localhost", r"127\.0\.0\.1", r"\[::1\]"] {
+            output.push(json!({
+                "trigger": {"url-filter": format!("^{scheme}://"), "if-top-url": local},
+                "action": {"type": "block"}
+            }));
+            for host in here {
                 output.push(json!({
                     "trigger": {"url-filter": format!("^{scheme}://{host}(:[0-9]+)?/")},
                     "action": {"type": "ignore-previous-rules"}
@@ -435,15 +444,21 @@ mod tests {
         let ads_pattern = webkit_pattern("ads.example.net");
         let allowed_pattern = webkit_pattern("allowed.example.com");
 
-        assert_eq!(rules.len(), 13);
-        assert_eq!(rules[9]["trigger"]["url-filter"], "^ws://");
+        assert_eq!(rules.len(), 15);
+        assert_eq!(rules[10]["trigger"]["url-filter"], "^ws://");
         assert!(rules
             .iter()
             .all(|r| !r["trigger"]["url-filter"].as_str().unwrap().contains('|')));
         assert_eq!(rules[5]["action"]["type"], "block");
         assert_eq!(rules[5]["trigger"]["url-filter"], "^http://");
-        assert_eq!(rules[6]["action"]["type"], "ignore-previous-rules");
-        assert!(rules[6]["trigger"]["url-filter"]
+        assert_eq!(rules[5]["trigger"]["unless-top-url"], json!(["^http://"]));
+        assert_eq!(rules[6]["action"]["type"], "block");
+        assert_eq!(
+            rules[6]["trigger"]["if-top-url"].as_array().unwrap().len(),
+            3
+        );
+        assert_eq!(rules[7]["action"]["type"], "ignore-previous-rules");
+        assert!(rules[7]["trigger"]["url-filter"]
             .as_str()
             .unwrap()
             .ends_with("(:[0-9]+)?/"));
@@ -632,16 +647,16 @@ mod tests {
         };
         let active = rules(&policy);
         assert_eq!(active[0]["trigger"]["load-type"], json!(["third-party"]));
-        assert_eq!(active[active.len() - 10]["action"]["selector"], SLOTS);
-        assert!(active[active.len() - 9]["trigger"]["if-top-url"]
+        assert_eq!(active[active.len() - 12]["action"]["selector"], SLOTS);
+        assert!(active[active.len() - 11]["trigger"]["if-top-url"]
             .as_array()
             .unwrap()
             .iter()
             .any(|p| p.as_str().unwrap().contains("news\\.example")));
         policy.enabled = false;
         let off = rules(&policy);
-        assert_eq!(&active[active.len() - 8..], off);
+        assert_eq!(&active[active.len() - 10..], off);
         assert_eq!(off[0]["trigger"]["url-filter"], "^http://");
-        assert_eq!(off[4]["trigger"]["url-filter"], "^ws://");
+        assert_eq!(off[5]["trigger"]["url-filter"], "^ws://");
     }
 }

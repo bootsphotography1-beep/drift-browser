@@ -417,6 +417,7 @@ impl Tour {
                     shell.handle(event).unwrap();
                 }
                 shell.show_offer(Instant::now());
+                shell.hurry(Instant::now());
                 was = was || done(shell);
                 if was || Instant::now() >= end {
                     *flow = ControlFlow::Exit;
@@ -460,7 +461,10 @@ impl Tour {
         self.run(0.3, |_| false);
         let mut real = String::new();
         for _ in 0..4 {
-            real = self.script("document.body?.innerText || ''");
+            real = self
+                .script("document.body?.innerText || ''")
+                .replace("\\/", "/")
+                .replace("\\n", "");
             if real.trim_matches('"').trim() == text {
                 break;
             }
@@ -1312,38 +1316,147 @@ fn offers(tour: &mut Tour, other: &str) {
     platform::HANDED.with_borrow_mut(Vec::clear);
 }
 
-pub fn navigation() {
+/// The real shell, started for a link in a disposable home.
+fn started_for(link: &str, onboarded: bool) -> Tour {
     keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
-    let args: Vec<String> = std::env::args().skip(2).collect();
-    let [site, other, dead] = &args[..] else {
-        panic!("run tests/navigation.py")
-    };
     let events = EventLoopBuilder::<Message>::with_user_event().build();
     NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
         .setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     let shield = Rc::new(shield::Shield::default());
     platform::prepare_rules(&shield).unwrap();
     let prefs = Preferences {
-        onboarded: true,
+        onboarded,
         ..Default::default()
     };
-    let home = format!("{site}/a");
     let mut shell = new_shell(
         &events,
         events.create_proxy(),
         shield,
         Browser::first_run(),
         prefs,
-        Some(home.clone()),
+        Some(link.into()),
     )
     .unwrap();
     shell.motion = Some(true); // keep the test window off screen
     shell.launch().unwrap();
-    let mut tour = Tour {
+    Tour {
         events,
         shell,
         failed: 0,
+    }
+}
+
+/// Sites without https, for tests/plain_http.py.
+pub fn plain_http() {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let [talk, reset, mute, cert, _files, link, form, tab, away] = &args[..] else {
+        panic!("run tests/plain_http.py")
     };
+    let start = format!("{talk}/a%20b?q=1&r=#part");
+    let mut tour = started_for(&start, false);
+    let opens = |tour: &mut Tour, name: &str, url: &str, path: &str| {
+        // The site that never answers is given up after some seconds.
+        tour.run(7., |shell| {
+            let tab = shell.model.tab(shell.model.current().active).unwrap();
+            tab.url == url && tab.title == "Old and more"
+        });
+        tour.expect(name, url, "Old and more", &format!("OLD {path}"), false);
+    };
+    opens(
+        &mut tour,
+        "the first launch, for a site that has no https",
+        &start,
+        "/a%20b?q=1&r=",
+    );
+    assert!(!tour.shell.setup && !tour.shell.prefs.onboarded);
+    let bare = cert.trim_start_matches("http://");
+    for (name, go, url, path) in [
+        (
+            "the site is known now",
+            format!("{talk}/again"),
+            format!("{talk}/again"),
+            "/again",
+        ),
+        (
+            "https is broken off",
+            reset.clone(),
+            format!("{reset}/"),
+            "/",
+        ),
+        (
+            "https is never answered",
+            mute.clone(),
+            format!("{mute}/"),
+            "/",
+        ),
+        (
+            "a certificate for another site, address without a scheme",
+            format!("{bare}/typed"),
+            format!("{cert}/typed"),
+            "/typed",
+        ),
+    ] {
+        tour.go(&go);
+        opens(&mut tour, name, &url, path);
+    }
+    // Whoever asks for https gets that or nothing.
+    for (name, go) in [
+        ("an https address stays one", format!("https://{bare}/safe")),
+        (
+            "a name that is not known says nothing about https",
+            "http://nobody.invalid/".into(),
+        ),
+    ] {
+        tour.go(&go);
+        tour.run(2., |_| false);
+        opens(&mut tour, name, &format!("{cert}/typed"), "/typed");
+    }
+    tour.script(&format!(
+        "document.body.insertAdjacentHTML('beforeend',\"<form method=post action='{form}/sent'><input name=secret value=private></form>\");document.forms[0].submit();1"
+    ));
+    tour.run(1.5, |_| false);
+    opens(
+        &mut tour,
+        "a form is not sent to a site that was never asked for https",
+        &format!("{cert}/typed"),
+        "/typed",
+    );
+    tour.script(&format!("location.href='{link}/linked';1"));
+    opens(
+        &mut tour,
+        "a page that goes to one of them",
+        &format!("{link}/linked"),
+        "/linked",
+    );
+    let count = tour.shell.model.current().tabs.len();
+    tour.script(&format!(
+        "const b=document.createElement('a');b.href='{tab}/tab';b.target='_blank';document.body.append(b);b.click();1"
+    ));
+    opens(
+        &mut tour,
+        "a link that opens a tab",
+        &format!("{tab}/tab"),
+        "/tab",
+    );
+    assert_eq!(tour.shell.model.current().tabs.len(), count + 1);
+    tour.go(&format!("{away}/away"));
+    opens(
+        &mut tour,
+        "a redirect between two of them",
+        &format!("{link}/end"),
+        "/end",
+    );
+    assert_eq!(tour.failed, 0, "a page did not come");
+}
+
+/// The real shell, driven by tests/navigation.py in a disposable home.
+pub fn navigation() {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let [site, other, dead] = &args[..] else {
+        panic!("run tests/navigation.py")
+    };
+    let home = format!("{site}/a");
+    let mut tour = started_for(&home, true);
     let a = |tour: &mut Tour, name: &str, loading| {
         tour.expect(name, &home, "Page A", "PAGE A", loading);
     };
@@ -1455,6 +1568,7 @@ impl Stage {
         unsafe { window.setReleasedWhenClosed(false) };
         let route = Proxy {
             shield: Rc::default(),
+            plain: Rc::default(),
             sender: events.create_proxy(),
             // Nothing in here looks for a window by its id.
             target: Rc::new(Cell::new(unsafe { WindowId::dummy() })),

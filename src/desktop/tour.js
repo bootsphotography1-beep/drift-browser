@@ -45,6 +45,7 @@ const tour = (() => {
     at = 0,
     shown = false,
     going = false,
+    bound = false, // for an address, so the painting does not keep the page waiting
     open = false, // what lies under the painting can be seen, or is about to be
     turning = 0,
     leave = null, // takes the painting away at once, while it is still coming apart
@@ -292,6 +293,8 @@ const tour = (() => {
     }`;
 
   const one = (s) => node.querySelector(s);
+  // The address field over the painting. It is there from the first frame to the last.
+  const field = () => node?.querySelector(".ask input");
   const page = (id) => pages[PAGES.findIndex((p) => p.id === id)];
   const on = (id) => PAGES[at]?.id === id;
 
@@ -300,6 +303,11 @@ const tour = (() => {
     node = el(`<div id="tour" role="dialog" aria-modal="true" aria-label="${alone() ? "Import from Safari" : "Welcome to floe"}" aria-describedby="${alone() ? "tells-allow" : "about-floe"}" tabindex="-1">
       <canvas aria-hidden="true"></canvas><svg class="streak" aria-hidden="true" viewBox="0 0 100 20" preserveAspectRatio="none"><path d="M0 11C20 6 34 13 52 10S82 7 100 11L100 13C80 10 66 14 50 13S18 11 0 14Z"/></svg>
       <div class="hold"></div>
+      ${
+        alone()
+          ? ""
+          : `<form class="ask">${glyph("search").outerHTML}<input aria-label="Search or enter address" placeholder="Search or enter address" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"><svg class="wet" aria-hidden="true" viewBox="1 3 28 8" preserveAspectRatio="none"><path d="${DASH}"/></svg></form>`
+      }
       <div class="col">${PAGES.map(
         (p) => `<section class="pg" data-page="${p.id}" role="group"${p.tells && WALK.includes(p.id) ? ` aria-describedby="tells-${p.id}" tabindex="-1"` : ""}>${say(p.id, ...p.say)}<div class="pick">${p.pick()}</div></section>`,
       ).join("")}
@@ -311,6 +319,12 @@ const tour = (() => {
     col = one(".col");
     pages = [...node.querySelectorAll(".pg")];
     one(".hold").onmousedown = $("top-drag").onmousedown;
+    if (field()) {
+      one(".ask").onsubmit = (e) => (e.preventDefault(), visit());
+      field().oninput = field().onblur = () => node?.classList.toggle("asking", document.activeElement === field() && !!field().value.trim());
+      // The strip around the words belongs to them.
+      one(".ask").onmousedown = (e) => e.target !== field() && (e.preventDefault(), field().focus());
+    }
     one(".back").onclick = back;
     one(".next").onclick = forward;
     const own = canvas; // a tour that is over hears of its context later
@@ -336,6 +350,10 @@ const tour = (() => {
         return peek(false);
       }
       if (e.key === "Tab") return trap(e);
+      if (e.target === field()) {
+        // Without an address, Enter begins the tour as it says on the button.
+        if (e.key === "Enter" && field().value.trim()) return;
+      } else if (e.key.length === 1 && e.key !== " " && demo !== "sheet") field()?.focus({ preventScroll: true });
       // Enter goes on from an answer. On any other button it presses that.
       if (e.key === "Enter" && (!e.target.closest("button") || e.target.closest(".rows"))) {
         e.preventDefault();
@@ -906,7 +924,7 @@ const tour = (() => {
     if (!node) build();
     document.body.append(node);
     shown = true;
-    going = open = false;
+    going = open = bound = false;
     // macOS closed floe to turn the switch on. They are where they were.
     walk = state.safari?.waits ? "waiting" : "";
     at = Math.max(0, walk ? PAGES.findIndex((p) => p.id === "allow") : 0);
@@ -949,12 +967,28 @@ const tour = (() => {
     // A typeface that arrives late would drop into the middle of the first line.
     const mine = node;
     col.style.opacity = 0;
-    (first(pages[at]) || one(".next")).focus({ preventScroll: true });
+    ((!at && field()) || first(pages[at]) || one(".next")).focus({ preventScroll: true });
     typefaces().then(() => {
       if (node !== mine) return;
       col.style.opacity = "";
       col.animate({ opacity: [0, 1] }, reduced() ? FADE : { duration: 700, delay: 350, easing: floeCurve.CSS, fill: "backwards" });
     });
+  }
+  // For Ctrl or Cmd+L, which means the same here as everywhere.
+  function address() {
+    if (going || demo === "sheet" || !field()) return;
+    peek(false);
+    field().focus({ preventScroll: true });
+    field().select();
+  }
+  // An address ends the tour at once, as "Skip the tour" does, and goes there.
+  function visit() {
+    const to = field().value.trim();
+    if (going || !shown || !to) return;
+    tried = to;
+    bound = true;
+    finish(true);
+    send({ go: to });
   }
   // The containers that were picked are there from now on.
   function keepSides() {
@@ -1003,7 +1037,7 @@ const tour = (() => {
       canvas_ = canvas,
       painting = art,
       // A page that was open is back at once, and nothing can lie over it.
-      whole = art && !reduced() && going && active().url === "about:blank";
+      whole = art && !reduced() && going && !bound && active().url === "about:blank";
     old.inert = true;
     if (old.contains(document.activeElement)) document.activeElement.blur();
     const away = (leave = () => {
@@ -1028,7 +1062,7 @@ const tour = (() => {
     old.classList.add("leaving");
     steady().then(() => {
       if (leave !== away) return;
-      for (const n of old.querySelectorAll(".col,.stand,.hold")) n.animate({ opacity: 0 }, { duration: 300, easing: floeCurve.CSS, fill: "forwards" });
+      for (const n of old.querySelectorAll(".col,.stand,.hold,.ask")) n.animate({ opacity: 0 }, { duration: 300, easing: floeCurve.CSS, fill: "forwards" });
       gone.to(1, PARTING).then(away);
     });
   }
@@ -1040,6 +1074,7 @@ const tour = (() => {
   return {
     show,
     hide,
+    address,
     turn,
     light,
     safari,

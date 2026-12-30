@@ -468,6 +468,7 @@ mod native {
 mod native {
     use super::*;
     use block2::{DynBlock, RcBlock};
+    use floe::address;
     use objc2::{
         define_class, msg_send,
         rc::Retained,
@@ -481,7 +482,7 @@ mod native {
     };
     use objc2_web_kit::{
         WKDownload, WKDownloadDelegate, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-        WKNavigationDelegate, WKNavigationResponse, WKWebView,
+        WKNavigationDelegate, WKNavigationResponse, WKNavigationType, WKWebView,
     };
     use std::{cell::Cell, rc::Weak};
     use wry::WebViewExtMacOS;
@@ -575,8 +576,11 @@ mod native {
                 action: &WKNavigationAction,
                 answer: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
             ) {
-                if embeds(action) {
+                if embeds(view, action) {
                     return answer.call((WKNavigationActionPolicy::Allow,));
+                }
+                if !self.passes(action) {
+                    return answer.call((WKNavigationActionPolicy::Cancel,));
                 }
                 unsafe {
                     self.ivars()
@@ -622,25 +626,82 @@ mod native {
 
     /// Whether this only fills a frame inside a page, with something it may show.
     /// Without a frame it is a window of its own.
-    fn embeds(action: &WKNavigationAction) -> bool {
-        let (inside, file, url) = unsafe {
+    fn embeds(view: &WKWebView, action: &WKNavigationAction) -> bool {
+        let (inside, file, url, top) = unsafe {
             (
                 action.targetFrame().is_some_and(|f| !f.isMainFrame()),
                 action.shouldPerformDownload(),
-                action.request().URL().and_then(|url| url.absoluteString()),
+                text(action.request().URL()),
+                view.URL(),
             )
         };
+        // A page of a site without https brings its own the same way.
+        let plain = |url: &str| url.starts_with("http://") && address::plaintext_remote(url);
         inside
             && !file
-            && url.is_some_and(|url| super::super::address::embeddable(&url.to_string()))
+            && url.is_some_and(|url| {
+                address::embeddable(&url)
+                    || (plain(&url) && text(top).is_some_and(|top| plain(&top)))
+            })
+    }
+
+    fn text(url: Option<Retained<NSURL>>) -> Option<String> {
+        Some(url?.absoluteString()?.to_string())
+    }
+
+    /// Whether a page that did not come says that there is no https. A name that
+    /// is not known, or a computer that is offline, says nothing about the site.
+    fn no_https(error: &NSError) -> bool {
+        error.domain().to_string() == "NSURLErrorDomain"
+            && matches!(
+                error.code(),
+                // Too late, refused, broken off, no answer that makes sense.
+                -1001 | -1004 | -1005 | -1011
+                // The handshake failed, or the certificate is not for this site.
+                | -1206..=-1200
+            )
     }
 
     impl Gate {
         fn stopped(&self, error: &NSError) {
             let me = self.ivars();
             if me.from.popup.is_none() {
-                let _ = (me.proxy).send_event(Event::Stopped(me.from.tab, unreached(error)));
+                let stopped = Event::Stopped(me.from.tab, unreached(error), no_https(error));
+                let _ = me.proxy.send_event(stopped);
             }
+        }
+
+        /// False for the http address of a site that has not been asked for https
+        /// yet. The shell does that then. wry decides on every other address.
+        fn passes(&self, action: &WKNavigationAction) -> bool {
+            let me = self.ivars();
+            let (frame, request, kind) = unsafe {
+                (
+                    action.targetFrame(),
+                    action.request(),
+                    action.navigationType(),
+                )
+            };
+            let main = (frame.as_ref()).is_some_and(|frame| unsafe { frame.isMainFrame() });
+            let tab = main && me.from.popup.is_none();
+            let Some(url) = text(request.URL()).and_then(|url| url::Url::parse(&url).ok()) else {
+                return true;
+            };
+            if address::secured(&url).is_none() {
+                if tab && kind != WKNavigationType::Other {
+                    me.proxy.plain.left(me.from.tab, &url);
+                }
+                return true;
+            }
+            if tab && me.proxy.plain.passes(me.from.tab, &url) {
+                return true;
+            }
+            // Never send a form again, not even without what is in it.
+            let form = (request.HTTPMethod()).is_some_and(|m| m.to_string() != "GET");
+            if !form && (tab || frame.is_none()) {
+                let _ = (me.proxy).send_event(Event::Plain(me.from.tab, url, frame.is_none()));
+            }
+            false
         }
 
         fn take(&self, download: &WKDownload) {

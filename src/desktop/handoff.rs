@@ -76,7 +76,7 @@ fn receive(stream: &mut impl Read) -> Option<Option<Url>> {
         return Some(None);
     }
     let url = Url::parse(std::str::from_utf8(&text).ok()?).ok()?;
-    address::destination(url).map(Some)
+    address::viewable(&url).then_some(Some(url))
 }
 
 /// A socket in the profile folder that only its owner can use.

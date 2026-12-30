@@ -65,7 +65,7 @@ fn page_url(value: &str) -> bool {
     };
     // A submitted search already has its own entry. Don't rank its results
     // page above the original terms or offer a stale engine-specific link.
-    address::permitted(&url)
+    address::viewable(&url)
         && !address::sensitive(&url)
         && !([
             Search::Google,

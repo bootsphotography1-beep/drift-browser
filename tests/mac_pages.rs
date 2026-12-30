@@ -10,6 +10,8 @@ fn main() {
     #[cfg(target_os = "macos")]
     if std::env::args().nth(1).as_deref() == Some("--navigation") {
         desktop::page_test::navigation();
+    } else if std::env::args().nth(1).as_deref() == Some("--plain-http") {
+        desktop::page_test::plain_http();
     } else if std::env::args().nth(1).as_deref() == Some("--login-redirect") {
         desktop::page_test::login_redirect();
     } else if std::env::args().nth(1).as_deref() == Some("--sign-in-steps") {

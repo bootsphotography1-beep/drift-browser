@@ -58,7 +58,7 @@ impl Link {
         if url.len() > MAX_URL_BYTES || url.chars().any(char::is_control) {
             return None;
         }
-        let parsed = address::destination(Url::parse(url).ok()?)?;
+        let parsed = Url::parse(url).ok().filter(address::viewable)?;
         if address::sensitive(&parsed) {
             return None;
         }
