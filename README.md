@@ -43,7 +43,7 @@ Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install --id 
 powershell -ExecutionPolicy Bypass -File scripts/release-windows.ps1 -Arch x64
 ```
 
-Use `-Arch arm64` or `-Arch all` when building with MSVC Build Tools and the `aarch64-pc-windows-msvc` target (`rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc`). MSVC builds link `WebView2LoaderStatic.lib` statically; GNU builds (`x86_64-pc-windows-gnu`, selected automatically when MSVC is absent) bundle the matching `WebView2Loader.dll` beside `floe.exe`.
+Use `-Arch arm64` or `-Arch all` when building with MSVC Build Tools and the `aarch64-pc-windows-msvc` target (`rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc`). MSVC builds link `WebView2LoaderStatic.lib` statically; GNU builds (`x86_64-pc-windows-gnu`, selected automatically when MSVC is absent) bundle the matching `WebView2Loader.dll` beside `floe.exe`. To build both MSVC installers on native GitHub runners without local VS Build Tools, run `gh workflow run windows-release.yml --ref staging` (uploads artifacts only; never creates a release).
 
 Installers are written to `dist/floe-<version>-windows-<arch>-setup.exe` alongside `dist/SHA256SUMS.txt`. They default to per-user install (no admin required) with a dialog option for all users, check for the Microsoft Edge WebView2 Evergreen Runtime (offering to download and run Microsoft's bootstrapper if missing), preserve `%LOCALAPPDATA%\floe` and Windows Credential Manager entries on upgrade, and ask before deleting local browsing data on uninstall (default: keep; Credential Manager entries are never removed).
 

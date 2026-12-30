@@ -105,12 +105,22 @@ function Find-Iscc {
 }
 
 function Test-MsvcInstalled {
-    $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path $vswhere) {
-        $found = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
-        if ($found) { return $true }
+    if (Get-Command "cl.exe" -ErrorAction SilentlyContinue) { return $true }
+    foreach ($vswhere in @(
+        "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe",
+        "C:\Program Files\Microsoft Visual Studio\Installer\vswhere.exe"
+    )) {
+        if (Test-Path $vswhere) {
+            foreach ($component in @(
+                "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+            )) {
+                $found = & $vswhere -latest -products * -requires $component -property installationPath 2>$null
+                if ($found) { return $true }
+            }
+        }
     }
-    return [bool](Get-Command "cl.exe" -ErrorAction SilentlyContinue)
+    return $false
 }
 
 function Get-RepoVersion {
