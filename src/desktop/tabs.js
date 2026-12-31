@@ -387,17 +387,18 @@ function makeCell(id) {
   return c;
 }
 const LATE = 12000; // a page that takes longer is not about to arrive
-function fillCell(c, tab, active = state.active, ws = state) {
+function fillCell(c, tab, active = state.active, ws = state, pre = null) {
+  const on = tab.id === active,
+    split = pre ? pre.panedSet.has(tab.id) : paned(tab.id, ws),
+    folder = pre ? pre.folderById.get(tab.folder) : ws.folders.find((f) => f.id === tab.folder),
+    icon = pre ? pre.icon : iconNow();
   // Folding a folder says nothing new about a thousand tabs.
-  const known = [tab.title, tab.url, tab.icon, tab.loading, tab.asleep, tab.pinned, tab.saved, tab.folder, tab.id === active,
-    paned(tab.id, ws), ws.folders.find((f) => f.id === tab.folder)?.name, iconNow()].join("\n");
+  const known = [tab.title, tab.url, tab.icon, tab.loading, tab.asleep, tab.pinned, tab.saved, tab.folder, on,
+    split, folder?.name, icon].join("\n");
   if (c.known === known) return void (c.tab = tab);
   c.known = known;
   const host = hostOf(tab.url),
     title = tab.url === "about:blank" ? "New tab" : tab.title || host,
-    on = tab.id === active,
-    split = paned(tab.id, ws),
-    folder = ws.folders.find((f) => f.id === tab.folder),
     say = (node, words) => {
       if (node.title === words) return;
       node.title = words;
@@ -932,6 +933,13 @@ function renderTabs() {
     });
   }
   const fresh = [];
+  const folderCounts = new Map();
+  const folderById = new Map();
+  const panedSet = new Set();
+  for (const s of blocksOf(state)) for (const id of s) panedSet.add(id);
+  for (const f of state.folders) folderById.set(f.id, f);
+  for (const t of state.tabs) if (t.folder !== null) folderCounts.set(t.folder, (folderCounts.get(t.folder) || 0) + 1);
+  const pre = { panedSet, folderById, icon: iconNow() };
   for (const f of state.folders) {
     let h = heads.get(f.id);
     if (!h) {
@@ -939,9 +947,10 @@ function renderTabs() {
       fresh.push(h);
     }
     foldTo(f.id, f.open);
-    fillHead(h, f, state.tabs.filter((t) => t.folder === f.id).length);
+    fillHead(h, f, folderCounts.get(f.id) || 0);
   }
-  const { grid, shelves, saved, rest } = listed(),
+  const rows = listed(),
+    { grid, shelves, saved, rest } = rows,
     byId = new Map(state.tabs.map((t) => [t.id, t])),
     shelf = (pinned) => shelves.filter((s) => s.folder.pinned === pinned).flatMap((s) => [s.folder.id, ...s.ids]);
   for (const [group, ids] of [
@@ -958,7 +967,7 @@ function renderTabs() {
         cells.set(id, (c = makeCell(id)));
         fresh.push(c);
       }
-      if (tab) fillCell(c, tab);
+      if (tab) fillCell(c, tab, state.active, state, pre);
       while (next?.classList.contains("gone")) next = next.nextElementSibling;
       if (next === c.n) next = next.nextElementSibling;
       else group.insertBefore(c.n, next);
@@ -967,7 +976,7 @@ function renderTabs() {
   if (held !== document.activeElement && tabList.contains(held)) held.focus({ preventScroll: true });
   // 3. glide from there to here
   measureTabs();
-  geometry = tabGeometry();
+  geometry = tabGeometry(state, room4tabs, arranged, rows);
   const kept = state.folders.some((f) => f.pinned);
   pinnedGroup.hidden = !grid.length;
   keptGroup.hidden = !kept;
