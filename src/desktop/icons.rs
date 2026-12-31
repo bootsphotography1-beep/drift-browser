@@ -29,6 +29,16 @@ struct Icon {
     host: String,
     /// A complete `data:` URL.
     data: String,
+    /// What the chrome calls the picture. Made once, because every render asks.
+    #[serde(skip)]
+    key: String,
+}
+
+impl Icon {
+    fn new(host: String, data: String) -> Self {
+        let key = key(&data);
+        Self { host, data, key }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,8 +80,8 @@ fn encode(png: &[u8]) -> String {
 }
 
 /// The first run's tabs have icons before anything was ever loaded.
-fn starter(site: &str) -> Option<&'static str> {
-    static ALL: LazyLock<[(&str, String); 3]> = LazyLock::new(|| {
+fn starter(site: &str) -> Option<&'static Icon> {
+    static ALL: LazyLock<[Icon; 3]> = LazyLock::new(|| {
         [
             (
                 "www.google.com",
@@ -86,11 +96,9 @@ fn starter(site: &str) -> Option<&'static str> {
                 &include_bytes!("../../assets/sites/youtube.png")[..],
             ),
         ]
-        .map(|(site, png)| (site, encode(png)))
+        .map(|(site, png)| Icon::new(site.into(), encode(png)))
     });
-    ALL.iter()
-        .find(|(name, _)| *name == site)
-        .map(|(_, data)| data.as_str())
+    ALL.iter().find(|icon| icon.host == site)
 }
 
 /// The site an icon belongs to: the host, and everything that sets the origin
@@ -146,6 +154,10 @@ impl Icons {
         kept.tabs.retain(|_, icon| picture(icon));
         kept.sites.retain(|known| picture(&known.icon));
         kept.sites.truncate(SITES);
+        let sites = kept.sites.iter_mut().map(|known| &mut known.icon);
+        for icon in kept.tabs.values_mut().chain(sites) {
+            icon.key = key(&icon.data);
+        }
         kept
     }
 
@@ -165,10 +177,7 @@ impl Icons {
     /// Records what the page at `url` uses, a PNG that floe has made. `None` means
     /// it has no icon. Returns whether anything changed.
     pub fn set(&mut self, id: TabId, owner: Owner, url: &str, png: Option<&[u8]>) -> bool {
-        let next = site(url).and_then(|host| {
-            let data = encode(png?);
-            Some(Icon { host, data })
-        });
+        let next = site(url).and_then(|host| Some(Icon::new(host, encode(png?))));
         let mut changed = self.kept.tabs.get(&id) != next.as_ref();
         if let Some(icon) = &next {
             changed |= self.learn(owner, icon);
@@ -218,18 +227,18 @@ impl Icons {
     }
 
     /// Never borrow a site icon from another container.
-    fn known(&self, owner: Owner, url: &str) -> Option<&str> {
+    fn known(&self, owner: Owner, url: &str) -> Option<&Icon> {
         let host = site(url)?;
         (self.kept.sites.iter())
             .find(|known| known.owner == owner && known.icon.host == host)
-            .map(|known| known.icon.data.as_str())
+            .map(|known| &known.icon)
             .or_else(|| starter(&host))
     }
 
-    fn find(&self, id: TabId, url: &str, owner: impl Fn(TabId) -> Option<Owner>) -> Option<&str> {
+    fn find(&self, id: TabId, url: &str, owner: impl Fn(TabId) -> Option<Owner>) -> Option<&Icon> {
         let own = self.kept.tabs.get(&id);
         if let Some(icon) = own.filter(|icon| site(url).as_ref() == Some(&icon.host)) {
-            return Some(&icon.data);
+            return Some(icon);
         }
         self.known(owner(id)?, url)
     }
@@ -239,8 +248,8 @@ impl Icons {
         id: TabId,
         url: &str,
         owner: impl Fn(TabId) -> Option<Owner>,
-    ) -> Option<String> {
-        self.find(id, url, owner).map(key)
+    ) -> Option<&str> {
+        self.find(id, url, owner).map(|icon| icon.key.as_str())
     }
 
     /// Keep both sides of the bridge bounded by the current tab lists.
@@ -253,12 +262,11 @@ impl Icons {
         let mut sent = self.sent.borrow_mut();
         let mut live = HashSet::new();
         let mut script = String::new();
-        for data in tabs.filter_map(|(id, url)| self.find(id, url, &owner)) {
-            let key = key(data);
-            if !sent.contains(&key) && !live.contains(&key) {
+        for Icon { key, data, .. } in tabs.filter_map(|(id, url)| self.find(id, url, &owner)) {
+            if !sent.contains(key) && !live.contains(key) {
                 script += &format!("window.siteIcon('{key}',{});", serde_json::json!(data));
             }
-            live.insert(key);
+            live.insert(key.clone());
         }
         for key in sent.difference(&live) {
             script += &format!("window.siteIcon('{key}',null);");
@@ -283,12 +291,11 @@ impl Icons {
         }
         let keys = urls
             .map(|url| {
-                let data = self.known(owner, url)?;
-                let key = key(data);
+                let Icon { key, data, .. } = self.known(owner, url)?;
                 if offered.insert(key.clone()) {
                     script += &format!("window.hitIcon('{key}',{});", serde_json::json!(data));
                 }
-                Some(key)
+                Some(key.clone())
             })
             .collect();
         (script, keys)
@@ -318,7 +325,7 @@ mod tests {
     }
 
     fn icon(icons: &Icons, id: TabId, owner: Owner, url: &str) -> Option<String> {
-        icons.key(id, url, |_| Some(owner))
+        icons.key(id, url, |_| Some(owner)).map(str::to_owned)
     }
 
     fn reopened(icons: &Icons) -> Icons {
@@ -363,9 +370,14 @@ mod tests {
         assert!(icon(&icons, 9, WORK, "https://mail.test/").is_none());
         assert!(icons.key(9, "https://mail.test/", |_| None).is_none());
         // A pin can come back from a restart with another number.
+        let key = icon(&icons, 4, PERSONAL, "https://mail.test/");
+        assert_eq!(
+            icon(&reopened(&icons), 4, PERSONAL, "https://mail.test/"),
+            key
+        );
         assert!(icons.keep(|_| false));
         let icons = reopened(&icons);
-        assert!(has(&icons, 1, "https://mail.test/"));
+        assert_eq!(icon(&icons, 1, PERSONAL, "https://mail.test/"), key);
         assert!(icon(&icons, 1, WORK, "https://mail.test/").is_none());
     }
 
