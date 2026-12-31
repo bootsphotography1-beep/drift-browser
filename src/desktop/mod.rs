@@ -1027,6 +1027,14 @@ impl Shell {
         true
     }
 
+    /// A page can change its address without a word. What gets pinned now keeps
+    /// the one that is shown.
+    fn refresh_urls(&mut self) {
+        for id in self.pages.keys().copied().collect::<Vec<_>>() {
+            self.refresh_url(id);
+        }
+    }
+
     fn visible(&self) -> &[TabId] {
         self.model.panes()
     }
@@ -1284,11 +1292,14 @@ impl Shell {
         Ok(self.chrome.evaluate_script(&script)?)
     }
 
-    /// Closing a pin keeps its identity and favicon but drops even a playing
+    /// Closing a pin takes it home. It keeps its identity but drops even a playing
     /// or dirty page. Only a durable URL may be used on the next visit.
     fn unload_pin(&mut self, id: TabId) -> Result<()> {
         if let Some(pin) = self.model.tab_mut(id) {
             session::retire(pin);
+            if self.icons.go_home(id) {
+                self.save_icons();
+            }
             self.drop_page(id)?;
             self.snapshots.remove(&id);
             self.popups.retain(|opener| opener != id);
@@ -2604,6 +2615,7 @@ impl Shell {
                 }
             }
             Command::Arrange(tabs, id, split, home) => {
+                self.refresh_urls();
                 self.model.arrange(&tabs, id, &split, home);
                 self.sync()?;
             }
@@ -2612,6 +2624,7 @@ impl Shell {
                 self.sync()?;
             }
             Command::AddFolder(pinned, tab) => {
+                self.refresh_urls();
                 let id = self.model.add_folder(pinned, tab);
                 self.sync()?;
                 self.name_folder(id)?;
@@ -2625,6 +2638,7 @@ impl Shell {
                 self.sync()?;
             }
             Command::PinFolder(id, pinned) => {
+                self.refresh_urls();
                 if self.model.pin_folder(id, pinned) {
                     self.sync()?;
                 }
@@ -2641,6 +2655,7 @@ impl Shell {
                 }
             }
             Command::Shelve(id, home) => {
+                self.refresh_urls();
                 if self.model.shelve(id, home) {
                     self.sync()?;
                 }
@@ -2865,6 +2880,7 @@ impl Shell {
                 self.sync()?;
             }
             Command::Pin(id) => {
+                self.refresh_url(id);
                 self.model.toggle_pin(id);
                 self.persist();
                 self.render()?;
@@ -3060,9 +3076,11 @@ impl Shell {
             #[cfg(windows)]
             Event::Asked => return Ok(()),
             Event::Icon(id, url, bytes) => {
-                if self.model.tab(id).is_some_and(|tab| tab.url == url)
-                    && self.icons.set(id, &url, bytes.as_deref())
-                {
+                let tab = self.model.tab(id).filter(|tab| tab.url == url);
+                if tab.is_some_and(|tab| {
+                    let home = tab.home.as_ref().map(|home| home.url.as_str());
+                    self.icons.set(id, &url, bytes.as_deref(), home)
+                }) {
                     self.save_icons();
                     let heard = self.sound.now().is_some_and(|now| now.id == id);
                     if heard || self.model.current().tabs.iter().any(|t| t.id == id) {
@@ -3299,6 +3317,9 @@ impl Shell {
                     tab.title = url.host_str().unwrap_or_default().into();
                 }
                 tab.url = url.into();
+                if finished {
+                    tab.arrived();
+                }
                 page.blank = false;
                 page.committed = true;
                 page.loading = !finished;

@@ -3,7 +3,7 @@
 //! separately in `pins.json` so they survive close-all and restarts even when
 //! session restore is disabled.
 use super::{address, preferences, Browser, Url, BLANK, SETTINGS};
-use floe::model::{ContainerPins, COLORS};
+use floe::model::{ContainerPins, Tab, COLORS};
 #[cfg(test)]
 use std::fs;
 use std::{
@@ -33,17 +33,27 @@ fn durable(url: &mut String, title: &mut String) -> Option<()> {
     Some(())
 }
 
+/// Where a tab is, and where it was pinned.
+fn places(tab: &mut Tab) -> impl Iterator<Item = (&mut String, &mut String)> {
+    let home = tab.home.as_mut().map(|h| (&mut h.url, &mut h.title));
+    std::iter::once((&mut tab.url, &mut tab.title)).chain(home)
+}
+
 /// Use the same destination for a closed tab or unloaded pin as on restart.
-pub(super) fn retire(tab: &mut floe::model::Tab) {
-    if durable(&mut tab.url, &mut tab.title).is_none() {
-        tab.url = BLANK.into();
-        tab.title.clear();
+pub(super) fn retire(tab: &mut Tab) {
+    for (url, title) in places(tab) {
+        if durable(url, title).is_none() {
+            *url = BLANK.into();
+            title.clear();
+        }
     }
 }
 
 fn prepare(model: &mut Browser) -> Option<()> {
     for tab in model.workspaces.iter_mut().flat_map(|ws| &mut ws.tabs) {
-        durable(&mut tab.url, &mut tab.title)?;
+        for (url, title) in places(tab) {
+            durable(url, title)?;
+        }
     }
     Some(())
 }
@@ -643,4 +653,74 @@ fn unloaded_pins_and_reopened_tabs_return_to_the_same_profile_without_reusing_co
     let reopened = model.reopen(closed);
     assert_eq!(model.tab(reopened).unwrap().url, root);
     assert_eq!(model.current().profile, Some(profile));
+}
+
+#[test]
+fn a_pin_comes_home_after_any_restart() {
+    const HOME: &str = "https://home.example/board";
+    let dir = TestDir::new("pin-home");
+    let session = dir.0.join("session.json");
+    let pins = dir.0.join("pins.json");
+    let missing = dir.0.join("missing.json");
+    let mut model = Browser::default();
+    let pin = model.new_tab(HOME.into());
+    model.tab_mut(pin).unwrap().title = "Board".into();
+    model.toggle_pin(pin);
+    // It goes to a page that fails, opens a tab beside it, and floe quits.
+    let tab = model.tab_mut(pin).unwrap();
+    tab.url = "https://home.example/500".into();
+    tab.title = "Server error".into();
+    model.new_tab("https://linked.example/".into());
+    save_to(&session, &pins, &model).unwrap();
+    for (path, restore) in [
+        (&session, true),
+        (&session, false),
+        (&missing, true),
+        (&missing, false),
+    ] {
+        let mut back = load_from(path, &pins, restore, |_, _| panic!("unexpected recovery"))
+            .unwrap()
+            .0;
+        assert!(back.valid());
+        let tab = back.workspaces[0].tabs.iter().find(|t| t.pinned).unwrap();
+        // Only a whole session knows where the page was.
+        let open = path == &session && restore;
+        assert_eq!(tab.url == HOME, !open, "{path:?} {restore}");
+        let id = tab.id;
+        assert_eq!(back.saved_pins(), model.saved_pins());
+        back.close(id);
+        retire(back.tab_mut(id).unwrap());
+        let tab = back.tab(id).unwrap();
+        assert_eq!((tab.url.as_str(), tab.title.as_str()), (HOME, "Board"));
+    }
+}
+
+#[test]
+fn the_home_of_a_pin_keeps_no_credentials_and_no_local_paths() {
+    let mut model = Browser::default();
+    let id = model.new_tab("https://school.example/callback?code=private-fixture".into());
+    model.tab_mut(id).unwrap().title = "private-fixture".into();
+    model.toggle_pin(id);
+    model.tab_mut(id).unwrap().url = "https://school.example/desk".into();
+    model.tab_mut(id).unwrap().title = "Desk".into();
+    let dir = TestDir::new("home-credentials");
+    let files = [dir.0.join("session.json"), dir.0.join("pins.json")];
+    save_to(&files[0], &files[1], &model).unwrap();
+    for file in &files {
+        let data = super::local_profile()
+            .unwrap()
+            .read(file, 1024 * 1024)
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&data).contains("private-fixture"));
+    }
+    model.close(id);
+    retire(model.tab_mut(id).unwrap());
+    assert!(!serde_json::to_string(&model)
+        .unwrap()
+        .contains("private-fixture"));
+    assert_eq!(model.tab(id).unwrap().url, "https://school.example/");
+
+    let mut bad = serde_json::to_value(&model).unwrap();
+    bad["workspaces"][0]["tabs"][1]["home"]["url"] = "file:///etc/passwd".into();
+    assert!(decode(&serde_json::to_vec(&bad).unwrap()).is_none());
 }

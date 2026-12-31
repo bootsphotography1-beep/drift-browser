@@ -105,7 +105,7 @@ Every tab shows the icon of its site, or a globe when the site has none. Start o
 
 Right-click a tab to pin it as an icon or choose **Move to Saved** to keep a full-width row. Drag rows between Saved, folders and regular tabs. When Saved is empty, its heading appears above New Tab while you drag. Use Cmd+K on Mac or Ctrl+K on Windows to search for the same moves, or Shift+F10 on a focused row to open its menu.
 
-The × or Cmd/Ctrl+W unloads a saved or pinned page. Its row stays in place with a sleep indicator. Select it to reload its URL. The trash button removes a Saved or pinned-folder row and offers **Undo**. Choose **Move to regular tabs** to keep browsing without saving the row. Icon pins can be unpinned from their menu.
+The × or Cmd/Ctrl+W unloads a saved or pinned page. Its row stays in place with a sleep indicator and goes back to the address where you pinned it, wherever its page went in the meantime. Select it to open that address. To pin it somewhere else, unpin it, go there and pin it again. The trash button removes a Saved or pinned-folder row and offers **Undo**. Choose **Move to regular tabs** to keep browsing without saving the row. Icon pins can be unpinned from their menu.
 
 Right-click a tab, a folder or empty space in the list to create a folder. **Pin Folder** makes one that stays at the top, even with no tabs in it, and comes back after a restart. Click a folder to open or close it, and drag tabs in and out. To transfer a tab, choose **Move to … and reload**. The next visit uses the destination’s sign-ins. Drag a tab along the sidebar or the top bar to put it somewhere else, and press Esc to put it back. Drag an empty part of the navigation row to move the window.
 

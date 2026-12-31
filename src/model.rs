@@ -19,6 +19,8 @@
 //! - Moving focus among visible panes leaves their positions unchanged.
 //! - A tab in a folder is pinned exactly when its folder is. Folder ids come from
 //!   the same counter as tab ids.
+//! - A tab has a [`Home`] exactly when it is pinned. Only pinning sets where that
+//!   is. The page of the tab can go anywhere without changing it.
 //! - Tab ids are unique across all workspaces and never reused; the
 //!   `next_*_id` counters always exceed every live id.
 //! - Every workspace color is one of [`COLORS`]; profile ids are unique and
@@ -74,6 +76,13 @@ impl From<Option<FolderId>> for TabHome {
     }
 }
 
+/// Where a tab was when it was pinned. Closing the pin takes it back there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Home {
+    pub title: String,
+    pub url: String,
+}
+
 /// A single tab.
 ///
 /// `title` is a placeholder derived from the URL at creation time (see
@@ -91,9 +100,56 @@ pub struct Tab {
     /// The folder it lies in, one of its workspace.
     #[serde(default)]
     pub folder: Option<FolderId>,
+    /// `url` is where the page is now. Pins from before this have none until
+    /// [`Browser::upgrade`].
+    #[serde(default)]
+    pub home: Option<Home>,
 }
 
 impl Tab {
+    /// The only way in and out of a pin. One that is a pin already keeps its home.
+    fn pin(&mut self, pinned: bool) {
+        self.pinned = pinned;
+        self.home = pinned.then(|| self.home.take().unwrap_or_else(|| self.here()));
+    }
+
+    fn here(&self) -> Home {
+        Home {
+            title: self.title.clone(),
+            url: self.url.clone(),
+        }
+    }
+
+    /// What outlasts the page: the home of a pin. While it is there, its page
+    /// knows the title best.
+    pub fn kept(&self) -> Home {
+        match &self.home {
+            Some(home) if home.url != self.url => home.clone(),
+            _ => self.here(),
+        }
+    }
+
+    fn go_home(&mut self) {
+        let home = self.kept();
+        (self.title, self.url) = (home.title.clone(), home.url.clone());
+        self.home = Some(home);
+    }
+
+    /// The page at `url` has loaded. A home without https that turns out to have
+    /// it is never asked for without it again. It stays the same address.
+    pub fn arrived(&mut self) {
+        let Some(home) = &mut self.home else {
+            return;
+        };
+        let bare = home.url.strip_prefix("http:");
+        if bare.is_some() && bare == self.url.strip_prefix("https:") {
+            home.url.clone_from(&self.url);
+        }
+        if home.url == self.url {
+            home.title.clone_from(&self.title);
+        }
+    }
+
     pub fn is_grid_pin(&self) -> bool {
         self.pinned && !self.saved && self.folder.is_none()
     }
@@ -319,7 +375,7 @@ impl Workspace {
         };
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
             tab.folder = folder;
-            tab.pinned = pinned;
+            tab.pin(pinned);
             tab.saved = home == TabHome::Saved;
         }
     }
@@ -328,6 +384,7 @@ impl Workspace {
         let mut ids = HashSet::new();
         let mut split = HashSet::new();
         self.folders.iter().all(|f| ids.insert(f.id))
+            && self.tabs.iter().all(|t| t.pinned == t.home.is_some())
             && self.tabs.iter().all(|t| match t.folder {
                 None => !t.saved || t.pinned,
                 Some(id) => {
@@ -355,6 +412,7 @@ impl Default for Browser {
             pinned: false,
             saved: false,
             folder: None,
+            home: None,
         };
         let workspace = Workspace::new(1, "Personal".into(), COLORS[0].into(), None, tab);
         Browser {
@@ -384,6 +442,7 @@ impl Browser {
                 pinned: false,
                 saved: false,
                 folder: None,
+                home: None,
             });
         }
         browser
@@ -432,9 +491,13 @@ impl Browser {
     }
 
     /// Take over a session from a version that knew only the panes on screen.
-    /// They become a split. Call it before [`Browser::valid`].
+    /// They become a split. A pin without a home gets the address that was kept
+    /// for it. Call it before [`Browser::valid`].
     pub fn upgrade(&mut self) {
         for w in &mut self.workspaces {
+            for tab in &mut w.tabs {
+                tab.pin(tab.pinned);
+            }
             if w.panes.len() > 1 && w.splits.is_empty() {
                 w.splits.push(Split {
                     panes: w.panes.clone(),
@@ -496,6 +559,7 @@ impl Browser {
             pinned: false,
             saved: false,
             folder: None,
+            home: None,
         };
         let ws = self.current_mut();
         ws.tabs.push(tab);
@@ -547,7 +611,7 @@ impl Browser {
         }
     }
 
-    /// A pin keeps its identity and destination. The host releases its page.
+    /// A pin keeps its identity and goes back home. The host releases its page.
     /// Closing a background row leaves the current page alone.
     /// The last tab of a workspace is replaced with a blank one.
     pub fn close(&mut self, id: TabId) {
@@ -556,10 +620,12 @@ impl Browser {
         };
         if let Some(pin) = self.workspaces[wi]
             .tabs
-            .iter()
+            .iter_mut()
             .find(|t| t.id == id && t.pinned)
         {
-            let show_start = self.workspaces[wi].active == id || pin.is_grid_pin();
+            pin.go_home();
+            let grid = pin.is_grid_pin();
+            let show_start = self.workspaces[wi].active == id || grid;
             self.workspaces[wi].part(id);
             if show_start {
                 self.focus_blank(wi);
@@ -610,7 +676,7 @@ impl Browser {
             _ => TabHome::Regular,
         };
         if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == id) {
-            t.title = tab.title;
+            (t.title, t.home) = (tab.title, tab.home);
         }
         ws.put(id, home);
         let row = ws.tabs.pop().unwrap();
@@ -664,11 +730,14 @@ impl Browser {
                     .tabs
                     .iter()
                     .filter(|t| t.pinned)
-                    .map(|t| SavedPin {
-                        title: t.title.clone(),
-                        saved: t.saved,
-                        url: t.url.clone(),
-                        folder: kept.iter().position(|f| Some(f.id) == t.folder),
+                    .map(|t| {
+                        let Home { title, url } = t.kept();
+                        SavedPin {
+                            title,
+                            url,
+                            saved: t.saved,
+                            folder: kept.iter().position(|f| Some(f.id) == t.folder),
+                        }
                     })
                     .collect();
                 if pins.is_empty() && kept.is_empty() {
@@ -752,12 +821,17 @@ impl Browser {
                     t.pinned
                         && t.folder == folder
                         && t.saved == pin.saved
-                        && t.url == pin.url
+                        && t.kept().url == pin.url
                         && !matched.contains(&t.id)
                 }) {
                     matched.insert(existing.id);
                     if !pin.title.is_empty() {
-                        existing.title = pin.title.clone();
+                        if existing.url == pin.url {
+                            existing.title = pin.title.clone();
+                        }
+                        if let Some(home) = &mut existing.home {
+                            home.title = pin.title.clone();
+                        }
                     }
                     continue;
                 }
@@ -768,12 +842,12 @@ impl Browser {
                         .find(|t| !t.pinned && t.url == pin.url)
                     {
                         matched.insert(existing.id);
-                        existing.pinned = true;
                         existing.saved = pin.saved;
                         existing.folder = folder;
                         if !pin.title.is_empty() {
                             existing.title = pin.title.clone();
                         }
+                        existing.pin(true);
                         continue;
                     }
                 }
@@ -784,14 +858,17 @@ impl Browser {
                 } else {
                     pin.title.clone()
                 };
-                self.workspaces[wi].tabs.push(Tab {
+                let mut tab = Tab {
                     id,
                     title,
                     url: pin.url.clone(),
-                    pinned: true,
+                    pinned: false,
                     saved: pin.saved,
                     folder,
-                });
+                    home: None,
+                };
+                tab.pin(true);
+                self.workspaces[wi].tabs.push(tab);
             }
         }
     }
@@ -805,7 +882,7 @@ impl Browser {
 
     /// Move tab `id` to workspace `destination`, reloading it there under a
     /// NEW tab id (spec §6: moving a tab to another container reloads it
-    /// there, signed out). Title, URL and the pinned flag are preserved, its
+    /// there, signed out). Title, URL and the pin with its home are preserved, its
     /// folder stays behind;
     /// the fresh id tells the host to build the page in the destination's
     /// profile and drop the old one. The tab lands dormant in the
@@ -976,7 +1053,7 @@ impl Browser {
         folder.pinned = pinned;
         for tab in &mut self.current_mut().tabs {
             if tab.folder == Some(id) {
-                tab.pinned = pinned;
+                tab.pin(pinned);
             }
         }
         true
@@ -997,7 +1074,7 @@ impl Browser {
     /// its own. Does not reorder `tabs`. Stale id: no-op.
     pub fn toggle_pin(&mut self, id: TabId) {
         if let Some(t) = self.tab_mut(id) {
-            t.pinned = !t.pinned;
+            t.pin(!t.pinned);
             t.saved = false;
             t.folder = None;
         }
@@ -1133,6 +1210,7 @@ impl Browser {
             pinned: false,
             saved: false,
             folder: None,
+            home: None,
         }
     }
 }
@@ -1503,6 +1581,197 @@ mod tests {
         assert!(b.tab(1).unwrap().pinned && b.tab(1).unwrap().folder.is_none());
         assert_eq!(b.current().tabs.len(), 4);
         assert_invariants(&b);
+    }
+
+    /// What the host does when the page of a tab has gone somewhere.
+    fn go(b: &mut Browser, id: TabId, url: &str, title: &str) {
+        let tab = b.tab_mut(id).unwrap();
+        (tab.url, tab.title) = (url.into(), title.into());
+    }
+
+    const HOME: &str = "https://home.example/board";
+
+    /// A tab that was pinned at [`HOME`], and a regular one that has the focus.
+    fn pinned_at_home(home: TabHome) -> (Browser, TabId, TabId) {
+        let mut b = Browser::default();
+        let pin = b.new_tab(HOME.into());
+        b.tab_mut(pin).unwrap().title = "Board".into();
+        match home {
+            TabHome::Grid => b.toggle_pin(pin),
+            TabHome::Folder(_) => {
+                b.add_folder(true, Some(pin));
+            }
+            home => assert!(b.shelve(pin, home)),
+        }
+        let other = b.new_tab("https://other.example/".into());
+        (b, pin, other)
+    }
+
+    #[test]
+    fn a_closed_pin_goes_back_to_where_it_was_pinned() {
+        for home in [TabHome::Grid, TabHome::Saved, TabHome::Folder(0)] {
+            for in_front in [true, false] {
+                let (mut b, pin, other) = pinned_at_home(home);
+                let before = b.tab(pin).unwrap().clone();
+                for url in ["https://home.example/500", "https://else.example/"] {
+                    go(&mut b, pin, url, "Server error");
+                    assert_eq!(
+                        b.tab(pin).unwrap().url,
+                        url,
+                        "it still goes where it is sent"
+                    );
+                    b.select(if in_front { pin } else { other });
+                    b.close(pin);
+                    assert_eq!(b.tab(pin), Some(&before), "{home:?} in front: {in_front}");
+                    assert_eq!(tab_ids(b.current()), [1, pin, other], "it keeps its place");
+                    assert_invariants(&b);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pin_in_a_split_goes_home_when_its_pane_is_closed() {
+        let (mut b, pin, other) = pinned_at_home(TabHome::Grid);
+        assert!(b.split_tab(pin));
+        go(&mut b, pin, "https://else.example/", "Else");
+        b.close(pin);
+        assert_eq!(b.tab(pin).unwrap().url, HOME);
+        assert!(b.tab(other).is_some());
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn going_somewhere_and_opening_tabs_from_a_pin_leave_its_home_alone() {
+        let (mut b, pin, _) = pinned_at_home(TabHome::Grid);
+        let saved = b.saved_pins();
+        b.select(pin);
+        go(&mut b, pin, "https://home.example/500", "Server error");
+        // A new tab, and a link that opens one and is closed again.
+        b.new_tab("about:blank".into());
+        b.select(pin);
+        let link = b.new_tab("https://linked.example/".into());
+        go(&mut b, link, "https://linked.example/next", "Next");
+        assert_eq!(b.saved_pins(), saved);
+        b.close(link);
+        b.select(pin);
+        assert_eq!(b.saved_pins(), saved);
+        assert_eq!(b.tab(pin).unwrap().url, "https://home.example/500");
+        // What is kept for the next start is not a second pin beside this one.
+        let count = b.current().tabs.len();
+        b.merge_pins(&saved);
+        assert_eq!(b.current().tabs.len(), count);
+        assert_eq!(b.tab(pin).unwrap().title, "Server error");
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn only_unpinning_and_pinning_again_gives_a_pin_another_home() {
+        let (mut b, pin, other) = pinned_at_home(TabHome::Grid);
+        let next = "https://home.example/next";
+        go(&mut b, pin, next, "Next");
+        // It stays the same pin wherever pins can lie.
+        let folder = b.add_folder(true, None);
+        for home in [TabHome::Saved, TabHome::Folder(folder), TabHome::Grid] {
+            assert!(b.shelve(pin, home));
+            assert_eq!(b.saved_pins()[0].pins[0].url, HOME, "{home:?}");
+            assert!(b.arrange(&[1, pin, other], pin, &[], home));
+            assert_eq!(b.saved_pins()[0].pins[0].url, HOME, "{home:?}");
+            assert_invariants(&b);
+        }
+        b.toggle_pin(pin);
+        assert_eq!(b.tab(pin).unwrap().url, next, "the page stays where it is");
+        assert_invariants(&b);
+        b.toggle_pin(pin);
+        go(&mut b, pin, HOME, "Board");
+        b.close(pin);
+        let tab = b.tab(pin).unwrap();
+        assert_eq!((tab.url.as_str(), tab.title.as_str()), (next, "Next"));
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn a_home_that_turns_out_to_have_https_is_never_asked_for_without_it() {
+        let mut b = Browser::default();
+        let pin = b.new_tab("http://old.example/a?q=1".into());
+        b.toggle_pin(pin);
+        let home = |b: &Browser| b.saved_pins()[0].pins[0].url.clone();
+        for elsewhere in [
+            "https://old.example/",
+            "https://evil.example/a?q=1",
+            "http://old.example/a?q=2",
+        ] {
+            go(&mut b, pin, elsewhere, "Else");
+            b.tab_mut(pin).unwrap().arrived();
+            assert_eq!(home(&b), "http://old.example/a?q=1", "{elsewhere}");
+        }
+        go(&mut b, pin, "https://old.example/a?q=1", "Safe");
+        b.tab_mut(pin).unwrap().arrived();
+        go(&mut b, pin, "http://old.example/a?q=1", "Bare");
+        b.tab_mut(pin).unwrap().arrived();
+        assert_eq!(home(&b), "https://old.example/a?q=1");
+        b.close(pin);
+        let tab = b.tab(pin).unwrap();
+        assert_eq!(
+            (tab.url.as_str(), tab.title.as_str()),
+            ("https://old.example/a?q=1", "Safe")
+        );
+        // A tab that is no pin has nothing to remember.
+        b.toggle_pin(pin);
+        b.tab_mut(pin).unwrap().arrived();
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn a_folder_that_is_pinned_gives_its_tabs_their_homes() {
+        let mut b = Browser::default();
+        let t = b.new_tab(HOME.into());
+        let folder = b.add_folder(false, Some(t));
+        assert!(b.pin_folder(folder, true));
+        go(&mut b, t, "https://else.example/", "Else");
+        assert!(b.pin_folder(folder, true), "it was pinned already");
+        assert!(b.remove_folder(folder));
+        b.close(t);
+        assert_eq!(b.tab(t).unwrap().url, HOME);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn a_pin_takes_its_home_along_to_another_container_and_through_undo() {
+        let (mut b, pin, _) = pinned_at_home(TabHome::Saved);
+        go(&mut b, pin, "https://else.example/", "Else");
+        let (index, tab) = b.remove_saved(pin).unwrap();
+        let pin = b.reopen_at(tab, index);
+        assert_eq!(b.tab(pin).unwrap().url, "https://else.example/");
+        assert_eq!(b.saved_pins()[0].pins[0].url, HOME);
+        let work = b.add_workspace("Work".into());
+        assert!(b.move_tab(pin, work));
+        assert_eq!(b.saved_pins()[0].pins[0].url, HOME);
+        let moved = workspace(&b, work).tabs.last().unwrap().id;
+        b.close(moved);
+        assert_eq!(b.tab(moved).unwrap().url, HOME);
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn pins_from_before_homes_take_the_address_they_have() {
+        let (b, pin, other) = pinned_at_home(TabHome::Grid);
+        let mut value = serde_json::to_value(&b).unwrap();
+        for tab in value["workspaces"][0]["tabs"].as_array_mut().unwrap() {
+            tab.as_object_mut().unwrap().remove("home");
+        }
+        let mut old: Browser = serde_json::from_value(value).unwrap();
+        old.upgrade();
+        assert_eq!(old, b);
+        go(&mut old, pin, "https://else.example/", "Else");
+        // Taking it over again finds the home that is stored now.
+        old.upgrade();
+        for id in [pin, other] {
+            old.close(id);
+        }
+        assert_eq!(old.tab(pin).unwrap().url, HOME);
+        assert!(old.tab(other).is_none());
+        assert_invariants(&old);
     }
 
     #[test]
