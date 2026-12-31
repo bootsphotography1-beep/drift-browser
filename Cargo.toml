@@ -30,6 +30,8 @@ keyring = { version = "3.6", features = ["windows-native", "apple-native"] }
 rusqlite = { version = "0.44", features = ["bundled", "hooks", "serialize"] }
 plist = "1"
 psl = "2"
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+subtle = "2"
 rfd = { version = "0.17", default-features = false }
 scraper = { version = "0.25", default-features = false }
 tao = "0.38"
@@ -47,6 +49,7 @@ block2 = "0.6"
 objc2-local-authentication = {version="0.3", default-features=false, features=["LAContext","block2"]}
 objc2 = "0.6"
 objc2-core-foundation = "0.3"
+objc2-security = { version = "0.3", default-features = false, features = ["SecBase", "SecAccessControl", "SecItem"] }
 objc2-core-graphics = {version="0.3", default-features=false, features=["CGColor","CGPath","CGAffineTransform","objc2"]}
 objc2-quartz-core = {version="0.3",default-features=false,features=["CALayer","CAShapeLayer","CATransform3D","CATransaction","CAMediaTimingFunction","objc2-core-foundation","objc2-core-graphics"]}
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility","NSAccessibilityConstants","NSAccessibilityProtocols","NSAlert","NSOpenPanel","NSSavePanel","NSPanel","NSScreen","NSButton","NSButtonCell","NSCursor","NSFont","NSFontDescriptor","NSParagraphStyle","NSText","NSTextField","NSTrackingArea","NSPasteboard","NSGlassEffectView","NSMenu","NSMenuItem","objc2-quartz-core","NSAnimation","NSAnimationContext","NSAppearance","NSCell","NSColor","NSControl","NSGraphics","NSImageCell","NSImageView","NSResponder","objc2-core-graphics","NSEvent", "NSView", "NSWindow", "NSApplication", "NSImage", "NSVisualEffectView", "NSWorkspace", "NSRunningApplication", "block2"] }
