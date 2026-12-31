@@ -6,7 +6,12 @@
 //! key is routed, and keeps what is typed for the field (`ahead` in chrome.js).
 //! For the palette on a Mac the keys wait in the host (`hold` in macos.rs).
 use super::Command;
-use std::{cell::RefCell, collections::HashMap, rc::Weak};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Weak,
+    time::{Duration, Instant},
+};
 use tao::window::WindowId;
 use wry::WebView;
 
@@ -18,6 +23,8 @@ struct Front {
 
 thread_local! {
     static FRONTS: RefCell<HashMap<WindowId, Front>> = RefCell::default();
+    /// The last press of the down arrow in a page.
+    static DOWN: Cell<Option<(WindowId, Instant)>> = const { Cell::new(None) };
 }
 
 pub fn register(window: WindowId, chrome: Weak<WebView>) {
@@ -40,6 +47,22 @@ pub fn palette(window: WindowId, open: bool) {
 #[cfg(target_os = "macos")]
 pub fn in_palette(window: WindowId) -> bool {
     FRONTS.with_borrow(|fronts| fronts.get(&window).is_some_and(|front| front.palette))
+}
+
+#[cfg(target_os = "macos")]
+pub fn chrome(window: WindowId) -> Option<std::rc::Rc<WebView>> {
+    FRONTS.with_borrow(|fronts| fronts.get(&window)?.chrome.upgrade())
+}
+
+/// The engine is about to give the down arrow to a page.
+pub fn down(window: WindowId) {
+    DOWN.set(Some((window, Instant::now())));
+}
+
+/// Whether that has just happened, once for each press. A page can say anything.
+pub fn went_down(window: WindowId) -> bool {
+    DOWN.take()
+        .is_some_and(|(of, at)| of == window && at.elapsed() < Duration::from_secs(1))
 }
 
 /// The name of the field that a shortcut opens, as `expect` in chrome.js knows it.
@@ -68,6 +91,15 @@ pub fn claim(window: WindowId, command: &Command) {
             let _ = chrome.evaluate_script(&format!("window.expect?.('{field}')"));
         }
     }
+}
+
+#[test]
+fn a_page_cannot_make_up_a_key() {
+    let window = unsafe { WindowId::dummy() };
+    assert!(!went_down(window));
+    down(window);
+    assert!(went_down(window));
+    assert!(!went_down(window));
 }
 
 #[test]

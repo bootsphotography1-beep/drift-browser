@@ -453,6 +453,10 @@ pub fn shortcuts(chrome: &WebView, proxy: Proxy) -> Result<()> {
         if held(e) || strayed(e) {
             return std::ptr::null_mut();
         }
+        let window = proxy.target.get();
+        if e.keyCode() == DOWN && super::keyboard::chrome(window).is_some_and(|c| in_page(e, &c)) {
+            super::keyboard::down(window);
+        }
         let flags = e.modifierFlags();
         // Leave text and composition events entirely to the first responder.
         if !shortcut_modifiers(flags) {
@@ -653,6 +657,21 @@ fn strayed(e: &NSEvent) -> bool {
         }
         !first.is_null() && first.cast_mut() != view
     }
+}
+
+const DOWN: u16 = 125;
+
+/// Whether a page of the window with this chrome gets the key.
+fn in_page(e: &NSEvent, chrome: &WebView) -> bool {
+    let chrome = chrome.webview();
+    let view = chrome
+        .window()
+        .and_then(|w| w.firstResponder())
+        .and_then(|r| r.downcast::<objc2_web_kit::WKWebView>().ok());
+    let here = chrome
+        .window()
+        .is_some_and(|w| w.windowNumber() == e.windowNumber());
+    here && view.is_some_and(|v| Retained::as_ptr(&v).addr() != Retained::as_ptr(&chrome).addr())
 }
 
 /// Whether the Edit menu would take this Command key.

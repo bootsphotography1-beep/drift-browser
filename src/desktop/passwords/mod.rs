@@ -18,13 +18,15 @@ use std::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub(super) use native::copy;
+
 type Secret = Zeroizing<String>;
 type Account = (String, String);
 const SAVE_LIFETIME: Duration = Duration::from_secs(300);
 const LIFETIME: Duration = Duration::from_secs(60);
 const NAME_LIFETIME: Duration = Duration::from_secs(300);
 
-fn origin(raw: &str) -> Option<String> {
+pub(super) fn origin(raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
     (address::permitted(&url)
         && (url.scheme() == "https" || matches!(url.host_str(), Some("localhost" | "127.0.0.1"))))
@@ -34,7 +36,7 @@ fn origin(raw: &str) -> Option<String> {
 /// The scheme and registrable domain of a page, by the Public Suffix List. A
 /// name typed on login.example.co.uk belongs to example.co.uk, never to co.uk.
 /// A host without one, such as localhost or an IP address, stands for itself.
-fn registrable(raw: &str) -> Option<String> {
+pub(super) fn registrable(raw: &str) -> Option<String> {
     origin(raw)?;
     let url = Url::parse(raw).ok()?;
     let host = match url.host()? {
@@ -53,13 +55,27 @@ fn valid_user(user: &str) -> bool {
 }
 
 pub(super) struct Form {
-    site: String,
-    key: String,
-    kind: Kind,
-    user: String,
+    pub site: String,
+    pub key: String,
+    pub kind: Kind,
+    pub user: String,
     /// An address that the page only shows. It can stand in for a name.
     hint: String,
-    secret: Secret,
+    pub secret: Secret,
+    pub place: About,
+}
+
+/// Where a form is and where it goes, for the vault (locker/mod.rs). The page says
+/// so, and can only talk itself out of something with it.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(super) struct About {
+    pub form: u64,
+    pub actions: Vec<String>,
+    pub at: [f64; 4],
+    pub sort: String,
+    #[serde(deserialize_with = "secret")]
+    pub old: Secret,
 }
 
 impl std::fmt::Debug for Form {
@@ -68,15 +84,21 @@ impl std::fmt::Debug for Form {
     }
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize, PartialEq, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
-enum Kind {
+pub(super) enum Kind {
     Focus,
     /// The first step of a sign-in, which asks for a name and nothing else.
     Account,
     /// A name that somebody typed into one.
     Name,
     Save,
+    /// A field that asks for a card.
+    Card,
+    /// What is typed under an open list, only ever into the field for a name.
+    Type,
+    /// The arrow that leads into the list.
+    Down,
     Dismiss,
     Cancel,
 }
@@ -89,6 +111,7 @@ struct Message(
     String,
     #[serde(deserialize_with = "secret")] Secret,
     #[serde(default)] String,
+    #[serde(default)] About,
 );
 
 pub(super) fn form(source: &str, body: &str, channel: &str) -> Option<Form> {
@@ -96,12 +119,15 @@ pub(super) fn form(source: &str, body: &str, channel: &str) -> Option<Form> {
         return None;
     }
     let data = body.strip_prefix(channel)?.strip_prefix(':')?;
-    let Message(site, key, kind, user, secret, mut hint) = serde_json::from_str(data).ok()?;
+    let Message(site, key, kind, user, secret, mut hint, place) =
+        serde_json::from_str(data).ok()?;
     if site != origin(source)?
         || Uuid::parse_str(key.strip_prefix("_floe_")?).is_err()
         || (!user.is_empty() && (!valid_user(&user) || user == *secret))
         || secret.len() > import::MAX_PASSWORD_BYTES
         || secret.contains('\0')
+        || place.old.len() > import::MAX_PASSWORD_BYTES
+        || place.actions.len() > 65
         || (kind == Kind::Save) == secret.is_empty()
     {
         return None;
@@ -117,6 +143,7 @@ pub(super) fn form(source: &str, body: &str, channel: &str) -> Option<Form> {
         user,
         hint,
         secret,
+        place,
     })
 }
 
@@ -307,6 +334,13 @@ pub(super) struct Vault {
 }
 
 impl Vault {
+    /// The system is asking for one thing already.
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub fn whose(&self, tab: TabId, form: &Form) -> String {
+        self.names.whose(tab, form)
+    }
     pub fn clear_offer(&mut self) {
         self.offer = None;
     }
@@ -345,7 +379,7 @@ fn fill_script(site: &str, key: &str, args: &str) -> Secret {
 }
 
 impl Shell {
-    fn vault_url(&self, tab: TabId) -> Option<String> {
+    pub(super) fn vault_url(&self, tab: TabId) -> Option<String> {
         if self.setup || self.model.current().active != tab {
             return None;
         }
@@ -421,6 +455,12 @@ impl Shell {
                 self.vault.names.note(tab, &form.site, &form.user);
             }
             return Ok(());
+        }
+        if self.offer_locker(tab, &form)? {
+            return Ok(());
+        }
+        if matches!(form.kind, Kind::Type | Kind::Down) {
+            form.kind = Kind::Dismiss;
         }
         if self.vault.pending.is_some()
             || self.vault_url(tab).and_then(|u| origin(&u)).as_ref() != Some(&form.site)

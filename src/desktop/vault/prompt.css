@@ -1,0 +1,80 @@
+/* See prompt.js. The slab stands 8px inside the view, which leaves its shade room. */
+.vault-prompt { position: fixed; inset: 8px 8px auto }
+.vault-prompt .slab-dark {
+  overflow: hidden; transform-origin: var(--tip, 90%) 0;
+  /* A little of the evening falls in from where the key is. */
+  background: radial-gradient(200px 96px at var(--tip, 90%) 0, color-mix(in srgb, var(--sunset-one) 11%, transparent), transparent), var(--glass);
+}
+.vault-prompt .body { position: absolute; inset: 0 0 auto; padding: 14px }
+.vault-prompt h2 { margin: 0; color: var(--ink); font: 600 15px/20px var(--fu); letter-spacing: -.005em }
+/* A long name may end early. An address never does: its end says whose it is. */
+.vault-prompt .who { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.vault-prompt .where { display: block; min-width: 0; overflow-wrap: anywhere }
+.vault-prompt .where { color: var(--quiet); font: var(--fw) 13px/18px var(--fu) }
+.vault-prompt .secret { display: flex; align-items: center; min-width: 0; min-height: 28px }
+.vault-prompt .secret > span { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text }
+.vault-prompt .secret > span:not(.bullets) { font: 13px/18px ui-monospace, Consolas, monospace }
+.vault-prompt [hidden] { display: none }
+.vault-prompt .status { margin-top: 12px }
+.vault-prompt .status svg { stroke-width: 2.25 }
+.vault-prompt .tuck { display: grid; grid-template-rows: 0fr; opacity: 0; transition: opacity .22s var(--s) }
+.vault-prompt .tuck > div { min-height: 0; overflow: hidden }
+.vault-prompt .tuck.open { grid-template-rows: 1fr; opacity: 1 }
+/* Rows on three columns: what it is, what it says, what can be done with it. */
+.vault-prompt .field { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; min-height: 40px; padding: 6px 6px 6px 12px }
+.vault-prompt .field > span { color: var(--quiet); font: var(--fw) 13px/18px var(--fu) }
+
+/* 1. Grown: a small editor. */
+[data-look=grown] .head { display: flex; align-items: center; gap: 12px }
+[data-look=grown] .head > div:last-child { min-width: 0 }
+/* 18 px outside less 14 px of space would be a 4 px corner. The tray keeps to the rim instead, 8 px in, and is 10 px round. */
+[data-look=grown] .fields { margin: 14px -6px 0; border-radius: 10px; background: color-mix(in srgb, var(--ink) 5%, transparent) }
+[data-look=grown] .fields .field { border-top: 1px solid var(--rim-low) }
+[data-look=grown] .fields > .field:first-child { border-top: 0 }
+[data-look=grown] .was { display: flex; align-items: center; gap: 8px; min-width: 0 }
+[data-look=grown] .was svg { color: var(--quiet) }
+[data-look=grown] .go { display: grid; margin: 12px -6px 0 }
+[data-look=grown] .go > button { height: 38px }
+[data-look=grown] .quiet { display: flex; justify-content: space-between; margin: 4px -6px -8px }
+
+/* 2. Slip: whose account it is comes first. */
+[data-look=slip] .head { display: grid; grid-template-columns: 16px auto minmax(0, 1fr); align-items: center; gap: 8px }
+[data-look=slip] .head > svg { color: var(--sunset-one) }
+[data-look=slip] .head .where { text-align: right }
+[data-look=slip] h2 { font: 600 13px/18px var(--fu) }
+[data-look=slip] .account { margin: 14px 0 0 }
+[data-look=slip] .now { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 12px }
+[data-look=slip] .now .site { width: 44px; height: 44px; border-radius: 13px; font-size: 18px }
+[data-look=slip] .now .site img { width: 24px; height: 24px }
+[data-look=slip] .now .who { font: 600 16px/22px var(--fu) }
+[data-look=slip] .secret { min-height: 20px; color: var(--quiet) }
+[data-look=slip] .secret .round { width: 24px; height: 24px; margin: -4px 0 }
+[data-look=slip] .then { position: relative; display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; column-gap: 12px; align-items: center; height: 36px; padding-bottom: 8px; color: var(--quiet); font: var(--fw) 13px/18px var(--fu) }
+/* The old login hangs on a thread over the one that takes its place. */
+[data-look=slip] .thread { position: relative; height: 100% }
+[data-look=slip] .thread::before { content: ""; position: absolute; left: 18px; top: 5px; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--quiet) }
+[data-look=slip] .thread::after { content: ""; position: absolute; left: 21.25px; top: 15px; bottom: -6px; width: 1.5px; border-radius: 1px; background: linear-gradient(var(--quiet), var(--sunset-one)) }
+[data-look=slip] .go { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 14px -6px 0 }
+[data-look=slip] .go .plain { background: color-mix(in srgb, var(--ink) 7%, transparent) }
+[data-look=slip] .go .plain:last-child { grid-column: 1 / -1 }
+[data-look=slip] .quiet { display: grid; justify-items: center; margin: 4px 0 -8px }
+[data-look=slip] .quiet .plain { height: 30px; font-size: 12px }
+
+/* 3. Line: a sentence and its answer. */
+[data-look=line] .about { margin-top: 2px; color: var(--quiet); font: var(--fw) 14px/20px var(--fu); overflow-wrap: anywhere }
+[data-look=line] .about bdi { display: inline; white-space: normal; color: var(--ink); font: inherit }
+[data-look=line] .aside { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin-top: 8px }
+[data-look=line] .details { display: flex; flex-direction: row-reverse; align-items: center; gap: 2px; height: 28px; margin: 0 -8px 0 8px; padding: 0 6px 0 8px; font-size: 12px }
+[data-look=line] .details svg { width: 14px; height: 14px; transition: transform .2s var(--s) }
+[data-look=line] .details[aria-expanded=true] svg { transform: rotate(90deg) }
+[data-look=line] .field { padding: 4px 0; min-height: 34px }
+[data-look=line] .tuck:first-child { margin-top: 6px }
+[data-look=line] .status { margin-top: 0 }
+[data-look=line] .go { display: flex; justify-content: flex-end; gap: 2px; margin: 8px -6px -6px }
+[data-look=line] .go > :first-child { margin-right: auto }
+@media (prefers-reduced-motion: reduce) { .vault-prompt .tuck, .vault-prompt .details svg { transition: none } }
+
+/* The key that the prompt hangs from, in the chrome itself. */
+#bar #vault-key { flex: none; width: 28px; height: 28px; border-radius: 6px; color: var(--sunset-deep); transition: background-color .16s var(--s), transform .16s var(--s) }
+#bar #vault-key[hidden], #field.asks #passkeys { display: none }
+#bar #vault-key:active { transform: scale(.94) }

@@ -1,0 +1,61 @@
+.vault-menu { position: fixed; inset: 8px 8px auto }
+.vault-menu.above { top: auto; bottom: 8px }
+.vault-menu .slab-dark { overflow: hidden }
+.vault-menu .menu-body { position: absolute; inset: 0 0 auto; padding: var(--pad) }
+.vault-menu.above .menu-body { top: auto; bottom: 0 }
+.vault-menu .departing { pointer-events: none }
+.vault-menu .entry {
+  display: flex; align-items: center; width: 100%; gap: 10px; min-height: 56px;
+  border-radius: calc(var(--r) - var(--pad)); padding: 9px 10px;
+  color: var(--ink); text-align: left; font: 600 14px/20px var(--fu);
+}
+.vault-menu .entry-words { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.vault-menu bdi { display: block }
+.vault-menu bdi + bdi { font: var(--fw) 13px/18px var(--fu); color: var(--quiet); white-space: pre; overflow: hidden; text-overflow: ellipsis }
+.vault-menu bdi.again { color: var(--danger); white-space: normal; font-size: 12px }
+.vault-menu .status { overflow-wrap: anywhere }
+.vault-menu .menu-body > .status { padding: 10px; min-height: 46px }
+.vault-menu .entry .plain { margin-right: -6px; padding: 0 7px }
+.vault-menu .entry .status { flex: 1 }
+.vault-menu .unlock > svg { width: 22px; height: 22px; color: var(--quiet); transition: color .16s var(--s), transform .16s var(--s) }
+.vault-menu .unlock:focus-visible > svg { color: var(--sunset-one) }
+@media (hover: hover) and (pointer: fine) {
+  .vault-menu .unlock:hover { background: var(--hover) }
+  .vault-menu .unlock:hover > svg { color: var(--sunset-one) }
+  .vault-menu input:hover { background: var(--pressed) }
+}
+.vault-menu .vault-options {
+  position: relative; max-height: 280px; overflow: hidden auto; scrollbar-width: none;
+  overscroll-behavior: contain; outline: none; border-radius: calc(var(--r) - var(--pad));
+  mask-image: linear-gradient(transparent, black var(--start, 0px), black calc(100% - var(--end, 0px)), transparent);
+}
+.vault-menu .more-above { --start: 12px }
+.vault-menu .more-below { --end: 12px }
+.vault-menu .vault-options .entry { position: relative }
+.vault-menu .vault-options .departing { position: absolute; left: 0 }
+.vault-menu .selection {
+  position: absolute; inset: 0 0 auto; border-radius: inherit; background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--rim-low); transition: transform .18s var(--s); pointer-events: none;
+}
+.vault-menu .vault-options:focus-visible .selection { outline: 1.5px solid var(--sunset-one); outline-offset: -2px }
+.vault-menu .card-step { padding: 0 10px 8px }
+.vault-menu .card-step .entry { padding-inline: 0 }
+.vault-menu .round svg { transform: scaleX(-1) }
+.vault-menu label { display: block; margin: 6px 0; font: 500 13px/18px var(--fu) }
+.vault-menu .code-line { display: flex; gap: 8px }
+.vault-menu input {
+  flex: 1; min-width: 0; height: 34px; border: none; border-radius: 10px; padding: 0 10px;
+  background: var(--hover); color: var(--ink); font: 16px var(--fu); letter-spacing: 3px;
+  -webkit-text-security: disc; outline: 2px solid transparent; outline-offset: 1px;
+  transition: outline-color .16s var(--s), background-color .16s var(--s);
+}
+.vault-menu input:focus { outline-color: var(--sunset-one) }
+.vault-menu small { display: block; margin-top: 6px; color: var(--quiet); font: var(--fw) 12px/18px var(--fu) }
+@media (max-width: 310px) {
+  .vault-menu .entry { padding-inline: 7px; gap: 7px }
+  .vault-menu .entry .site { width: 28px; height: 28px }
+  .vault-menu .entry .plain { padding-inline: 4px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vault-menu .selection { transition: none }
+}

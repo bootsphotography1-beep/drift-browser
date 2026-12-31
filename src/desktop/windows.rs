@@ -11,7 +11,7 @@ use webview2_com::{
 use windows::{
     core::{w, Interface, BOOL, HSTRING, PWSTR},
     Win32::System::Com::{IStream, STREAM_SEEK_END, STREAM_SEEK_SET},
-    Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
+    Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_DOWN, VK_MENU, VK_SHIFT},
 };
 use wry::{WebView, WebViewExtWindows};
 
@@ -311,6 +311,22 @@ pub fn shortcuts(view: &WebView, proxy: Proxy) -> Result<()> {
 pub fn install(view: &WebView, proxy: Proxy, id: TabId) -> Result<()> {
     shortcuts(view, proxy.clone())?;
     block(view, proxy.clone())?;
+    let window = proxy.target.clone();
+    unsafe {
+        view.controller().add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let (mut kind, mut code) = (COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, 0);
+                args.KeyEventKind(&mut kind)?;
+                args.VirtualKey(&mut code)?;
+                if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && code == u32::from(VK_DOWN.0) {
+                    super::keyboard::down(window.get());
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+    }
     let tab = id;
     // currententrychange fires before WebView2 updates Source.
     let location = proxy.clone();

@@ -18,6 +18,7 @@ mod history;
 mod icons;
 mod import;
 mod keyboard;
+mod locker;
 #[cfg(target_os = "macos")]
 #[path = "macos_offer.rs"]
 mod offer;
@@ -259,6 +260,7 @@ enum Command {
     #[cfg(target_os = "macos")]
     Passkeys(bool),
     Password(passwords::Action),
+    Vault(locker::Action),
     DetectBrowsers,
     Import(u64, import::Source),
     CancelSuggestions,
@@ -523,6 +525,7 @@ enum Event {
     Anchor(TabId, offer::Hint),
     Browsers(Vec<import::Profile>),
     Login(TabId, Box<passwords::Form>),
+    Locker(locker::News),
     Verified(uuid::Uuid, bool),
     Imported(u64, import::Report),
     Suggestions(search::Request, String),
@@ -896,6 +899,7 @@ struct Palette {
 
 struct Shell {
     vault: passwords::Vault,
+    locker: locker::Locker,
     importer: import::Importer,
     canvas: Option<std::sync::mpsc::Sender<canvas::Request>>,
     // Dropped first: these windows are attached to the main one.
@@ -1309,6 +1313,7 @@ impl Shell {
     /// Let go of a page. One that still downloads stays, out of sight and empty.
     fn drop_page(&mut self, id: TabId) -> Result<()> {
         self.vault.forget(id);
+        self.locker.forget(id);
         self.let_go(id);
         let page = self.pages.remove(&id);
         #[cfg(target_os = "macos")]
@@ -1690,6 +1695,7 @@ impl Shell {
             .reconcile(Instant::now(), &live, &visible, &protected);
         for id in &stale {
             self.vault.forget(*id);
+            self.locker.forget(*id);
             if let Some(page) = self.pages.remove(id) {
                 self.snapshots.insert(
                     *id,
@@ -1950,6 +1956,9 @@ impl Shell {
             .window
             .inner_size()
             .to_logical::<i32>(self.window.scale_factor());
+        if let Some(bounds) = (self.locker).bounds(size.width.into(), size.height.into()) {
+            return bounds.rect();
+        }
         if let Some(height) = self.vault.height() {
             return Bounds {
                 x: (size.width - 352).max(0) / 2,
@@ -2018,7 +2027,11 @@ impl Shell {
         let bounds = self.palette_bounds();
         let mut state = self.state();
         let prompt = self.vault.prompt();
-        let focus = prompt.is_none();
+        let locker = self.locker.state();
+        let focus = prompt.is_none() && locker.is_none();
+        if let Some(locker) = locker {
+            state["vault"] = locker;
+        }
         if let Some(offer) = prompt {
             state["login"] = offer;
         }
@@ -2054,6 +2067,9 @@ impl Shell {
 
     fn hide_palette(&mut self) -> Result<()> {
         self.vault.clear_offer();
+        if self.locker.clear_float() {
+            self.chrome.evaluate_script("window.vaultKey(null)")?;
+        }
         self.menu = None;
         if let Some(palette) = self.palette.as_mut().filter(|p| p.shown) {
             self.search.cancel();
@@ -2154,6 +2170,10 @@ impl Shell {
             return Ok(());
         };
         self.remove_imports(id, profile, proof)?;
+        if locker::exists(Some(profile)) {
+            proof.ok_or("Verification required")?;
+            locker::erase(Some(profile))?;
+        }
         if self.closed.as_ref().is_some_and(|(ws, _, _)| *ws == id) {
             self.closed = None;
         }
@@ -2259,6 +2279,7 @@ impl Shell {
             Command::Layout(_)
                 | Command::Suggest(..)
                 | Command::Password(_)
+                | Command::Vault(_)
                 | Command::ShowPalette
                 | Command::Ahead(..)
                 | Command::Palette
@@ -2282,6 +2303,7 @@ impl Shell {
                 self.wish(active, offer::Wish::Person { keys })?;
             }
             Command::Password(action) => return self.password_action(action),
+            Command::Vault(action) => return self.locker_action(action),
             Command::Import(id, import::Source::Passwords) => return self.verify_import(id),
             Command::DetectBrowsers => self.detect_browsers()?,
             Command::Import(id, source) => self.start_import(id, source, None)?,
@@ -2559,7 +2581,9 @@ impl Shell {
                     .find(|w| w.id == id)
                     .and_then(|w| w.profile)
                 {
-                    if import::Store::for_profile(Some(profile))?.has_logins()? {
+                    if import::Store::for_profile(Some(profile))?.has_logins()?
+                        || locker::exists(Some(profile))
+                    {
                         self.verify_container_deletion(id, profile)?;
                     } else {
                         self.delete_container(id, profile, None)?;
@@ -2664,7 +2688,7 @@ impl Shell {
                 }
             }
             Command::Palette => {
-                if self.vault.has_offer() {
+                if self.vault.has_offer() || self.locker.floating() {
                     self.hide_palette()?;
                 }
                 self.open_palette()?;
@@ -2919,6 +2943,7 @@ impl Shell {
             }
             Event::Browsers(items) => return self.browsers_found(items),
             Event::Login(tab, form) => return self.offer_password(tab, *form),
+            Event::Locker(news) => return self.locker_news(news),
             Event::Verified(id, ok) => {
                 if self.verified_password(id, ok).is_err() {
                     self.chrome.evaluate_script(
@@ -3114,6 +3139,9 @@ impl Shell {
             Event::Loaded(..) | Event::Page(_, Observation::Location)
         ) {
             self.expire_passwords(matches!(event, Event::Loaded(_, false)).then_some(id));
+            if matches!(event, Event::Loaded(_, false)) {
+                self.left(id)?;
+            }
         }
         #[cfg(target_os = "macos")]
         if matches!(event, Event::Loaded(_, false)) {
@@ -3494,6 +3522,7 @@ fn new_shell(
     popups.reserve(|| model.fresh_tab_id());
     Ok(Shell {
         vault: passwords::Vault::default(),
+        locker: locker::Locker::default(),
         importer: import::Importer::default(),
         canvas: None,
         popups,
@@ -3701,6 +3730,9 @@ pub fn run() -> Result<()> {
                 wake = wake.min(next);
             }
             if let Some(next) = shell.hurry(now) {
+                wake = wake.min(next);
+            }
+            if let Some(next) = shell.watch_locker(now) {
                 wake = wake.min(next);
             }
             #[cfg(target_os = "macos")]
