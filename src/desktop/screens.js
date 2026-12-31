@@ -31,6 +31,7 @@ const inkTiles = () =>
     ),
   );
 const ENGINES = { google: "Google", bing: "Bing", duckduckgo: "DuckDuckGo", brave: "Brave" };
+const hint = () => ENGINES[prefs.search] + " or address";
 // The tour lies over the whole window, so nothing under it can be reached.
 function setup(on) {
   document.body.classList.toggle("setting-up", on);
@@ -107,7 +108,8 @@ function updateChoices() {
       g.style.setProperty("--i", on);
     }
   }
-  widgets.sync();
+  for (const field of document.querySelectorAll(".start form input")) field.placeholder = hint();
+  if (WIDGETS) widgets.sync();
   showValues(selected);
   if (!settings.querySelector("#bring-sign-ins button:disabled")) settings.tellSafari?.();
 }
@@ -186,7 +188,7 @@ function wireChoices(view) {
   });
 }
 function startPage(id) {
-  const page = el(`<div class="start"><div class="col"><form><input aria-label="Search or enter address" placeholder="${ENGINES[prefs.search]} or address" autocomplete="off" spellcheck="false"></form></div></div>`);
+  const page = el(`<div class="start"><div class="col"><form><input aria-label="Search or enter address" placeholder="${hint()}" autocomplete="off" spellcheck="false"></form></div></div>`);
   const input = page.querySelector("input");
   const form = page.querySelector("form");
   form.prepend(glyph("search"));
@@ -197,7 +199,7 @@ function startPage(id) {
     e.preventDefault();
     if (input.value.trim()) send({go:input.value});
   };
-  if (!state.setup) widgets.mount(page, form);
+  if (WIDGETS && !state.setup) widgets.mount(page, form);
   return page;
 }
 // A new tab brings in its slab.

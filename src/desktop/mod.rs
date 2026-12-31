@@ -2297,6 +2297,9 @@ impl Shell {
                     page.zoom = zoom;
                 }
             }
+            // Nothing in the chrome asks for this without the feature. Then the
+            // saved token isn't read and no school is contacted.
+            Command::Canvas(_) if !cfg!(feature = "widgets") => {}
             Command::Canvas(request) => {
                 // Serialize connects, refreshes and disconnects off the UI thread.
                 let worker = self.canvas.get_or_insert_with(|| {
@@ -3919,6 +3922,22 @@ mod tests {
             assert!(!format!("{event:?}").contains(marker));
         }
         assert!(!format!("{:?}", Command::Go(link.to_string())).contains(marker));
+    }
+
+    #[test]
+    fn widget_code_is_only_in_the_document_with_its_feature() {
+        let on = cfg!(feature = "widgets");
+        let (html, _) = chrome_document(Face::Window);
+        assert!(html.contains(&format!("const WIDGETS={on};")));
+        assert!(!html.contains("/*WIDGETS"));
+        // One mark from each of widgets.js, canvas.js and widgets.css.
+        for code in [
+            "const widgets = ",
+            "window.receiveCanvas",
+            ".widget-option {",
+        ] {
+            assert_eq!(html.contains(code), on, "{code}");
+        }
     }
 
     #[test]

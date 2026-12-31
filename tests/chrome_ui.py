@@ -535,6 +535,28 @@ def settings_come_in_without_measuring_or_fonts(browser, html):
     app.close()
 
 
+def widgets_are_only_there_with_their_feature(browser, html):
+    """Without it nothing mentions them, and a layout from before is kept."""
+    kept = {"canvas": [120, 300]}
+    app = Chrome(browser, html, state(prefs={"widgets": kept}))
+    on = app.js("WIDGETS")
+    parts = "document.querySelectorAll('.customize,.widget-picker,.home-widget').length"
+    assert app.js(parts) == (3 if on else 0)
+    assert app.js("document.querySelector('.start').children.length") == (4 if on else 1)
+    assert app.js("calls.some(c => c.canvas)") == on
+    # The field follows the search engine either way.
+    app.js("choose('search', 'bing')")
+    assert app.js("document.querySelector('.start form input').placeholder") == "Bing or address"
+    assert app.js("calls.filter(c => c.choose).at(-1).choose[0].widgets") == kept
+    app.render(state([tab(1), tab(2, url="floe:settings")], active=2, prefs={"widgets": kept}))
+    app.until("settings.isConnected")
+    app.js("settings.querySelector('[data-to=commands]').click()")
+    assert app.js("settings.querySelectorAll('.command-group .row').length > 40")
+    assert app.js("/widget|canvas/i.test(settings.textContent)") == on
+    assert app.js("[...settings.querySelectorAll('.command-group')].every(g => g.querySelector('.row'))")
+    app.close()
+
+
 def folding_leaves_the_words_of_a_row_alone(browser, html):
     tabs = [tab(i, 9001) for i in range(1, 60)] + [tab(60), tab(61)]
     app = Chrome(browser, html, state(tabs, [folder(9001)], active=60))
@@ -1174,6 +1196,7 @@ TESTS = [saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_t
          the_view_is_still_there_for_the_next_new_tab, the_view_is_painted_between_frames,
          the_view_is_painted_once_after_a_resize, folding_only_moves_what_can_be_seen,
          a_page_says_how_it_follows_the_window, settings_come_in_without_measuring_or_fonts,
+         widgets_are_only_there_with_their_feature,
          folding_leaves_the_words_of_a_row_alone]
 
 

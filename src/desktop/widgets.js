@@ -153,7 +153,6 @@ const widgets = (() => {
       list.append(choice);
     }
     function sync() {
-      form.querySelector("input").placeholder = ENGINES[prefs.search] + " or address";
       for (const [key, widget] of registry) {
         const existing = cards.get(key), pos = prefs.widgets[key];
         const action = choices.get(key);

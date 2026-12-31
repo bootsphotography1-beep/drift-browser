@@ -104,8 +104,10 @@ function commandReference(part) {
     ["First or last menu item", "Home / End"], ["Choose by name", "@Type in menu"],
     ["Activate menu item", "Space"], ["Leave menu", "Tab"],
     ["Move between Settings rows", "↑ ↓"], ["Change selected option", arrows, "arrow keys"],
-    ["Move widget by its grip", arrows], ["Move widget farther", "Shift " + arrows],
-    ["Add or remove widgets", "@New tab"], ["Connect or disconnect Canvas", "@New tab"],
+    ...(WIDGETS ? [
+      ["Move widget by its grip", arrows], ["Move widget farther", "Shift " + arrows],
+      ["Add or remove widgets", "@New tab"], ["Connect or disconnect Canvas", "@New tab"],
+    ] : []),
   ]);
   group("Editing", "type", [
     ["Undo", "Mod Z"], ["Redo", mod === "⌘" ? "Mod Shift Z" : "Mod Y"],

@@ -290,10 +290,13 @@ This section is deliberately narrower than "floe sends nothing at all."
     <!-- Sources: src/desktop/mod.rs:2783-2787 (finished load calls icon);
          src/desktop/macos.rs:1057-1093; src/desktop/icons.rs:49-54;
          src/desktop/canvas.rs:220-240 (shared agent: https_only, UA "floe"). -->
-  - if you connect Canvas, an initial refresh when the widget appears, a
-    check once a minute while it is mounted, and a refresh once ten minutes
-    have passed when connected and the document is visible. Disconnecting
-    removes the saved Canvas credential;
+  - only in a build with the Cargo feature `widgets`, which is off by
+    default: if you connect Canvas, an initial refresh when the widget
+    appears, a check once a minute while it is mounted, and a refresh once
+    ten minutes have passed when connected and the document is visible.
+    Disconnecting removes the saved Canvas credential. A build without the
+    feature never reads, uses or removes a credential that an earlier version
+    saved. It stays in the system credential store until you delete it there;
     <!-- Sources: src/desktop/canvas.js:99,104,163-165;
          src/desktop/canvas.rs:253-275,686-687;
          audit A finding P3-09 (same intervals, at 6603c57). -->

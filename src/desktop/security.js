@@ -30,7 +30,7 @@ const security = (() => {
     ["Stored", 10000, "What stays is on your device",
       "The page opens, and floe keeps what it needs to bring you back.",
       [
-        ["key-round", `In ${VAULT}`, "Your Canvas address and token, and passwords you save or import. Your device verifies you before imports, fills, reveals, copies and deletions."],
+        ["key-round", `In ${VAULT}`, `${WIDGETS ? "Your Canvas address and token, and passwords" : "Passwords"} you save or import. Your device verifies you before imports, fills, reveals, copies and deletions.`],
         ["globe", "Sign-ins stay in their container", "Tabs share cookies and site data within a container. Sites decide how long sign-ins last. Temporary sign-ins can end when a tab unloads or floe quits."],
         ["hard-drive", "Local profile encryption", `XChaCha20-Poly1305 protects floe’s own history, tabs, pins, settings, download records and login index. ${VAULT} holds the key.`],
       ]],
