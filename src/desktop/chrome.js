@@ -623,7 +623,10 @@ window.addEventListener("blur", () => {
 });
 
 // The native title area and the navigation controls share a single row.
+let filled;
 window.maximized = (on) => {
+  if (on === filled) return;
+  filled = on;
   document.body.classList.toggle("maximized", on);
   $("maximize").replaceChildren(glyph(on ? "restore" : "maximize"));
   $("maximize").title = on ? "Restore" : "Maximize";
@@ -699,6 +702,9 @@ function applyPreferences() {
   root.dataset.theme = prefs.theme;
   root.dataset.font = prefs.font;
   appearance();
+  applyMaterial();
+}
+function applyMaterial() {
   const next = prefs.glass && !solid.matches;
   if (next !== glass) {
     glass = next;
@@ -805,7 +811,6 @@ window.render = (next) => {
     slabbed = "";
     mode = "";
     containers.reset();
-    containers.reset();
     downloads.reset();
     menus.reset();
     palette.set(0);
@@ -865,7 +870,7 @@ window.render = (next) => {
   renderTabs();
   player.show(state.sound);
   syncViews(prev);
-  applyPreferences();
+  applyMaterial(); // the appearance was set above
   const tiled = state.panes.length > 1,
     says = (tiled ? "Exit Split View " : "Split View ") + primary + "D";
   document.body.classList.toggle("tiled", tiled);
