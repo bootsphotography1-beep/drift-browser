@@ -911,6 +911,8 @@ struct Shell {
     closed: Option<(u64, floe::model::Tab, usize)>,
     palette: Option<Palette>,
     pages: HashMap<TabId, Page>,
+    /// Tabs whose page is about to be made. The chrome hears of them first.
+    coming: Vec<TabId>,
     snapshots: HashMap<TabId, Snapshot>,
     #[cfg(windows)]
     visit_cleanup: platform::VisitCleanup,
@@ -1755,22 +1757,31 @@ impl Shell {
         self.dialogs();
         let here = self.model.current().id;
         let cleared = (self.clearing.as_ref()).is_none_or(|c| c.workspace != here);
-        for &id in self.model.panes() {
-            if cleared
-                && !self.pages.contains_key(&id)
-                && self
-                    .model
-                    .tab(id)
-                    .is_some_and(|t| t.url != BLANK && t.url != SETTINGS)
-            {
-                let bounds = self.placed.first().map(|p| p.bounds).unwrap_or_default();
-                let page = self.create(id, bounds, None)?;
-                self.pages.insert(id, page);
-                self.snapshots.remove(&id);
-            }
+        self.coming = (self.model.panes().iter().copied())
+            .filter(|id| cleared && !self.pages.contains_key(id))
+            .filter(|id| (self.model.tab(*id)).is_some_and(|t| t.url != BLANK && t.url != SETTINGS))
+            .collect();
+        // Making a page keeps this thread busy, but not the chrome. It draws the
+        // tab that was chosen meanwhile, and answers with the rectangles for this
+        // state. That answer waits in the queue until the pages are there.
+        let drawn = self.render();
+        let coming = std::mem::take(&mut self.coming);
+        let made = drawn.and_then(|()| self.make(&coming));
+        if made.is_err() && !coming.is_empty() {
+            // Nothing is on its way after all.
+            self.render()?;
         }
-        // The chrome answers with the rectangles for this state.
-        self.render()
+        made
+    }
+
+    fn make(&mut self, coming: &[TabId]) -> Result<()> {
+        for &id in coming {
+            let bounds = self.placed.first().map(|p| p.bounds).unwrap_or_default();
+            let page = self.create(id, bounds, None)?;
+            self.pages.insert(id, page);
+            self.snapshots.remove(&id);
+        }
+        Ok(())
     }
 
     /// The other containers, while tabs are on top and there are any.
@@ -1783,6 +1794,8 @@ impl Shell {
 
     fn tab_state(&self, t: &floe::model::Tab) -> serde_json::Value {
         let page = self.pages.get(&t.id);
+        // What a page that was just made says of itself (`Page::new`).
+        let coming = self.coming.contains(&t.id);
         let web = t.url != BLANK && t.url != SETTINGS;
         // A page that was opened without an address is no start page.
         let url = match page {
@@ -1794,10 +1807,10 @@ impl Shell {
             "id": t.id, "title": t.title, "url": url, "pinned": t.pinned,
             "folder": t.folder, "saved": t.saved,
             "icon": self.icons.key(t.id, &t.url),
-            "loading": page.is_some_and(|p| p.loading || p.going),
+            "loading": coming || page.is_some_and(|p| p.loading || p.going),
             "going": page.is_some_and(|p| p.going),
-            "fresh": page.is_some_and(|p| !p.settled),
-            "asleep": page.is_none() && web
+            "fresh": coming || page.is_some_and(|p| !p.settled),
+            "asleep": page.is_none() && web && !coming
         });
         #[cfg(target_os = "macos")]
         {
@@ -3507,6 +3520,7 @@ fn new_shell(
         closed: None,
         palette: None,
         pages: HashMap::new(),
+        coming: Vec::new(),
         snapshots: HashMap::new(),
         #[cfg(windows)]
         visit_cleanup,
