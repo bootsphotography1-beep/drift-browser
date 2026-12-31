@@ -3553,7 +3553,7 @@ fn chrome_document(face: Face) -> (String, String) {
         Face::Palette => Some(("<body>", "<body class=palette>")),
     };
     let mut html = String::with_capacity(template.len() + 96);
-    let mut push = |segment: &str| {
+    let mut push = |html: &mut String, segment: &str| {
         if let Some((needle, with)) = patch {
             if let Some((a, b)) = segment.split_once(needle) {
                 html.push_str(a);
@@ -3567,7 +3567,7 @@ fn chrome_document(face: Face) -> (String, String) {
     };
     let mut rest = template;
     while let Some(pos) = rest.find("__FLOE_") {
-        push(&rest[..pos]);
+        push(&mut html, &rest[..pos]);
         let tail = &rest[pos..];
         if let Some(after) = tail.strip_prefix("__FLOE_NONCE__") {
             html.push_str(&nonce);
@@ -3580,7 +3580,7 @@ fn chrome_document(face: Face) -> (String, String) {
             rest = &tail["__FLOE_".len()..];
         }
     }
-    push(rest);
+    push(&mut html, rest);
     (html, channel)
 }
 
