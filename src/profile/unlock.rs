@@ -1,7 +1,7 @@
 use super::vault::store_secret;
 use super::*;
 use keyring::Entry;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use uuid::Uuid;
 
 #[cfg(any(windows, test))]
@@ -90,14 +90,21 @@ fn stores(root: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
     Ok(files)
 }
 
-fn encrypted(path: &Path) -> io::Result<bool> {
-    let mut header = [0; MAGIC.len()];
-    let mut file = storage::open_regular(path, u64::MAX)?;
-    if file.metadata()?.len() < MAGIC.len() as u64 {
+fn has_magic(file: &mut fs::File, size: u64) -> io::Result<bool> {
+    if size < MAGIC.len() as u64 {
         return Ok(false);
     }
+    let mut header = [0; MAGIC.len()];
+    file.seek(SeekFrom::Start(0))?;
     file.read_exact(&mut header)?;
+    file.seek(SeekFrom::Start(0))?;
     Ok(header == MAGIC)
+}
+
+fn encrypted(path: &Path) -> io::Result<bool> {
+    let mut file = storage::open_regular(path, u64::MAX)?;
+    let size = file.metadata()?.len();
+    has_magic(&mut file, size)
 }
 
 fn credential(id: Uuid) -> io::Result<Entry> {
@@ -183,7 +190,7 @@ fn existing(root: &Path, had_lock: bool) -> io::Result<Option<(Profile, Uuid, bo
     let marker = root.join(ID);
     let data = match storage::open_regular(&marker, u64::MAX) {
         Ok(file) if file.metadata()?.len() > 128 => return Err(invalid()),
-        Ok(_) => storage::read(&marker, 128)?,
+        Ok(file) => storage::read_file(file, 128)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             for (path, _) in stores(root)? {
                 // Never treat a previously opened profile as a first upgrade
@@ -310,7 +317,8 @@ impl Profile {
             if sidecar(name) && (!path.try_exists()? || damaged.contains(&path)) {
                 continue;
             }
-            let size = storage::open_regular(&path, u64::MAX)?.metadata()?.len();
+            let mut file = storage::open_regular(&path, u64::MAX)?;
+            let size = file.metadata()?.len();
             // The split login index was introduced with encryption. No
             // unsealed version of it can be a legitimate legacy input.
             // Older upgrades missed some plaintext scratch files. Seal them
@@ -320,13 +328,13 @@ impl Profile {
                 || name.ends_with(".logins")
                 // It lets an import from Safari go on, so nobody but floe may write it.
                 || name == crate::waiting::FILE_NAME
-                || encrypted(&path)?;
+                || has_magic(&mut file, size)?;
             if size > max + if sealed { OVERHEAD } else { 0 } {
                 damaged.push(path.clone());
             } else if sealed {
                 // Preflight before any defaulting loader runs. This does not
                 // poison the write guard for files explicitly set aside.
-                let bytes = storage::read(&path, max + OVERHEAD)?;
+                let bytes = storage::read_file(file, max + OVERHEAD)?;
                 if self
                     .open(name, &bytes)
                     .and_then(|plain| history::validate(name, &plain))
@@ -335,6 +343,8 @@ impl Profile {
                     damaged.push(path.clone());
                 }
             } else if name.ends_with(".sqlite") {
+                // Release our read handle before SQLite opens the file.
+                drop(file);
                 if let Err(e) = database::migrate(self, &path) {
                     if !database::is_corrupt(&*e) {
                         return Err(io::Error::other("Could not migrate profile database"));
@@ -342,7 +352,7 @@ impl Profile {
                     damaged.push(path.clone());
                 }
             } else {
-                let bytes = Zeroizing::new(storage::read(&path, max)?);
+                let bytes = Zeroizing::new(storage::read_file(file, max)?);
                 if history::validate(name, &bytes).is_err() {
                     // A declined upgrade must leave the original in place,
                     // including its exact plaintext bytes.
