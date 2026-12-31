@@ -955,6 +955,7 @@ struct Shell {
     asked: Vec<Placement>,
     setup: bool,
     prefs: Preferences,
+    backdrop_stamp: Option<u64>,
     chosen: u32,
     menu: Option<Menu>,
     #[cfg(target_os = "macos")]
@@ -1919,7 +1920,7 @@ impl Shell {
             "current": ws.id, "active": ws.active, "panes": self.visible(),
             "shape": ws.shape(), "splits": splits(ws), "folders": ws.folders(),
             "setup": self.setup, "prefs":self.prefs, "chosen": self.chosen,
-            "backdrop": backdrop_folder().and_then(|folder| backdrop::stamp(&folder)),
+            "backdrop": self.backdrop_stamp,
             "material":self.material.is_some(),"containers":supported,
             "menu":menu, "near": near.collect::<Vec<_>>(),
             "mac": cfg!(target_os="macos"),
@@ -2304,7 +2305,9 @@ impl Shell {
                 }
                 Backdrop::Save(data) => {
                     let saved = backdrop::save(&folder, &data);
-                    if saved.is_err() {
+                    if saved.is_ok() {
+                        self.backdrop_stamp = backdrop::stamp(&folder);
+                    } else {
                         eprintln!("floe: the background was not saved");
                     }
                     self.render()?;
@@ -2312,6 +2315,7 @@ impl Shell {
                 }
                 Backdrop::Remove => {
                     backdrop::remove(&folder)?;
+                    self.backdrop_stamp = None;
                     return self.render();
                 }
             };
@@ -3689,6 +3693,7 @@ fn new_shell(
         placed: Vec::new(),
         asked: Vec::new(),
         prefs,
+        backdrop_stamp: backdrop_folder().and_then(|folder| backdrop::stamp(&folder)),
         chosen: 0,
         material,
         #[cfg(target_os = "macos")]
