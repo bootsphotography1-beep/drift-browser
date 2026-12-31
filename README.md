@@ -64,6 +64,7 @@ Use ⌘ on macOS or Ctrl on Windows.
 | ⌘/Ctrl + K | Search commands, tabs and imported history in the centered palette |
 | ⌘/Ctrl + L | Edit the address or search. Google is the default |
 | ⌘/Ctrl + T / W | Open / close a tab |
+| ⇧⌘T | Reopen the tab that was closed last (macOS; on Windows it is in the palette) |
 | ⌘/Ctrl + R | Reload |
 | ⌘/Ctrl + [ or ] | Go back or forward |
 | ⌘/Ctrl + plus, minus or 0 | Zoom in, zoom out or reset the current page |
@@ -71,9 +72,12 @@ Use ⌘ on macOS or Ctrl on Windows.
 | ⌘/Ctrl + D | Open or exit Split View |
 | ⌘/Ctrl + S | Hide or dock the sidebar. Point at the left edge to float it over the page |
 | ⌘/Ctrl + , | Open Settings |
+| ⌥⌘I | Open or close the inspector of the current page (macOS) |
 | ↑ / ↓, Enter, Esc | Select, run or dismiss a command |
 
 Start typing in the sidebar, New Tab or the command palette to find visited pages, previous searches and open tabs in this container. Use ↑ and ↓ to select, Tab to fill the field, Enter to open and Esc to dismiss. You can also click a result. Searches and visited addresses are saved locally, and autocomplete works offline.
+
+On macOS the menu bar has the same actions, next to their shortcuts.
 
 **Settings → Commands** lists keyboard shortcuts and where to find actions that use a menu. Search by name, key combination or function.
 

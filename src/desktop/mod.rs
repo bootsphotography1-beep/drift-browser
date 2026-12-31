@@ -19,6 +19,11 @@ mod icons;
 mod import;
 mod keyboard;
 #[cfg(target_os = "macos")]
+#[path = "macos_menu.rs"]
+mod menu;
+#[cfg(any(target_os = "macos", test))]
+mod menubar;
+#[cfg(target_os = "macos")]
 #[path = "macos_offer.rs"]
 mod offer;
 #[cfg(target_os = "macos")]
@@ -320,6 +325,14 @@ enum Command {
     /// Something is dragged across the pages, and nothing in them gets marked.
     Hold(bool),
     Settings,
+    /// Settings, at the list of commands and shortcuts.
+    #[cfg(any(target_os = "macos", test))]
+    Reference,
+    /// Open or close the inspector of the page in front. Only the menu bar asks
+    /// for it, never a document.
+    #[cfg(any(target_os = "macos", test))]
+    #[serde(skip_deserializing)]
+    Inspect,
     #[cfg(target_os = "macos")]
     BrowserStatus,
     #[cfg(target_os = "macos")]
@@ -1892,6 +1905,17 @@ impl Shell {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    fn tell_menu(&self) {
+        let ws = self.model.current();
+        menu::tell(
+            self.setup,
+            self.closed.as_ref().is_some_and(|(id, _, _)| *id == ws.id),
+            self.prefs.tab_position == preferences::TabPosition::Side,
+            self.pages.get(&ws.active).map(|page| &page.view),
+        );
+    }
+
     fn save_icons(&self) {
         if self.icons.save().is_err() {
             eprintln!("floe: icons were not saved");
@@ -2456,6 +2480,19 @@ impl Shell {
                 self.chrome.focus()?;
                 self.sync()?;
             }
+            #[cfg(any(target_os = "macos", test))]
+            Command::Reference => {
+                self.command(Command::Settings)?;
+                self.chrome.evaluate_script("settingsPart('commands')")?;
+            }
+            #[cfg(target_os = "macos")]
+            Command::Inspect => {
+                if let Some(page) = self.pages.get(&active) {
+                    menu::inspect(&page.view)?;
+                }
+            }
+            #[cfg(all(test, not(target_os = "macos")))]
+            Command::Inspect => {}
             Command::Blocking(enabled) => {
                 let mut policy = self.proxy.shield.policy.borrow().clone();
                 policy.enabled = enabled;
@@ -3840,6 +3877,7 @@ pub fn run() -> Result<()> {
                     if waited && !shell.palette_loads() {
                         platform::release();
                     }
+                    shell.tell_menu();
                     result
                 };
                 if result.is_err() {
