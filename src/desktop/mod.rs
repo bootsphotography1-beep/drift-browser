@@ -2494,7 +2494,10 @@ impl Shell {
                 } else {
                     self.sync()?;
                 }
-                self.show_downloads()?;
+                self.chrome.evaluate_script(&format!(
+                    "window.receiveDownloads({})",
+                    self.desk.initial_state()
+                ))?;
                 #[cfg(target_os = "macos")]
                 if std::env::var_os("FLOE_DIAGNOSTICS").is_some() {
                     // Use the tab's computed family in the running WKWebView.

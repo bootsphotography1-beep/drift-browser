@@ -253,15 +253,26 @@ impl Desk {
             .map_or(Ok(false), |path| native::show(&path).map(|()| true))
     }
 
+    /// Initial snapshot for `Init` without touching the Downloads folder.
+    /// Opening the popover immediately requests `downloadList` for live status.
+    pub fn initial_state(&self) -> serde_json::Value {
+        self.format_state(false)
+    }
+
     /// What the chrome draws. It never needs the path.
     pub fn state(&self) -> serde_json::Value {
+        self.format_state(true)
+    }
+
+    fn format_state(&self, check_files: bool) -> serde_json::Value {
         let list = self.list.borrow();
         (list.items().iter())
             .map(|d| {
                 json!({
                     "id": d.id, "name": d.name, "state": d.state,
                     "received": d.received, "total": d.total,
-                    "gone": d.state == State::Completed
+                    "gone": check_files
+                        && d.state == State::Completed
                         && !self.available(d),
                 })
             })
