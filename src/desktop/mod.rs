@@ -3545,14 +3545,42 @@ enum Face {
 // of this view. Never install the capability as a navigation-wide user script.
 fn chrome_document(face: Face) -> (String, String) {
     let channel = uuid::Uuid::new_v4().simple().to_string();
-    let source = include_str!(concat!(env!("OUT_DIR"), "/chrome.html"))
-        .replace("__FLOE_NONCE__", &uuid::Uuid::new_v4().simple().to_string())
-        .replace("__FLOE_CHANNEL__", &channel);
-    let html = match face {
-        Face::Window => source,
-        Face::Early => source.replacen("<html ", "<html data-early inert ", 1),
-        Face::Palette => source.replacen("<body>", "<body class=palette>", 1),
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let template = include_str!(concat!(env!("OUT_DIR"), "/chrome.html"));
+    let mut patch = match face {
+        Face::Window => None,
+        Face::Early => Some(("<html ", "<html data-early inert ")),
+        Face::Palette => Some(("<body>", "<body class=palette>")),
     };
+    let mut html = String::with_capacity(template.len() + 96);
+    let mut push = |segment: &str| {
+        if let Some((needle, with)) = patch {
+            if let Some((a, b)) = segment.split_once(needle) {
+                html.push_str(a);
+                html.push_str(with);
+                html.push_str(b);
+                patch = None;
+                return;
+            }
+        }
+        html.push_str(segment);
+    };
+    let mut rest = template;
+    while let Some(pos) = rest.find("__FLOE_") {
+        push(&rest[..pos]);
+        let tail = &rest[pos..];
+        if let Some(after) = tail.strip_prefix("__FLOE_NONCE__") {
+            html.push_str(&nonce);
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("__FLOE_CHANNEL__") {
+            html.push_str(&channel);
+            rest = after;
+        } else {
+            html.push_str("__FLOE_");
+            rest = &tail["__FLOE_".len()..];
+        }
+    }
+    push(rest);
     (html, channel)
 }
 
