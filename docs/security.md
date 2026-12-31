@@ -285,11 +285,14 @@ This section is deliberately narrower than "floe sends nothing at all."
     (Google by default) — what you type in the address bar stays on the
     device until you submit it;
     <!-- Sources: docs/architecture.md:11; src/desktop/security.js:11,21. -->
-  - on macOS, a native fetch of the current site's `/favicon.ico` when a
-    page finishes loading — HTTPS only, no redirects, user agent `floe`;
-    <!-- Sources: src/desktop/mod.rs:2783-2787 (finished load calls icon);
-         src/desktop/macos.rs:1057-1093; src/desktop/icons.rs:49-54;
-         src/desktop/canvas.rs:220-240 (shared agent: https_only, UA "floe"). -->
+  - on macOS, native fetches for the icon of a page: the icon links it names,
+    best first, then `/favicon.ico` of its site, until one is a picture. They
+    happen when the page arrives and when it changes its links, at most once a
+    second. HTTPS only (except a loopback site's own icon), at most five
+    redirects, each checked like the first address. No cookies, credentials or
+    referrer. The user agent is the one that pages see. No icon service is used;
+    <!-- Sources: src/desktop/favicon.rs (within_reach, follow, search);
+         src/desktop/favicon.js; src/desktop/macos_icons.rs. -->
   - if you connect Canvas, an initial refresh when the widget appears, a
     check once a minute while it is mounted, and a refresh once ten minutes
     have passed when connected and the document is visible. Disconnecting

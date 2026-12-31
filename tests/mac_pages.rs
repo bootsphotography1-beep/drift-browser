@@ -12,6 +12,8 @@ fn main() {
         desktop::page_test::navigation();
     } else if std::env::args().nth(1).as_deref() == Some("--plain-http") {
         desktop::page_test::plain_http();
+    } else if std::env::args().nth(1).as_deref() == Some("--site-icons") {
+        desktop::page_test::site_icons();
     } else if std::env::args().nth(1).as_deref() == Some("--login-redirect") {
         desktop::page_test::login_redirect();
     } else if std::env::args().nth(1).as_deref() == Some("--sign-in-steps") {

@@ -52,6 +52,17 @@ pub struct Suggestion<'a> {
     tab: Option<TabId>,
 }
 
+impl Suggestion<'_> {
+    /// Where it leads. Terms to search for lead to no site of their own.
+    pub fn address(&self) -> &str {
+        if self.search {
+            ""
+        } else {
+            self.value
+        }
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

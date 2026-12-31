@@ -75,9 +75,11 @@ impl Worker {
                             .and_then(|store| store.search(&query, stale));
                         if let Ok(hits) = matches {
                             if !hits.is_empty() {
+                                let urls = hits.iter().map(|hit| hit.url.clone()).collect();
                                 let data = serde_json::to_string(&(request.revision, query, hits))
                                     .unwrap();
-                                let _ = sender.send_event((window, Event::History(request, data)));
+                                let event = Event::History(request, data, urls);
+                                let _ = sender.send_event((window, event));
                             }
                         }
                     }
@@ -102,8 +104,10 @@ impl Worker {
                         if stale() {
                             continue;
                         }
+                        let urls = hits.iter().map(|hit| hit.address().to_owned()).collect();
                         let data = serde_json::to_string(&(request.revision, hits)).unwrap();
-                        let _ = sender.send_event((window, Event::Suggestions(request, data)));
+                        let event = Event::Suggestions(request, data, urls);
+                        let _ = sender.send_event((window, event));
                         if request.floating {
                             imported =
                                 Some((Instant::now() + Duration::from_millis(100), request, query));

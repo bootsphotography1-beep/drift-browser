@@ -13,8 +13,12 @@ mod canvas;
 #[cfg(target_os = "macos")]
 mod dialogs;
 mod downloads;
+mod favicon;
 mod handoff;
 mod history;
+#[cfg(target_os = "macos")]
+#[path = "macos_icons.rs"]
+mod icon_links;
 mod icons;
 mod import;
 mod keyboard;
@@ -525,8 +529,9 @@ enum Event {
     Login(TabId, Box<passwords::Form>),
     Verified(uuid::Uuid, bool),
     Imported(u64, import::Report),
-    Suggestions(search::Request, String),
-    History(search::Request, String),
+    /// The matches, and the address of each.
+    Suggestions(search::Request, String, Vec<String>),
+    History(search::Request, String, Vec<String>),
     SaveFailed,
     /// A later launch of floe, with or without a link.
     Link(Option<Url>),
@@ -559,7 +564,7 @@ enum Event {
     /// A page wants to go to a site that has not been asked for https yet, in
     /// its own tab or in a new one.
     Plain(TabId, Url, bool),
-    /// The page's address when it was asked, and its icon if it has one.
+    /// The site that was asked for an icon, and a PNG of it if it has one.
     Icon(TabId, String, Option<Vec<u8>>),
     #[cfg(windows)]
     Sample(TabId, u32, String),
@@ -1081,6 +1086,8 @@ impl Shell {
         platform::verify_store(&view, profile)?;
         #[cfg(target_os = "macos")]
         offer::watch(&view, route.clone(), id)?;
+        #[cfg(target_os = "macos")]
+        icon_links::watch(&view, route.clone(), id)?;
         let from = downloads::Origin {
             tab: id,
             popup: None,
@@ -1517,7 +1524,8 @@ impl Shell {
             self.drop_page(tab)?;
             self.snapshots.remove(&tab);
         }
-        let clean = self.search.forget(profile) && imported.is_ok();
+        let clean =
+            self.search.forget(profile) & self.icons.forget(profile).is_ok() && imported.is_ok();
         let (sender, window) = (self.proxy.sender.clone(), self.window.id());
         let view = platform::clear_store(&self.window, &self.chrome, profile, move |done| {
             let _ = sender.send_event((window, Event::Cleared(id, done)));
@@ -1744,9 +1752,8 @@ impl Shell {
         let open: HashSet<TabId> = (self.model.workspaces.iter())
             .flat_map(|w| w.tabs.iter().map(|t| t.id))
             .collect();
-        if self.icons.keep(|id| open.contains(&id)) {
-            self.save_icons();
-        }
+        self.icons.keep(|id| open.contains(&id));
+        self.save_icons(false);
         self.sleep_hidden();
         if self.setup {
             return self.render();
@@ -1793,7 +1800,7 @@ impl Shell {
         let mut tab = json!({
             "id": t.id, "title": t.title, "url": url, "pinned": t.pinned,
             "folder": t.folder, "saved": t.saved,
-            "icon": self.icons.key(t.id, &t.url),
+            "icon": self.icons.key(t.id, &t.url, |id| self.owner(id)),
             "loading": page.is_some_and(|p| p.loading || p.going),
             "going": page.is_some_and(|p| p.going),
             "fresh": page.is_some_and(|p| !p.settled),
@@ -1848,7 +1855,8 @@ impl Shell {
             let tab = self.model.tab(now.id)?;
             Some(json!({
                 "id": now.id, "playing": now.playing, "muted": now.muted,
-                "title": tab.title, "url": tab.url, "icon": self.icons.key(now.id, &tab.url),
+                "title": tab.title, "url": tab.url,
+                "icon": self.icons.key(now.id, &tab.url, |id| self.owner(id)),
             }))
         });
         #[cfg_attr(windows, allow(unused_mut))]
@@ -1886,16 +1894,31 @@ impl Shell {
         let tabs = (self.near().chain([self.model.current()])).flat_map(|w| &w.tabs);
         let heard = self.sound.now().and_then(|now| self.model.tab(now.id));
         let tabs = tabs.chain(heard);
-        let icons = self.icons.deliver(tabs.map(|t| (t.id, t.url.as_str())));
+        let tabs = tabs.map(|t| (t.id, t.url.as_str()));
+        let icons = self.icons.deliver(tabs, |id| self.owner(id));
         self.chrome
             .evaluate_script(&format!("{icons}window.render({state})"))?;
         Ok(())
     }
 
-    fn save_icons(&self) {
+    /// The container of a tab, if the tab is still there.
+    fn owner(&self, id: TabId) -> Option<icons::Owner> {
+        (self.model.workspaces.iter())
+            .find(|w| w.tabs.iter().any(|t| t.id == id))
+            .map(|w| w.profile)
+    }
+
+    /// Write new icons to the disk, but not many times in a row unless floe is
+    /// about to close. Returns when to come back for the rest.
+    fn save_icons(&mut self, closing: bool) -> Option<Instant> {
+        let due = self.icons.due()?;
+        if due > Instant::now() && !closing {
+            return Some(due);
+        }
         if self.icons.save().is_err() {
             eprintln!("floe: icons were not saved");
         }
+        None
     }
 
     /// The system supplies the default typeface. The other three stay out of the
@@ -2003,6 +2026,7 @@ impl Shell {
             let view = builder.build_as_child(&self.window)?;
             #[cfg(windows)]
             platform::shortcuts(&view, self.proxy.clone())?;
+            self.icons.renew(icons::View::Palette);
             self.palette = Some(Palette {
                 view,
                 ready: false,
@@ -2089,6 +2113,7 @@ impl Shell {
         // The writer drains on drop. Never await a web process
         // here. A stalled renderer must not keep the window alive.
         self.desk.close();
+        self.save_icons(true);
         self.popups.retain(|_| false);
         for page in self.pages.values() {
             platform::silence(&page.view);
@@ -2167,6 +2192,9 @@ impl Shell {
         self.model.remove_workspace(id);
         self.persist();
         self.search.forget(Some(profile));
+        if self.icons.forget(Some(profile)).is_err() {
+            eprintln!("floe: icons were not saved");
+        }
         self.sync()?;
 
         Ok(())
@@ -2956,7 +2984,8 @@ impl Shell {
             }
             Event::Link(url) => return self.open(url),
             Event::Cleared(id, clean) => return self.cleared(id, clean),
-            Event::History(request, ref data) | Event::Suggestions(request, ref data) => {
+            Event::History(request, ref data, ref urls)
+            | Event::Suggestions(request, ref data, ref urls) => {
                 let ws = self.model.current();
                 if !self.search.current(request)
                     || ws.id != request.workspace
@@ -2964,20 +2993,23 @@ impl Shell {
                 {
                     return Ok(());
                 }
-                let view = if request.floating {
+                let (view, face) = if request.floating {
                     let Some(palette) = self.palette.as_ref().filter(|p| p.shown && p.ready) else {
                         return Ok(());
                     };
-                    &palette.view
+                    (&palette.view, icons::View::Palette)
                 } else {
-                    &self.chrome
+                    (&*self.chrome, icons::View::Chrome)
                 };
                 let callback = if matches!(event, Event::History(..)) {
                     "historyMatches"
                 } else {
                     "receiveSuggestions"
                 };
-                view.evaluate_script(&format!("window.{callback}(...{data})"))?;
+                let urls = urls.iter().map(String::as_str);
+                let (pictures, keys) = self.icons.offer(face, ws.profile, urls);
+                let keys = json!(keys);
+                view.evaluate_script(&format!("{pictures}window.{callback}(...{data},{keys})"))?;
                 return Ok(());
             }
             Event::Canvas(reply) => {
@@ -3060,10 +3092,11 @@ impl Shell {
             #[cfg(windows)]
             Event::Asked => return Ok(()),
             Event::Icon(id, url, bytes) => {
-                if self.model.tab(id).is_some_and(|tab| tab.url == url)
-                    && self.icons.set(id, &url, bytes.as_deref())
-                {
-                    self.save_icons();
+                // The site, and not the whole address, which may have changed since.
+                let here = (self.model.tab(id)).is_some_and(|t| icons::same_site(&t.url, &url));
+                let owner = self.owner(id).filter(|_| here);
+                if owner.is_some_and(|o| self.icons.set(id, o, &url, bytes.as_deref())) {
+                    self.save_icons(false);
                     let heard = self.sound.now().is_some_and(|now| now.id == id);
                     if heard || self.model.current().tabs.iter().any(|t| t.id == id) {
                         self.render()?;
@@ -3306,7 +3339,10 @@ impl Shell {
                     trace("page load finished");
                     #[cfg(windows)]
                     let _ = platform::cosmetics(&page.view, &self.proxy);
+                    #[cfg(windows)]
                     platform::icon(&page.view, &self.proxy, id)?;
+                    #[cfg(target_os = "macos")]
+                    icon_links::loaded(&page.view, &self.proxy, id);
                     if page.reveal(on_screen, carried)? {
                         arriving(&self.chrome, id)?;
                     }
@@ -3701,6 +3737,9 @@ pub fn run() -> Result<()> {
                 wake = wake.min(next);
             }
             if let Some(next) = shell.hurry(now) {
+                wake = wake.min(next);
+            }
+            if let Some(next) = shell.save_icons(false) {
                 wake = wake.min(next);
             }
             #[cfg(target_os = "macos")]

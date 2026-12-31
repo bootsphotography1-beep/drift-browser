@@ -1,5 +1,7 @@
-//! Site icons for the tab list. Each tab keeps the icon its own page asked for,
-//! saved beside the session, so a sleeping or restored tab still shows it.
+//! Site icons for the tab list and for suggestions. Each tab keeps the icon its
+//! own page asked for. Each container also remembers the last icon of the sites
+//! that were open in it, for a page that is not loaded: a pin after a restart, a
+//! new tab, or a page in the history. Both are saved beside the session.
 use super::{preferences, TabId, Url};
 use base64::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -10,63 +12,65 @@ use std::{
     io,
     path::PathBuf,
     sync::LazyLock,
+    time::{Duration, Instant},
 };
 
-/// Far above any real favicon. A page cannot fill the disk with one.
-pub const LIMIT: usize = 256 * 1024;
+/// The container that a tab belongs to. `None` is Personal.
+pub type Owner = Option<[u8; 16]>;
+
+/// Sites that are remembered, over all containers. The oldest goes first.
+const SITES: usize = 256;
+/// A page may change its icon with every message. The file is not written as often.
+const PACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Icon {
+    /// The site it came from, as `site` names it.
     host: String,
     /// A complete `data:` URL.
     data: String,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Known {
+    owner: Owner,
+    #[serde(flatten)]
+    icon: Icon,
+}
+
+/// What the file holds. It was `tabs` alone before sites were remembered.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    tabs: HashMap<TabId, Icon>,
+    /// Newest first.
+    sites: Vec<Known>,
+}
+
+/// A document of floe that shows suggestions.
+#[derive(Clone, Copy)]
+pub enum View {
+    Chrome,
+    Palette,
+}
+
 #[derive(Default)]
 pub struct Icons {
-    tabs: HashMap<TabId, Icon>,
+    kept: Kept,
     /// Pictures the chrome already holds. State updates then carry only keys.
     sent: RefCell<HashSet<String>>,
+    /// The same for suggestions, in each document that shows them.
+    offered: RefCell<[HashSet<String>; 2]>,
+    dirty: bool,
+    saved: Option<Instant>,
 }
 
-/// Servers often mislabel icons, so the bytes decide. An error page is no icon.
-fn mime(bytes: &[u8]) -> Option<&'static str> {
-    Some(match bytes {
-        [0x89, b'P', b'N', b'G', ..] => "image/png",
-        [0, 0, 1, 0, ..] => "image/x-icon",
-        [b'G', b'I', b'F', b'8', ..] => "image/gif",
-        [0xff, 0xd8, 0xff, ..] => "image/jpeg",
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
-        _ => {
-            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
-            let html = head.to_ascii_lowercase().contains("<html");
-            (head.contains("<svg") && !html).then_some("image/svg+xml")?
-        }
-    })
-}
-
-#[cfg(any(target_os = "macos", test))]
-pub fn favicon(page: &str) -> Option<Url> {
-    let page = Url::parse(page).ok()?;
-    if page.scheme() != "https" || !floe::address::permitted(&page) {
-        return None;
-    }
-    page.join("/favicon.ico").ok()
-}
-
-fn encode(bytes: &[u8]) -> Option<String> {
-    if bytes.len() > LIMIT {
-        return None;
-    }
-    Some(format!(
-        "data:{};base64,{}",
-        mime(bytes)?,
-        BASE64_STANDARD.encode(bytes)
-    ))
+fn encode(png: &[u8]) -> String {
+    format!("data:image/png;base64,{}", BASE64_STANDARD.encode(png))
 }
 
 /// The first run's tabs have icons before anything was ever loaded.
-fn starter(host: &str) -> Option<&'static str> {
+fn starter(site: &str) -> Option<&'static str> {
     static ALL: LazyLock<[(&str, String); 3]> = LazyLock::new(|| {
         [
             (
@@ -82,15 +86,31 @@ fn starter(host: &str) -> Option<&'static str> {
                 &include_bytes!("../../assets/sites/youtube.png")[..],
             ),
         ]
-        .map(|(host, png)| (host, encode(png).unwrap_or_default()))
+        .map(|(site, png)| (site, encode(png)))
     });
     ALL.iter()
-        .find(|(name, _)| *name == host)
+        .find(|(name, _)| *name == site)
         .map(|(_, data)| data.as_str())
 }
 
-fn host(url: &str) -> Option<String> {
-    Url::parse(url).ok()?.host_str().map(str::to_owned)
+/// The site an icon belongs to: the host, and everything that sets the origin
+/// apart where it is not the usual https. Servers on this computer often share a
+/// host. A site without https has none, because anybody could have sent its icon.
+fn site(url: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    if !floe::address::permitted(&url) {
+        return None;
+    }
+    if url.scheme() == "https" && url.port().is_none() {
+        return url.host_str().map(str::to_owned);
+    }
+    Some(url.origin().ascii_serialization())
+}
+
+/// Whether an icon that was found for `one` may stand for `other`. The rest of
+/// an address changes while a page is open, as Gmail's does.
+pub fn same_site(one: &str, other: &str) -> bool {
+    site(one).is_some_and(|name| site(other) == Some(name))
 }
 
 fn path() -> Option<PathBuf> {
@@ -100,72 +120,140 @@ fn path() -> Option<PathBuf> {
 impl Icons {
     /// Icons can always be fetched again, so an unreadable file is just empty.
     pub fn load() -> Self {
-        let tabs = path()
+        let kept = path()
             .and_then(|p| super::local_profile().ok()?.read(&p, 64 * 1024 * 1024).ok())
             .map(|bytes| Self::decode(&bytes))
             .unwrap_or_default();
         Self {
-            tabs,
+            kept,
             ..Self::default()
         }
     }
 
-    fn decode(bytes: &[u8]) -> HashMap<TabId, Icon> {
-        let mut tabs: HashMap<TabId, Icon> = serde_json::from_slice(bytes).unwrap_or_default();
-        tabs.retain(|_, icon| icon.data.starts_with("data:image/"));
-        tabs
+    fn decode(bytes: &[u8]) -> Kept {
+        // The flat form first: read as `Kept` it would come out empty.
+        let mut kept = match serde_json::from_slice(bytes) {
+            Ok(tabs) => Kept {
+                tabs,
+                ..Kept::default()
+            },
+            Err(_) => serde_json::from_slice(bytes).unwrap_or_default(),
+        };
+        // Earlier versions kept what the site had sent, drawings included.
+        let picture = |icon: &Icon| {
+            icon.data.starts_with("data:image/") && !icon.data.starts_with("data:image/svg")
+        };
+        kept.tabs.retain(|_, icon| picture(icon));
+        kept.sites.retain(|known| picture(&known.icon));
+        kept.sites.truncate(SITES);
+        kept
     }
 
-    pub fn save(&self) -> io::Result<()> {
+    pub fn save(&mut self) -> io::Result<()> {
+        self.saved = Some(Instant::now());
+        self.dirty = false;
         let Some(path) = path() else { return Ok(()) };
-        super::local_profile()?.write(&path, &serde_json::to_vec(&self.tabs)?)
+        super::local_profile()?.write(&path, &serde_json::to_vec(&self.kept)?)
     }
 
-    /// Records what the page at `url` uses. `None` means it has no icon.
-    /// Returns whether anything changed.
-    pub fn set(&mut self, id: TabId, url: &str, bytes: Option<&[u8]>) -> bool {
-        let next = host(url).and_then(|host| {
-            let data = encode(bytes?)?;
+    /// Whether something waits to be saved, and when that may happen.
+    pub fn due(&self) -> Option<Instant> {
+        self.dirty
+            .then(|| self.saved.map_or_else(Instant::now, |at| at + PACE))
+    }
+
+    /// Records what the page at `url` uses, a PNG that floe has made. `None` means
+    /// it has no icon. Returns whether anything changed.
+    pub fn set(&mut self, id: TabId, owner: Owner, url: &str, png: Option<&[u8]>) -> bool {
+        let next = site(url).and_then(|host| {
+            let data = encode(png?);
             Some(Icon { host, data })
         });
-        if self.tabs.get(&id) == next.as_ref() {
-            return false;
+        let mut changed = self.kept.tabs.get(&id) != next.as_ref();
+        if let Some(icon) = &next {
+            changed |= self.learn(owner, icon);
         }
-        match next {
-            Some(icon) => self.tabs.insert(id, icon),
-            None => self.tabs.remove(&id),
-        };
-        true
+        if changed {
+            match next {
+                Some(icon) => self.kept.tabs.insert(id, icon),
+                None => self.kept.tabs.remove(&id),
+            };
+            self.dirty = true;
+        }
+        changed
+    }
+
+    fn learn(&mut self, owner: Owner, icon: &Icon) -> bool {
+        let sites = &mut self.kept.sites;
+        let old = (sites.iter()).position(|k| k.owner == owner && k.icon.host == icon.host);
+        let changed = old.is_none_or(|i| sites[i].icon != *icon);
+        if let Some(i) = old {
+            sites.remove(i);
+        }
+        let icon = icon.clone();
+        sites.insert(0, Known { owner, icon });
+        sites.truncate(SITES);
+        changed
+    }
+
+    /// Whether the page of this tab has brought an icon itself.
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn own(&self, id: TabId) -> bool {
+        self.kept.tabs.contains_key(&id)
     }
 
     /// Forgets closed tabs. Returns whether there were any.
     pub fn keep(&mut self, live: impl Fn(TabId) -> bool) -> bool {
-        let before = self.tabs.len();
-        self.tabs.retain(|id, _| live(*id));
-        before != self.tabs.len()
+        let before = self.kept.tabs.len();
+        self.kept.tabs.retain(|id, _| live(*id));
+        let gone = before != self.kept.tabs.len();
+        self.dirty |= gone;
+        gone
     }
 
-    /// Never borrow a site icon from another profile.
-    fn find(&self, id: TabId, url: &str) -> Option<&str> {
-        let host = host(url)?;
-        self.tabs
-            .get(&id)
-            .filter(|icon| icon.host == host)
-            .map(|icon| icon.data.as_str())
+    /// The sites say where somebody was, so they go with the history of a container.
+    pub fn forget(&mut self, owner: Owner) -> io::Result<()> {
+        self.kept.sites.retain(|known| known.owner != owner);
+        self.save()
+    }
+
+    /// Never borrow a site icon from another container.
+    fn known(&self, owner: Owner, url: &str) -> Option<&str> {
+        let host = site(url)?;
+        (self.kept.sites.iter())
+            .find(|known| known.owner == owner && known.icon.host == host)
+            .map(|known| known.icon.data.as_str())
             .or_else(|| starter(&host))
     }
 
-    pub fn key(&self, id: TabId, url: &str) -> Option<String> {
-        self.find(id, url).map(key)
+    fn find(&self, id: TabId, url: &str, owner: impl Fn(TabId) -> Option<Owner>) -> Option<&str> {
+        let own = self.kept.tabs.get(&id);
+        if let Some(icon) = own.filter(|icon| site(url).as_ref() == Some(&icon.host)) {
+            return Some(&icon.data);
+        }
+        self.known(owner(id)?, url)
+    }
+
+    pub fn key(
+        &self,
+        id: TabId,
+        url: &str,
+        owner: impl Fn(TabId) -> Option<Owner>,
+    ) -> Option<String> {
+        self.find(id, url, owner).map(key)
     }
 
     /// Keep both sides of the bridge bounded by the current tab lists.
     /// A revisited container can request a previously discarded icon again.
-    pub fn deliver<'a>(&self, tabs: impl Iterator<Item = (TabId, &'a str)>) -> String {
+    pub fn deliver<'a>(
+        &self,
+        tabs: impl Iterator<Item = (TabId, &'a str)>,
+        owner: impl Fn(TabId) -> Option<Owner>,
+    ) -> String {
         let mut sent = self.sent.borrow_mut();
         let mut live = HashSet::new();
         let mut script = String::new();
-        for data in tabs.filter_map(|(id, url)| self.find(id, url)) {
+        for data in tabs.filter_map(|(id, url)| self.find(id, url, &owner)) {
             let key = key(data);
             if !sent.contains(&key) && !live.contains(&key) {
                 script += &format!("window.siteIcon('{key}',{});", serde_json::json!(data));
@@ -177,6 +265,38 @@ impl Icons {
         }
         *sent = live;
         script
+    }
+
+    /// Icons for a list of suggestions: a script with the pictures that `view` does
+    /// not have yet, and the key for each address.
+    pub fn offer<'a>(
+        &self,
+        view: View,
+        owner: Owner,
+        urls: impl Iterator<Item = &'a str>,
+    ) -> (String, Vec<Option<String>>) {
+        let offered = &mut self.offered.borrow_mut()[view as usize];
+        let mut script = String::new();
+        if offered.len() > 64 {
+            offered.clear();
+            script += "window.hitIcon(null);";
+        }
+        let keys = urls
+            .map(|url| {
+                let data = self.known(owner, url)?;
+                let key = key(data);
+                if offered.insert(key.clone()) {
+                    script += &format!("window.hitIcon('{key}',{});", serde_json::json!(data));
+                }
+                Some(key)
+            })
+            .collect();
+        (script, keys)
+    }
+
+    /// The document of this view is a new one and has no pictures.
+    pub fn renew(&self, view: View) {
+        self.offered.borrow_mut()[view as usize].clear();
     }
 }
 
@@ -190,51 +310,146 @@ fn key(data: &str) -> String {
 mod tests {
     use super::*;
 
+    const PERSONAL: Owner = None;
+    const WORK: Owner = Some([7; 16]);
+
     fn has(icons: &Icons, id: TabId, url: &str) -> bool {
-        icons.key(id, url).is_some()
+        icon(icons, id, PERSONAL, url).is_some()
     }
 
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nown";
-    const ICO: &[u8] = &[0, 0, 1, 0, 1, 0];
+    fn icon(icons: &Icons, id: TabId, owner: Owner, url: &str) -> Option<String> {
+        icons.key(id, url, |_| Some(owner))
+    }
+
+    fn reopened(icons: &Icons) -> Icons {
+        Icons {
+            kept: Icons::decode(&serde_json::to_vec(&icons.kept).unwrap()),
+            ..Icons::default()
+        }
+    }
+
+    const ONE: &[u8] = b"\x89PNG\r\n\x1a\none";
+    const TWO: &[u8] = b"\x89PNG\r\n\x1a\ntwo";
 
     #[test]
     fn a_tab_shows_the_icon_of_the_site_it_is_on() {
         let mut icons = Icons::default();
-        assert!(icons.set(4, "https://a.test/one", Some(PNG)));
-        assert!(!icons.set(4, "https://a.test/two", Some(PNG)), "unchanged");
+        assert!(icons.set(4, PERSONAL, "https://a.test/one", Some(ONE)));
+        assert!(
+            !icons.set(4, PERSONAL, "https://a.test/two", Some(ONE)),
+            "unchanged"
+        );
         assert!(has(&icons, 4, "https://a.test/three"));
         assert!(!has(&icons, 4, "https://b.test/"), "left that site");
-        assert!(
-            !has(&icons, 9, "https://a.test/"),
-            "another tab may belong to a different profile"
-        );
         // Two pages of one site may use different icons.
-        assert!(icons.set(9, "https://a.test/mail", Some(ICO)));
+        assert!(icons.set(9, PERSONAL, "https://a.test/mail", Some(TWO)));
         assert_ne!(
-            icons.key(4, "https://a.test/"),
-            icons.key(9, "https://a.test/mail")
+            icon(&icons, 4, PERSONAL, "https://a.test/"),
+            icon(&icons, 9, PERSONAL, "https://a.test/mail")
         );
-        assert!(icons.set(4, "https://a.test/", None));
-        assert!(icons.keep(|id| id != 9));
-        assert!(!has(&icons, 4, "https://a.test/"));
+        // It changes when the page changes it.
+        assert!(icons.set(9, PERSONAL, "https://a.test/mail", Some(ONE)));
+        assert_eq!(
+            icon(&icons, 4, PERSONAL, "https://a.test/"),
+            icon(&icons, 9, PERSONAL, "https://a.test/mail")
+        );
     }
 
     #[test]
-    fn favicon_never_copies_page_secrets_or_accepts_plaintext() {
-        assert_eq!(
-            favicon("https://site.test:8443/private?code=secret#token")
-                .unwrap()
-                .as_str(),
-            "https://site.test:8443/favicon.ico"
-        );
-        for page in [
-            "http://site.test",
-            "https://u:p@site.test",
-            "file:///tmp/a",
-            "data:,x",
+    fn a_site_is_known_before_its_page_loads_but_only_in_its_container() {
+        let mut icons = Icons::default();
+        icons.set(4, PERSONAL, "https://mail.test/#inbox", Some(ONE));
+        assert!(has(&icons, 9, "https://mail.test/"), "a new tab");
+        assert!(icon(&icons, 9, WORK, "https://mail.test/").is_none());
+        assert!(icons.key(9, "https://mail.test/", |_| None).is_none());
+        // A pin can come back from a restart with another number.
+        assert!(icons.keep(|_| false));
+        let icons = reopened(&icons);
+        assert!(has(&icons, 1, "https://mail.test/"));
+        assert!(icon(&icons, 1, WORK, "https://mail.test/").is_none());
+    }
+
+    #[test]
+    fn a_page_without_an_icon_falls_back_to_its_site() {
+        let mut icons = Icons::default();
+        icons.set(1, PERSONAL, "https://a.test/", Some(ONE));
+        icons.set(2, PERSONAL, "https://a.test/odd", Some(TWO));
+        assert!(icons.set(2, PERSONAL, "https://a.test/500", None));
+        assert!(has(&icons, 2, "https://a.test/500"));
+        icons.set(3, PERSONAL, "https://bare.test/", None);
+        assert!(!has(&icons, 3, "https://bare.test/"), "it never had one");
+    }
+
+    #[test]
+    fn an_icon_never_crosses_an_origin() {
+        let mut icons = Icons::default();
+        icons.set(1, PERSONAL, "https://a.test/", Some(ONE));
+        icons.set(1, PERSONAL, "http://localhost:3000/", Some(TWO));
+        for other in [
+            "http://a.test/",
+            "https://a.test:8443/",
+            "https://sub.a.test/",
+            "https://a.test.evil.test/",
+            "https://user@a.test/",
+            "http://localhost:5173/",
+            "https://localhost:3000/",
+            "about:blank",
+            "floe:settings",
+            "nonsense",
         ] {
-            assert!(favicon(page).is_none());
+            assert!(!has(&icons, 1, other) && !has(&icons, 2, other), "{other}");
+            assert!(!same_site("https://a.test/", other), "{other}");
         }
+        assert!(has(&icons, 2, "http://localhost:3000/deep"));
+        assert!(!same_site("about:blank", "about:blank"));
+        // Gmail changes its address while the icon is on its way.
+        assert!(same_site(
+            "https://mail.google.com/mail/u/0/#inbox",
+            "https://mail.google.com/"
+        ));
+        // Nothing is learned from a site without https.
+        assert!(!icons.set(5, PERSONAL, "http://plain.test/", Some(ONE)));
+    }
+
+    #[test]
+    fn clearing_a_container_forgets_its_sites_and_no_others() {
+        let mut icons = Icons::default();
+        icons.set(1, PERSONAL, "https://a.test/", Some(ONE));
+        icons.set(2, WORK, "https://a.test/", Some(TWO));
+        icons.kept.sites.retain(|known| known.owner != WORK);
+        assert!(icon(&icons, 8, WORK, "https://a.test/").is_none());
+        assert!(
+            icon(&icons, 2, WORK, "https://a.test/").is_some(),
+            "open tab"
+        );
+        assert!(has(&icons, 8, "https://a.test/"));
+    }
+
+    #[test]
+    fn the_oldest_site_makes_room() {
+        let mut icons = Icons::default();
+        for i in 0..SITES {
+            icons.set(1, PERSONAL, &format!("https://s{i}.test/"), Some(ONE));
+        }
+        icons.set(1, PERSONAL, "https://s0.test/", Some(ONE)); // used again
+        icons.set(1, PERSONAL, "https://new.test/", Some(ONE));
+        assert_eq!(icons.kept.sites.len(), SITES);
+        assert!(has(&icons, 2, "https://s0.test/") && has(&icons, 2, "https://new.test/"));
+        assert!(!has(&icons, 2, "https://s1.test/"));
+    }
+
+    #[test]
+    fn a_busy_icon_is_not_written_every_time() {
+        let mut icons = Icons::default();
+        assert!(icons.due().is_none());
+        icons.set(1, PERSONAL, "https://a.test/", Some(ONE));
+        assert!(icons.due().unwrap() <= Instant::now(), "the first at once");
+        icons.dirty = false;
+        icons.saved = Some(Instant::now());
+        assert!(!icons.set(1, PERSONAL, "https://a.test/", Some(ONE)));
+        assert!(icons.due().is_none(), "nothing new");
+        icons.set(1, PERSONAL, "https://a.test/", Some(TWO));
+        assert!(icons.due().unwrap() > Instant::now() + PACE / 2);
     }
 
     #[test]
@@ -246,30 +461,46 @@ mod tests {
     }
 
     #[test]
-    fn only_pictures_are_kept() {
-        assert_eq!(mime(PNG), Some("image/png"));
-        assert_eq!(mime(ICO), Some("image/x-icon"));
-        assert_eq!(mime(b"<?xml?><svg xmlns=''/>"), Some("image/svg+xml"));
-        assert_eq!(mime(b"<!doctype html><HTML><svg>"), None);
-        assert_eq!(mime(b""), None);
-        assert!(encode(&vec![0x89; LIMIT + 1]).is_none());
-        let file = br#"{"1":{"host":"a.test","data":"https://b.test/x.png"},"2":{"host":"a.test","data":"data:image/png;base64,AA"}}"#;
-        assert_eq!(Icons::decode(file).len(), 1);
-        assert!(Icons::decode(b"nonsense").is_empty());
+    fn files_of_every_version_are_read() {
+        let flat = br#"{"1":{"host":"a.test","data":"https://b.test/x.png"},"2":{"host":"a.test","data":"data:image/png;base64,AA"},"3":{"host":"a.test","data":"data:image/svg+xml;base64,AA"}}"#;
+        let kept = Icons::decode(flat);
+        assert_eq!(kept.tabs.keys().collect::<Vec<_>>(), [&2]);
+        // One of a version that knows more than this one.
+        let more =
+            br#"{"tabs":{"2":{"host":"a.test","data":"data:image/png;base64,AA"}},"homes":{}}"#;
+        assert_eq!(Icons::decode(more).tabs.len(), 1);
+        for broken in [&b"nonsense"[..], b"", b"[]", b"null"] {
+            let kept = Icons::decode(broken);
+            assert!(kept.tabs.is_empty() && kept.sites.is_empty());
+        }
     }
 
     #[test]
     fn each_picture_is_delivered_once() {
         let mut icons = Icons::default();
-        icons.set(1, "https://a.test/", Some(PNG));
-        let tabs = || [(1, "https://a.test/"), (2, "https://a.test/b")].into_iter();
-        assert_eq!(icons.deliver(tabs()).matches("siteIcon").count(), 1);
-        assert_eq!(icons.deliver(tabs()), "");
-        let key = icons.key(1, "https://a.test/").unwrap();
-        assert_eq!(
-            icons.deliver(std::iter::empty()),
-            format!("window.siteIcon('{key}',null);")
-        );
-        assert_eq!(icons.deliver(tabs()).matches("siteIcon").count(), 1);
+        icons.set(1, PERSONAL, "https://a.test/", Some(ONE));
+        let deliver = |tabs: &[(TabId, &str)]| icons.deliver(tabs.iter().copied(), |_| Some(None));
+        let tabs = [(1, "https://a.test/"), (2, "https://a.test/b")];
+        assert_eq!(deliver(&tabs).matches("siteIcon").count(), 1);
+        assert_eq!(deliver(&tabs), "");
+        let key = icon(&icons, 1, PERSONAL, "https://a.test/").unwrap();
+        assert_eq!(deliver(&[]), format!("window.siteIcon('{key}',null);"));
+        assert_eq!(deliver(&tabs).matches("siteIcon").count(), 1);
+    }
+
+    #[test]
+    fn suggestions_bring_their_own_pictures_to_each_view() {
+        let mut icons = Icons::default();
+        icons.set(1, WORK, "https://a.test/", Some(ONE));
+        let urls = ["https://a.test/x", "https://none.test/", "https://a.test/y"];
+        let offer = |view, owner| icons.offer(view, owner, urls.into_iter());
+        let (script, keys) = offer(View::Palette, WORK);
+        assert_eq!(script.matches("hitIcon").count(), 1);
+        assert!(keys[0].is_some() && keys[0] == keys[2] && keys[1].is_none());
+        assert_eq!(offer(View::Palette, WORK), (String::new(), keys.clone()));
+        assert_eq!(offer(View::Chrome, WORK).0, script, "another document");
+        assert_eq!(offer(View::Palette, PERSONAL).1, [None, None, None]);
+        icons.renew(View::Palette);
+        assert_eq!(offer(View::Palette, WORK).0, script, "it was made again");
     }
 }

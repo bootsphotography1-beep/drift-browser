@@ -1264,46 +1264,6 @@ fn compile(shield: &Rc<Shield>, next: Option<Policy>) -> Result<()> {
     Ok(())
 }
 
-/// WKWebView has no icon API. Use the native view URL only, never a URL
-/// supplied by page script. An overloaded fetcher falls back to the globe.
-pub fn icon(view: &WebView, proxy: &Proxy, id: TabId) -> Result<()> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-    let Some(page) = shown(view) else {
-        return Ok(());
-    };
-    let Some(url) = super::icons::favicon(&page) else {
-        return Ok(());
-    };
-    if ACTIVE
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-            (n < 6).then_some(n + 1)
-        })
-        .is_err()
-    {
-        return Ok(());
-    }
-    let sender = proxy.sender.clone();
-    let target = proxy.target.get();
-    std::thread::spawn(move || {
-        let bytes = super::canvas::build_agent()
-            .get(url.as_str())
-            .call()
-            .ok()
-            .filter(|r| r.status().as_u16() == 200)
-            .and_then(|mut r| {
-                r.body_mut()
-                    .with_config()
-                    .limit(super::icons::LIMIT as u64)
-                    .read_to_vec()
-                    .ok()
-            });
-        ACTIVE.fetch_sub(1, Ordering::Relaxed);
-        let _ = sender.send_event((target, Event::Icon(id, page, bytes)));
-    });
-    Ok(())
-}
-
 use objc2::{rc::Retained, MainThreadOnly};
 use objc2_app_kit::{NSImage, NSImageScaling, NSImageView, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
