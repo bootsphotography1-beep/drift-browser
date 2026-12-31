@@ -123,9 +123,9 @@ impl Popups {
         })
     }
 
-    /// A tab must stay awake while a popup may still answer it.
-    pub fn answers(&self, tab: TabId) -> bool {
-        self.open.borrow().iter().any(|p| p.opener == tab)
+    /// Tabs with an open popup that may still answer them.
+    pub fn answering(&self) -> std::collections::HashSet<TabId> {
+        self.open.borrow().iter().map(|p| p.opener).collect()
     }
 
     /// Close every popup whose tab is not kept. The views go after the borrow

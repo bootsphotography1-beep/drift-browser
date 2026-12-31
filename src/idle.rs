@@ -4,7 +4,7 @@
 //! snapshots, tab metadata and the actual teardown; this type only tracks
 //! idle clocks and proposes drop candidates. std only, no threads, no sleeps.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// Tracks idle clocks for live webviews and proposes which hidden ones to unload.
@@ -52,15 +52,25 @@ impl Idle {
 
         // Reuse the snapshot for candidates. Protected tabs consume capacity
         // and continue aging, but never enter the eviction list.
+        let visible_set = (visible.len() > 8).then(|| visible.iter().copied().collect::<HashSet<_>>());
+        let protected_set = (protected.len() > 8).then(|| protected.iter().copied().collect::<HashSet<_>>());
         let mut hidden: usize = 0;
         live.retain(|id| {
             let seen = self.last_seen.entry(*id).or_insert(now);
-            if visible.contains(id) {
+            let is_visible = match &visible_set {
+                Some(set) => set.contains(id),
+                None => visible.contains(id),
+            };
+            if is_visible {
                 *seen = now;
                 return false;
             }
             hidden += 1;
-            !protected.contains(id)
+            let is_protected = match &protected_set {
+                Some(set) => set.contains(id),
+                None => protected.contains(id),
+            };
+            !is_protected
         });
 
         // Expired tabs are already a prefix of the oldest-first list.

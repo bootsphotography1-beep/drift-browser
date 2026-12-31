@@ -1591,15 +1591,6 @@ impl Shell {
         self.sync()
     }
 
-    /// Whether a window or tab that this one opened may still answer it.
-    fn awaited(&self, id: TabId) -> bool {
-        self.popups.answers(id)
-            || self
-                .pages
-                .values()
-                .any(|p| !p.detached && p.opener == Some(id))
-    }
-
     /// Give each page that asked for a window a popup, or a tab beside it.
     #[cfg(windows)]
     fn answer(&mut self, target: &EventLoopWindowTarget<Message>) -> Result<()> {
@@ -1704,6 +1695,14 @@ impl Shell {
     fn sleep_hidden(&mut self) -> bool {
         let mut visible = self.visible().to_vec();
         visible.extend(self.placed.iter().map(|p| p.id));
+        let mut awaited = self.popups.answering();
+        for page in self.pages.values() {
+            if !page.detached {
+                if let Some(opener) = page.opener {
+                    awaited.insert(opener);
+                }
+            }
+        }
         let live: Vec<_> = self.pages.keys().copied().collect();
         let protected: Vec<_> = self
             .pages
@@ -1721,7 +1720,7 @@ impl Shell {
                     || self.model.tab(**id).is_some_and(|tab| {
                         Url::parse(&tab.url).is_ok_and(|url| address::sensitive(&url))
                     })
-                    || self.awaited(**id)
+                    || awaited.contains(*id)
                     || self.popups.asks(**id)
                     || self.sound.needs(**id)
                     || self.desk.holds(**id)
@@ -1768,26 +1767,26 @@ impl Shell {
     fn sync(&mut self) -> Result<()> {
         self.expire_passwords(None);
         self.persist();
+        let open: HashSet<TabId> = (self.model.workspaces.iter())
+            .flat_map(|w| w.tabs.iter().map(|t| t.id))
+            .collect();
         let placed = &self.placed;
         let gone: Vec<TabId> = (self.pages.keys().copied())
-            .filter(|id| self.model.tab(*id).is_none() && !placed.iter().any(|p| p.id == *id))
+            .filter(|id| !open.contains(id) && !placed.iter().any(|p| p.id == *id))
             .collect();
         for id in gone {
             self.drop_page(id)?;
         }
         // The others still glide away, and nobody wants to hear them do it.
         for (id, page) in &mut self.pages {
-            if page.closed.is_none() && self.model.tab(*id).is_none() {
+            if page.closed.is_none() && !open.contains(id) {
                 page.closed = Some(Instant::now());
                 platform::silence(&page.view);
                 self.proxy.plain.forget(*id);
             }
         }
-        self.snapshots.retain(|id, _| self.model.tab(*id).is_some());
-        self.popups.retain(|id| self.model.tab(id).is_some());
-        let open: HashSet<TabId> = (self.model.workspaces.iter())
-            .flat_map(|w| w.tabs.iter().map(|t| t.id))
-            .collect();
+        self.snapshots.retain(|id, _| open.contains(id));
+        self.popups.retain(|id| open.contains(&id));
         self.icons.keep(|id| open.contains(&id));
         self.save_icons(false);
         self.sleep_hidden();
