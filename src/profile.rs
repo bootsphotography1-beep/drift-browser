@@ -8,7 +8,7 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use sha2::Sha256;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
@@ -50,6 +50,9 @@ pub struct Profile {
     master: Secret,
     // Keep an unreadable store intact even if a best-effort loader returns defaults.
     failed: Mutex<HashSet<PathBuf>>,
+    // One-shot plaintext cache populated by startup authentication under the
+    // exclusive profile lock, so loaders skip a second read + decrypt.
+    preflight: Mutex<HashMap<PathBuf, Secret>>,
     _lock: Option<fs::File>,
 }
 
@@ -60,8 +63,13 @@ impl Profile {
         Self {
             master,
             failed: Mutex::default(),
+            preflight: Mutex::default(),
             _lock: lock,
         }
+    }
+
+    pub fn clear_preflight(&self) {
+        self.preflight.lock().unwrap().clear();
     }
 
     fn cipher(&self, purpose: &str) -> io::Result<XChaCha20Poly1305> {
@@ -114,6 +122,13 @@ impl Profile {
     }
 
     pub fn read(&self, path: &Path, limit: u64) -> io::Result<Secret> {
+        if let Some(plain) = self.preflight.lock().unwrap().remove(path) {
+            if plain.len() as u64 <= limit {
+                return Ok(plain);
+            }
+            self.failed.lock().unwrap().insert(path.into());
+            return Err(io::Error::other("File too large"));
+        }
         let result = storage::read(path, limit.saturating_add(OVERHEAD))
             .and_then(|data| self.open(purpose(path)?, &data));
         if matches!(&result, Err(e) if e.kind() != io::ErrorKind::NotFound) {
@@ -126,6 +141,7 @@ impl Profile {
         if self.failed.lock().unwrap().contains(path) {
             return Err(invalid());
         }
+        self.preflight.lock().unwrap().remove(path);
         let name = purpose(path)?;
         #[cfg(any(windows, target_os = "macos"))]
         if unlock::limit(name).is_some_and(|max| bytes.len() as u64 > max) {

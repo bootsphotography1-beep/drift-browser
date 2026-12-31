@@ -10,6 +10,21 @@ mod readback;
 const ID: &str = "profile.key-id";
 const SERVICE: &str = "org.floe.browser.local-profile.v1";
 const MIB: u64 = 1024 * 1024;
+const MAX_PREFLIGHT_FILE: usize = 8 * 1024 * 1024;
+const MAX_PREFLIGHT_TOTAL: usize = 16 * 1024 * 1024;
+
+fn cacheable_preflight(name: &str, len: usize) -> bool {
+    len <= MAX_PREFLIGHT_FILE
+        && (matches!(
+            name,
+            "session.json"
+                | "preferences.json"
+                | "shield.json"
+                | "downloads.json"
+                | "icons.json"
+                | crate::waiting::FILE_NAME
+        ) || history::is_store(name))
+}
 
 fn sidecar(name: &str) -> bool {
     name.starts_with("imports-")
@@ -312,6 +327,7 @@ impl Profile {
         // companions of an unreadable legacy database together.
         files.sort_by_key(|(path, _)| purpose(path).is_ok_and(sidecar));
         let mut damaged = Vec::new();
+        let mut cached_bytes = 0usize;
         for (path, max) in files {
             let name = purpose(&path)?;
             if sidecar(name) && (!path.try_exists()? || damaged.contains(&path)) {
@@ -335,12 +351,19 @@ impl Profile {
                 // Preflight before any defaulting loader runs. This does not
                 // poison the write guard for files explicitly set aside.
                 let bytes = storage::read_file(file, max + OVERHEAD)?;
-                if self
-                    .open(name, &bytes)
-                    .and_then(|plain| history::validate(name, &plain))
-                    .is_err()
-                {
-                    damaged.push(path.clone());
+                match self.open(name, &bytes).and_then(|plain| {
+                    history::validate(name, &plain)?;
+                    Ok(plain)
+                }) {
+                    Ok(plain) => {
+                        if cacheable_preflight(name, plain.len())
+                            && cached_bytes.saturating_add(plain.len()) <= MAX_PREFLIGHT_TOTAL
+                        {
+                            cached_bytes += plain.len();
+                            self.preflight.lock().unwrap().insert(path.clone(), plain);
+                        }
+                    }
+                    Err(_) => damaged.push(path.clone()),
                 }
             } else if name.ends_with(".sqlite") {
                 // Release our read handle before SQLite opens the file.

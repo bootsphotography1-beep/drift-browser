@@ -3788,6 +3788,9 @@ pub fn run() -> Result<()> {
         prefs,
         startup,
     )?;
+    if let Some(p) = &profile {
+        p.clear_preflight();
+    }
     trace("shell prepared");
     let (sender, window) = (events.create_proxy(), first.window.id());
     let leaving = first.leaving.clone();
