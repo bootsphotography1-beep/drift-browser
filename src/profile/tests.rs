@@ -386,8 +386,14 @@ fn preflight_cache_is_one_shot_and_evicted_on_write_or_clear() {
     p.clear_preflight();
     assert!(p.preflight.lock().unwrap().is_empty());
 
-    // Limit check still applies to cached plaintext.
+    // Restore valid prefs, then verify write eviction and limit enforcement.
+    fs::remove_file(&prefs).unwrap();
     p.write(&shield, b"{\"enabled\":true}").unwrap();
+    p.prepare_stores(root, false, &mut |_, _| panic!("unexpected recovery"))
+        .unwrap();
+    p.write(&shield, b"{\"enabled\":false}").unwrap();
+    assert_eq!(&*p.read(&shield, 64).unwrap(), b"{\"enabled\":false}");
+
     p.prepare_stores(root, false, &mut |_, _| panic!("unexpected recovery"))
         .unwrap();
     assert!(p.read(&shield, 4).is_err());
