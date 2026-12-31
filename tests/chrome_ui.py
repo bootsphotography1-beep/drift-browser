@@ -1165,7 +1165,29 @@ def windows_never_hears_of_safari(browser, html):
     app.close()
 
 
-TESTS = [saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
+def the_kind_of_a_page_is_on_the_body(browser, html):
+    """A rule like `body:has(.remote)` makes WebKit style everything again after any change."""
+    web, start, other = tab(1), tab(2, url="about:blank"), tab(3, url="floe:settings")
+    all_of = [web, start, other, tab(4)]
+    app = Chrome(browser, html, state(all_of, active=1))
+    app.js("""window.wrong=[];window.look=()=>{for(const [name,kind] of [['has-page','.remote'],['has-start','.empty']])
+      if(document.body.classList.contains(name)!==document.body.matches(`:has(${kind})`))wrong.push(name)};
+      new MutationObserver(look).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['class']})""")
+    for splits, active in (((), 2), ((), 1), ((), 3), ([[1, 2]], 1), ((), 4), ([[2, 3]], 3), ((), 2), ((), 1)):
+        app.js("s=>{window.render(s);look()}", state(all_of, active=active, splits=splits))
+        app.page.wait_for_timeout(60)  # the last one is still leaving
+        app.js("look()")
+        app.until("floeCurve.resting")
+        app.js("look()")
+    assert app.js("[document.body.classList.contains('has-page'),document.body.classList.contains('has-start')]") == [True, False]
+    assert app.js("wrong") == []
+    rules = app.js("""[...document.styleSheets].flatMap(function all(s){return [...s.cssRules].flatMap(r=>[r.selectorText,...(r.cssRules?all(r):[])])})
+      .filter(s=>s&&/(body|:root|html)[^ ]*:has/.test(s))""")
+    assert rules == [], rules
+    app.close()
+
+
+TESTS = [the_kind_of_a_page_is_on_the_body, saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
          windows_never_hears_of_safari, the_frame_of_the_tour_never_moves, the_tour_is_left_with_what_was_picked, the_tour_gets_over_a_change_of_mind, a_long_list_of_browsers_fits_in_a_low_window, the_tour_keeps_the_keyboard,
          an_address_can_be_typed_from_the_first_moment, a_site_without_https_is_called_that,
          safari_comes_over_with_one_button, the_one_screen_that_explains_the_switch, floe_goes_on_after_it_was_opened_again, settings_import_again, the_stroke_is_painted_and_follows_the_answers, the_tour_is_calm_and_does_without_a_painting, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,
