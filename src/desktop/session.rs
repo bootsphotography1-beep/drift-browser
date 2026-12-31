@@ -188,18 +188,57 @@ fn load_from(
     Ok((model, true))
 }
 
-fn save_to(session_path: &Path, pins_path: &Path, model: &Browser) -> io::Result<()> {
-    let mut model = model.clone();
-    prepare(&mut model).ok_or_else(|| io::Error::other("Invalid session destination"))?;
-    write_atomic(session_path, &serde_json::to_vec(&model)?)?;
-    write_atomic(pins_path, &serde_json::to_vec(&model.saved_pins())?)?;
-    Ok(())
+#[derive(Default)]
+pub(super) struct SaveCache {
+    session: Option<[u8; 32]>,
+    pins: Option<[u8; 32]>,
 }
 
-pub fn save(model: &Browser) -> io::Result<()> {
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+
+fn write_if_changed(path: &Path, bytes: &[u8], last: &mut Option<[u8; 32]>) -> io::Result<bool> {
+    let hash = digest(bytes);
+    if *last == Some(hash) {
+        return Ok(false);
+    }
+    write_atomic(path, bytes)?;
+    *last = Some(hash);
+    Ok(true)
+}
+
+fn save_to_cached(
+    session_path: &Path,
+    pins_path: &Path,
+    model: &Browser,
+    cache: &mut SaveCache,
+) -> io::Result<(bool, bool)> {
+    let mut model = model.clone();
+    prepare(&mut model).ok_or_else(|| io::Error::other("Invalid session destination"))?;
+    let session_wrote = write_if_changed(
+        session_path,
+        &serde_json::to_vec(&model)?,
+        &mut cache.session,
+    )?;
+    let pins_wrote = write_if_changed(
+        pins_path,
+        &serde_json::to_vec(&model.saved_pins())?,
+        &mut cache.pins,
+    )?;
+    Ok((session_wrote, pins_wrote))
+}
+
+#[cfg(test)]
+fn save_to(session_path: &Path, pins_path: &Path, model: &Browser) -> io::Result<()> {
+    save_to_cached(session_path, pins_path, model, &mut SaveCache::default()).map(|_| ())
+}
+
+pub(super) fn save_cached(model: &Browser, cache: &mut SaveCache) -> io::Result<()> {
     if let Some(path) = path() {
         let pins_path = path.with_file_name("pins.json");
-        save_to(&path, &pins_path, model)?;
+        save_to_cached(&path, &pins_path, model, cache)?;
     }
     Ok(())
 }
@@ -618,6 +657,42 @@ fn saved_credentials_are_not_replayed_or_written_to_pins() {
         assert!(!String::from_utf8_lossy(&data).contains("private-fixture"));
     }
     assert!(model.tab(id).unwrap().url.contains("private-fixture"));
+}
+
+#[test]
+fn unchanged_session_and_pins_are_not_rewritten() {
+    let dir = TestDir::new("save-cache");
+    let session = dir.0.join("session.json");
+    let pins = dir.0.join("pins.json");
+    let mut cache = SaveCache::default();
+    let mut model = Browser::first_run();
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (true, true)
+    );
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (false, false)
+    );
+    let tab = model.new_tab("https://example.org/".into());
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (true, false)
+    );
+    model.toggle_pin(tab);
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (true, true)
+    );
+    // A failed write must not advance the cached digest.
+    let bad_pins = dir.0.join("pins-dir");
+    fs::create_dir(&bad_pins).unwrap();
+    model.toggle_pin(tab);
+    assert!(save_to_cached(&session, &bad_pins, &model, &mut cache).is_err());
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (false, true)
+    );
 }
 
 #[test]
