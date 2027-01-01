@@ -37,6 +37,34 @@ To install and register a release build, quit floe and run `sh tools/macos-app.s
 
 `sh tools/macos-dmg.sh` packs the bundle into a disk image with a drag-to-Applications window. It needs `dmgbuild` from pip and doesn't sign or notarize.
 
+### macOS vault development
+
+The vault uses the data protection Keychain. For a development profile, install full Xcode and sign in under Xcode → Settings → Accounts. Choose your existing development team and make sure your Apple Development certificate and private key are available in the login keychain.
+
+From the repository root, run this once and fill in `DEVELOPMENT_TEAM` in the local copy. Keep the copy, certificates, profiles and build logs private.
+
+```sh
+cd packaging/macos
+cp -n Signing.local.xcconfig.example Signing.local.xcconfig
+open -e Signing.local.xcconfig
+cd ../..
+```
+
+Build from Terminal on the Mac with the login keychain unlocked.
+
+```sh
+xcodebuild -project packaging/macos/floe.xcodeproj -scheme floe \
+  -configuration Debug -destination 'platform=macOS' \
+  -derivedDataPath "$PWD/target/xcode" -allowProvisioningUpdates build
+app=target/xcode/Build/Products/Debug/floe.app
+test -s "$app/Contents/embedded.provisionprofile" && codesign --verify --strict "$app"
+codesign -d --entitlements :- "$app"
+```
+
+If Xcode reports an unregistered Mac, get the team's approval before adding `-allowProvisioningDeviceRegistration` to the build command. If the bundle ID belongs to another team, set a unique `PRODUCT_BUNDLE_IDENTIFIER` locally by passing it on the xcodebuild command line.
+
+Check that the application identifier and sole Keychain group match the profile's app prefix and bundle ID. The vault requests user presence on the item itself. Touch ID needs no separate entitlement. This Debug target does not request browser passkeys. The 20 vault unit tests use a synthetic store. Live checks require a signed probe with a disposable service and verified cleanup.
+
 ### Windows installer
 
 Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install --id JRSoftware.InnoSetup --scope user`), then run:

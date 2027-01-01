@@ -4,3 +4,7 @@
 .DS_Store
 Thumbs.db
 __pycache__/
+
+/packaging/macos/Signing.local.xcconfig
+/packaging/macos/floe.xcodeproj/xcuserdata/
+/packaging/macos/floe.xcodeproj/project.xcworkspace/
