@@ -46,6 +46,12 @@ class Site(Fixture):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/broken":
+            self.send_response(500)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<title>Server error</title>")
+            return
         super().do_GET()
 
 
@@ -373,6 +379,59 @@ def saved_rows_unload_remove_and_restart(exe, base):
         app.close()
 
 
+def a_pin_comes_home(exe, base):
+    """Wherever its page went, closing a pin takes it back to where it was pinned."""
+    with Place(exe, base) as place:
+        home, broken = base + "/icon-board", base + "/broken"
+        app = place.start(home)
+        app.check("active().title==='Local fixture' && !active().loading && !!active().icon")
+        icon = app.js("active().icon")
+        pin = app.js("state.active")
+        row = f"cells.get({pin})"
+        app.js(f"send({{pin:{pin}}})")
+        app.check("active().pinned && " + STILL)
+        rests = (f"{row}.tab.asleep && {row}.tab.pinned && {row}.tab.url==='{home}'"
+                 f" && {row}.tab.title==='Local fixture' && {row}.tab.icon==='{icon}'")
+        hand = Hand(app)
+
+        def leave():
+            app.js(f"send({{select:{pin}}})")
+            app.check(f"state.active==={pin} && active().url==='{home}' && !active().loading")
+            app.js(f"send({{go:'{broken}'}})")
+            app.check(f"active().url==='{broken}' && active().title==='Server error' && !active().loading")
+
+        for way in ["button", "shortcut", "behind"]:
+            leave()
+            if way == "button":
+                hand.send("mouseMoved", *hand.center(row + ".select"))
+                app.check(f"getComputedStyle({row}.close).opacity==='1' && " + STILL)
+                hand.click(row + ".close")
+            elif way == "shortcut":
+                app.js("send('closeActive')")
+            else:
+                # A new tab is opened from the pin and goes somewhere else.
+                app.js("send('new')")
+                app.check("active().url==='about:blank'")
+                app.js(f"send({{go:'{base}/account'}})")
+                app.check("active().title==='anonymous' && !active().loading")
+                assert app.js(row + ".tab.url") == broken
+                app.js(f"send({{close:{pin}}})")
+            app.check(rests + f" && state.active!=={pin} && " + STILL)
+        before = len(HEARD)
+        app.js(f"send({{select:{pin}}})")
+        app.check(f"active().url==='{home}' && !active().loading")
+        paths = [path for host, path, _ in HEARD[before:] if base.endswith(host)]
+        assert "/icon-board" in paths and "/broken" not in paths, paths
+        # It is away when floe quits, and still knows its home afterwards.
+        leave()
+        app.close()
+        app = place.start()
+        app.check(f"{row}.tab.pinned && {row}.tab.asleep && {row}.tab.url==='{broken}'")
+        app.js(f"send({{close:{pin}}})")
+        app.check(rests)
+        app.close()
+
+
 def download_records_are_sealed(exe, base):
     with Place(exe, base) as place:
         app = place.start()
@@ -518,7 +577,7 @@ def no_address_is_shown_before_its_page(exe, base):
 
 TESTS = [no_address_is_shown_before_its_page, engine_forgets_visit_urls, legacy_temp_files_are_sealed, malformed_history_requires_consent,
          download_records_are_sealed,
-         saved_rows_unload_remove_and_restart, a_damaged_session_starts_clean, damaged_settings_start_clean,
+         saved_rows_unload_remove_and_restart, a_pin_comes_home, a_damaged_session_starts_clean, damaged_settings_start_clean,
          a_second_start_hands_its_link_over, personal_can_be_cleared]
 
 

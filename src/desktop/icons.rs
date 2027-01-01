@@ -24,9 +24,18 @@ struct Icon {
     key: String,
 }
 
+/// What the file holds. Before pins had a home it was `tabs` alone.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    tabs: HashMap<TabId, Icon>,
+    /// Of pins that are elsewhere: the icon they had at home.
+    homes: HashMap<TabId, Icon>,
+}
+
 #[derive(Default)]
 pub struct Icons {
-    tabs: HashMap<TabId, Icon>,
+    kept: Kept,
     /// Pictures the chrome already holds. State updates then carry only keys.
     sent: RefCell<HashSet<String>>,
 }
@@ -106,65 +115,92 @@ fn path() -> Option<PathBuf> {
 impl Icons {
     /// Icons can always be fetched again, so an unreadable file is just empty.
     pub fn load() -> Self {
-        let tabs = path()
+        let kept = path()
             .and_then(|p| super::local_profile().ok()?.read(&p, 64 * 1024 * 1024).ok())
             .map(|bytes| Self::decode(&bytes))
             .unwrap_or_default();
         Self {
-            tabs,
+            kept,
             ..Self::default()
         }
     }
 
-    fn decode(bytes: &[u8]) -> HashMap<TabId, Icon> {
-        let mut tabs: HashMap<TabId, Icon> = serde_json::from_slice(bytes).unwrap_or_default();
-        tabs.retain(|_, icon| icon.data.starts_with("data:image/"));
-        for icon in tabs.values_mut() {
-            icon.key = key(&icon.data);
+    fn decode(bytes: &[u8]) -> Kept {
+        // The older file comes first: read as `Kept`, it would only seem empty.
+        let mut kept = match serde_json::from_slice(bytes) {
+            Ok(tabs) => Kept {
+                tabs,
+                ..Kept::default()
+            },
+            Err(_) => serde_json::from_slice(bytes).unwrap_or_default(),
+        };
+        for icons in [&mut kept.tabs, &mut kept.homes] {
+            icons.retain(|_, icon| icon.data.starts_with("data:image/"));
+            for icon in icons.values_mut() {
+                icon.key = key(&icon.data);
+            }
         }
-        tabs
+        kept
     }
 
     pub fn save(&self) -> io::Result<()> {
         let Some(path) = path() else { return Ok(()) };
-        super::local_profile()?.write(&path, &serde_json::to_vec(&self.tabs)?)
+        super::local_profile()?.write(&path, &serde_json::to_vec(&self.kept)?)
     }
 
     /// Records what the page at `url` uses. `None` means it has no icon.
-    /// Returns whether anything changed.
-    pub fn set(&mut self, id: TabId, url: &str, bytes: Option<&[u8]>) -> bool {
+    /// A pin that has left its `home` gets the icon from there back when it is
+    /// closed. Returns whether anything changed.
+    pub fn set(&mut self, id: TabId, url: &str, bytes: Option<&[u8]>, home: Option<&str>) -> bool {
+        if home.is_none_or(|home| home == url) {
+            self.kept.homes.remove(&id);
+        }
         let next = host(url).and_then(|host| {
             let data = encode(bytes?)?;
             Some((host, data))
         });
-        match (self.tabs.get(&id), next) {
+        let before = match (self.kept.tabs.get(&id), next) {
             (None, None) => return false,
             (Some(old), Some((host, data))) if old.host == host && old.data == data => {
                 return false;
             }
             (_, Some((host, data))) => {
                 let key = key(&data);
-                self.tabs.insert(id, Icon { host, data, key });
+                self.kept.tabs.insert(id, Icon { host, data, key })
             }
-            (_, None) => {
-                self.tabs.remove(&id);
-            }
+            (_, None) => self.kept.tabs.remove(&id),
+        };
+        let left = home.filter(|home| *home != url).and_then(host);
+        if let Some(icon) = before.filter(|icon| left.as_ref() == Some(&icon.host)) {
+            self.kept.homes.entry(id).or_insert(icon);
         }
+        true
+    }
+
+    /// The pin was closed. Returns whether that changed its icon.
+    pub fn go_home(&mut self, id: TabId) -> bool {
+        let Some(icon) = self.kept.homes.remove(&id) else {
+            return false;
+        };
+        self.kept.tabs.insert(id, icon);
         true
     }
 
     /// Forgets closed tabs. Returns whether there were any.
     pub fn keep(&mut self, live: impl Fn(TabId) -> bool) -> bool {
-        let before = self.tabs.len();
-        self.tabs.retain(|id, _| live(*id));
-        before != self.tabs.len()
+        let Kept { tabs, homes } = &mut self.kept;
+        let before = tabs.len() + homes.len();
+        tabs.retain(|id, _| live(*id));
+        homes.retain(|id, _| live(*id));
+        before != tabs.len() + homes.len()
     }
 
     /// Never borrow a site icon from another profile.
     /// Returns `(key, data)`.
     fn find(&self, id: TabId, url: &str) -> Option<(&str, &str)> {
         let host = host(url)?;
-        self.tabs
+        self.kept
+            .tabs
             .get(&id)
             .filter(|icon| icon.host == host)
             .map(|icon| (icon.key.as_str(), icon.data.as_str()))
@@ -215,8 +251,11 @@ mod tests {
     #[test]
     fn a_tab_shows_the_icon_of_the_site_it_is_on() {
         let mut icons = Icons::default();
-        assert!(icons.set(4, "https://a.test/one", Some(PNG)));
-        assert!(!icons.set(4, "https://a.test/two", Some(PNG)), "unchanged");
+        assert!(icons.set(4, "https://a.test/one", Some(PNG), None));
+        assert!(
+            !icons.set(4, "https://a.test/two", Some(PNG), None),
+            "unchanged"
+        );
         assert!(has(&icons, 4, "https://a.test/three"));
         assert!(!has(&icons, 4, "https://b.test/"), "left that site");
         assert!(
@@ -224,14 +263,48 @@ mod tests {
             "another tab may belong to a different profile"
         );
         // Two pages of one site may use different icons.
-        assert!(icons.set(9, "https://a.test/mail", Some(ICO)));
+        assert!(icons.set(9, "https://a.test/mail", Some(ICO), None));
         assert_ne!(
             icons.key(4, "https://a.test/"),
             icons.key(9, "https://a.test/mail")
         );
-        assert!(icons.set(4, "https://a.test/", None));
+        assert!(icons.set(4, "https://a.test/", None, None));
         assert!(icons.keep(|id| id != 9));
         assert!(!has(&icons, 4, "https://a.test/"));
+    }
+
+    #[test]
+    fn a_closed_pin_has_the_icon_of_its_home_again() {
+        const HOME: &str = "https://a.test/mail";
+        for (elsewhere, bytes) in [
+            ("https://a.test/500", None),
+            ("https://a.test/calendar", Some(ICO)),
+            ("https://b.test/", Some(ICO)),
+        ] {
+            let mut icons = Icons::default();
+            icons.set(1, HOME, Some(PNG), Some(HOME));
+            let own = icons.key(1, HOME);
+            assert!(!icons.go_home(1), "it never left");
+            icons.set(1, elsewhere, bytes, Some(HOME));
+            icons.set(1, "https://c.test/", Some(ICO), Some(HOME));
+            assert!(!has(&icons, 1, HOME), "a page elsewhere has its own");
+            // Also after floe was started again.
+            let file = serde_json::to_vec(&icons.kept).unwrap();
+            icons.kept = Icons::decode(&file);
+            assert!(icons.go_home(1));
+            assert_eq!(icons.key(1, HOME), own, "{elsewhere}");
+            assert!(!icons.go_home(1));
+        }
+        // The home itself has another icon now, or the pin another home.
+        for home in [Some(HOME), None] {
+            let mut icons = Icons::default();
+            icons.set(1, HOME, Some(PNG), Some(HOME));
+            icons.set(1, "https://b.test/", Some(ICO), Some(HOME));
+            icons.set(1, HOME, Some(ICO), home);
+            assert!(!icons.go_home(1));
+            icons.set(1, "https://b.test/", Some(PNG), Some(HOME));
+            assert!(icons.keep(|_| false) && !icons.go_home(1));
+        }
     }
 
     #[test]
@@ -269,14 +342,18 @@ mod tests {
         assert_eq!(mime(b""), None);
         assert!(encode(&vec![0x89; LIMIT + 1]).is_none());
         let file = br#"{"1":{"host":"a.test","data":"https://b.test/x.png"},"2":{"host":"a.test","data":"data:image/png;base64,AA"}}"#;
-        assert_eq!(Icons::decode(file).len(), 1);
-        assert!(Icons::decode(b"nonsense").is_empty());
+        assert_eq!(Icons::decode(file).tabs.len(), 1);
+        assert!(Icons::decode(b"nonsense").tabs.is_empty());
+        // Another version may leave a part out, or have one of its own.
+        let icon = r#"{"2":{"host":"a.test","data":"data:image/png;base64,AA"}}"#;
+        let file = format!(r#"{{"tabs":{icon},"others":{icon}}}"#);
+        assert_eq!(Icons::decode(file.as_bytes()).tabs.len(), 1);
     }
 
     #[test]
     fn each_picture_is_delivered_once() {
         let mut icons = Icons::default();
-        icons.set(1, "https://a.test/", Some(PNG));
+        icons.set(1, "https://a.test/", Some(PNG), None);
         let tabs = || [(1, "https://a.test/"), (2, "https://a.test/b")].into_iter();
         assert_eq!(icons.deliver(tabs()).matches("siteIcon").count(), 1);
         assert_eq!(icons.deliver(tabs()), "");
@@ -295,10 +372,10 @@ mod tests {
             BASE64_STANDARD.encode(PNG)
         );
         let decoded = Icons::decode(raw.as_bytes());
-        let expected = key(&decoded[&1].data);
-        assert_eq!(decoded[&1].key, expected);
+        let expected = key(&decoded.tabs[&1].data);
+        assert_eq!(decoded.tabs[&1].key, expected);
         let icons = Icons {
-            tabs: decoded,
+            kept: decoded,
             ..Icons::default()
         };
         assert_eq!(icons.key(1, "https://a.test/"), Some(expected.as_str()));

@@ -15,6 +15,10 @@ fn merge_pins_once_in_original_container_without_changing_focus() {
     assert_eq!(merge(&mut model, other, links()), 1);
     assert_eq!(merge(&mut model, other, links()), 0);
     assert_eq!(*model.current(), before);
+    // A page that was opened from a bookmark is no reason to add that twice.
+    let away = model.workspaces[1].tabs.last_mut().unwrap();
+    away.url = "https://example.org/else".into();
+    assert_eq!(merge(&mut model, other, links()), 0);
     model.switch(other);
     assert_eq!(model.current().folders().len(), 1);
     assert!(!model.current().folders()[0].open);

@@ -180,7 +180,7 @@ fn merge(model: &mut Browser, id: u64, links: Vec<Link>) -> usize {
         .tabs
         .iter()
         .filter(|t| t.pinned)
-        .filter_map(|t| Url::parse(&t.url).ok().map(String::from))
+        .filter_map(|t| Url::parse(&t.kept().url).ok().map(String::from))
         .collect();
     let pins: Vec<_> = links
         .into_iter()
