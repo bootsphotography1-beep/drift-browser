@@ -188,10 +188,22 @@ fn load_from(
     Ok((model, true))
 }
 
+/// What the last write of a file left behind: a hash of what is in it, and how
+/// the file looked right after.
+type Saved = Option<([u8; 32], (std::time::SystemTime, u64))>;
+
 #[derive(Default)]
 pub(super) struct SaveCache {
-    session: Option<[u8; 32]>,
-    pins: Option<[u8; 32]>,
+    session: Saved,
+    pins: Saved,
+}
+
+/// Nothing for a file that is gone, or is no plain file any more.
+fn look(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let file = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|f| f.is_file())?;
+    Some((file.modified().ok()?, file.len()))
 }
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
@@ -199,13 +211,15 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-fn write_if_changed(path: &Path, bytes: &[u8], last: &mut Option<[u8; 32]>) -> io::Result<bool> {
+fn write_if_changed(path: &Path, bytes: &[u8], last: &mut Saved) -> io::Result<bool> {
     let hash = digest(bytes);
-    if *last == Some(hash) {
+    if last.is_some_and(|(was, seen)| was == hash && look(path) == Some(seen)) {
         return Ok(false);
     }
+    // A write can fail after it has replaced the file. Then nobody knows what is there.
+    *last = None;
     write_atomic(path, bytes)?;
-    *last = Some(hash);
+    *last = look(path).map(|seen| (hash, seen));
     Ok(true)
 }
 
@@ -693,6 +707,29 @@ fn unchanged_session_and_pins_are_not_rewritten() {
         save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
         (false, true)
     );
+    // A file that somebody removed or changed is written again.
+    fs::remove_file(&pins).unwrap();
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (false, true)
+    );
+    fs::write(&session, b"something else").unwrap();
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (true, false)
+    );
+}
+
+#[test]
+fn after_a_failed_write_the_same_bytes_are_written_again() {
+    let dir = TestDir::new("save-failed");
+    let (path, blocked) = (dir.0.join("session.json"), dir.0.join("blocked"));
+    fs::create_dir(&blocked).unwrap();
+    let mut last = None;
+    assert!(write_if_changed(&path, b"first", &mut last).unwrap());
+    assert!(!write_if_changed(&path, b"first", &mut last).unwrap());
+    assert!(write_if_changed(&blocked, b"second", &mut last).is_err());
+    assert!(write_if_changed(&path, b"first", &mut last).unwrap());
 }
 
 #[test]
