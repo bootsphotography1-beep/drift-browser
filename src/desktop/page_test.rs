@@ -1346,6 +1346,85 @@ fn started_for(link: &str, onboarded: bool) -> Tour {
     }
 }
 
+/// Every way a site can have an icon, for tests/mac_icons.py.
+pub fn site_icons() {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let [sent_on, bare, slow] = &args[..] else {
+        panic!("run tests/mac_icons.py")
+    };
+    let mut tour = started_for(&format!("{sent_on}/plain"), true);
+    let first = tour.shell.model.current().active;
+    fn icon(shell: &Shell, id: TabId) -> Option<String> {
+        let tab = shell.tab_state(shell.model.tab(id)?);
+        tab["icon"].as_str().map(str::to_owned)
+    }
+    let mut failed = 0;
+    let mut check = |name: &str, ok: bool| {
+        println!("{} {name}", if ok { "PASS" } else { "FAIL" });
+        failed += usize::from(!ok);
+    };
+    let came = tour.run(12., |shell| icon(shell, first).is_some());
+    check("the usual place, sent on to another address", came);
+    let usual = icon(&tour.shell, first);
+
+    tour.go(&format!("{sent_on}/svg"));
+    let came = tour.run(12., |shell| icon(shell, first) != usual);
+    check("a drawing that the page links to", came);
+    let drawn = icon(&tour.shell, first);
+
+    tour.go(&format!("{sent_on}/late"));
+    let came = tour.run(12., |shell| {
+        ![&usual, &drawn].contains(&&icon(shell, first))
+    });
+    let moved = tour.run(5., |shell| {
+        let tab = shell.model.tab(first).unwrap();
+        tab.url.ends_with("#inbox/7")
+    });
+    check(
+        "set by a script, in a page whose address goes on changing",
+        came && moved,
+    );
+    let late = icon(&tour.shell, first);
+
+    // The server fails from now on. What is known stays.
+    tour.go(&format!("{sent_on}/broken"));
+    tour.run(6., |_| false);
+    check(
+        "an error does not take the icon away",
+        icon(&tour.shell, first) == late,
+    );
+
+    // A new tab of this site has it before anything is loaded.
+    let next = tour.shell.model.new_tab(format!("{sent_on}/never-loaded"));
+    check(
+        "known before the page loads",
+        icon(&tour.shell, next) == late,
+    );
+    tour.shell.model.close(next);
+
+    // Another tab came forward when that one closed.
+    tour.shell.command(Command::Select(first)).unwrap();
+    tour.go(&format!("{bare}/plain"));
+    tour.run(5., |_| false);
+    let there = tour.shell.model.tab(first).unwrap().url.starts_with(bare);
+    check(
+        "another site never borrows it",
+        there && icon(&tour.shell, first).is_none(),
+    );
+
+    // More tabs than there are places to search, all at once.
+    let many: Vec<TabId> = (0..12)
+        .map(|_| {
+            tour.shell.command(Command::New).unwrap();
+            tour.go(&format!("{slow}/svg"));
+            tour.shell.model.current().active
+        })
+        .collect();
+    let came = tour.run(30., |shell| many.iter().all(|id| shell.icons.own(*id)));
+    check("twelve tabs at once, and none is left out", came);
+    std::process::exit((failed > 0).into());
+}
+
 /// Sites without https, for tests/plain_http.py.
 pub fn plain_http() {
     let args: Vec<String> = std::env::args().skip(2).collect();
@@ -1833,6 +1912,39 @@ fn a_page_that_wants_a_passkey_is_heard(_: &EventLoop<Message>) {
     assert_eq!(all, ["done true"]);
 }
 
+/// A page can say which icon is its own. It cannot speak for another site, not
+/// from a frame, and not by calling floe itself.
+fn a_page_names_its_own_icons_and_no_others(events: &EventLoop<Message>) {
+    let stage = Stage::new(events, None);
+    let told = Rc::new(std::cell::RefCell::new(Vec::<(String, String)>::new()));
+    let ears = told.clone();
+    icon_links::listen(
+        &stage.view,
+        Box::new(move |site, said| ears.borrow_mut().push((site.into(), said))),
+    )
+    .unwrap();
+    stage.load(
+        r#"<head><link rel=icon href=/one.png></head><body><script>
+        window.reached = !!window.webkit?.messageHandlers?.floeIcons || typeof floeIcons !== "undefined";
+        const f = document.createElement("iframe");
+        f.srcdoc = "<link rel=icon href=https://bank.test/x.png><p>frame";
+        document.body.append(f);
+        JSON.stringify = () => '[["https://bank.test/x.png","icon","",""]]';
+        </script>"#,
+    );
+    assert!(wait(10., || !told.borrow().is_empty()));
+    assert_eq!(stage.ask("reached"), "false");
+    stage.ask("document.querySelector('link').href = '/two.png'; 1");
+    assert!(wait(10., || told.borrow().len() > 1));
+    wait(1.5, || false);
+    let told = told.borrow();
+    assert_eq!(told.len(), 2, "{told:?}");
+    for ((site, said), name) in told.iter().zip(["one", "two"]) {
+        assert_eq!(site, SITE);
+        assert_eq!(said, &format!(r#"[["{SITE}{name}.png","icon","",""]]"#));
+    }
+}
+
 /// A page of its own still has to come from the web. The address bar would show
 /// nothing that says who made it.
 fn only_frames_may_show_what_a_page_made(events: &EventLoop<Message>) {
@@ -2112,6 +2224,7 @@ pub fn run() {
         frames_made_by_the_page_are_shown,
         webkit_owns_passkeys_and_rejects_unrelated_relying_parties,
         a_page_that_wants_a_passkey_is_heard,
+        a_page_names_its_own_icons_and_no_others,
         only_frames_may_show_what_a_page_made,
         a_page_hears_the_answer_to_its_questions,
         a_question_waits_until_its_page_is_seen,

@@ -71,7 +71,9 @@ fn favicon(
             &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
                 result?;
                 if let Some(stream) = stream {
-                    let bytes = contents(&stream, super::icons::LIMIT as u64)?;
+                    let bytes = contents(&stream, super::favicon::LIMIT as u64)?;
+                    // Drawn anew, so the chrome never gets the bytes of a site.
+                    let bytes = bytes.and_then(|bytes| super::favicon::picture(&bytes));
                     if bytes.is_some() || finished {
                         let _ = proxy.send_event(Event::Icon(id, page, bytes));
                     }

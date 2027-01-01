@@ -6,6 +6,9 @@ let tabDirty = true;
 // A null update releases the data URL once the last tab using it leaves.
 const siteIcons = new Map();
 window.siteIcon = (key, data) => data === null ? siteIcons.delete(key) : siteIcons.set(key, data);
+// Those of suggestions come with them. The command view has no others.
+const hitIcons = new Map();
+window.hitIcon = (key, data) => key === null ? hitIcons.clear() : hitIcons.set(key, data);
 const hostOf = (url) => {
   try {
     return new URL(url).hostname;
@@ -20,7 +23,7 @@ const hostOf = (url) => {
    can be nothing. On a pinned tile without a name that would leave nothing at
    all, so there it is a dot. */
 function drawMark(mark, tab, busy, tile) {
-  const data = tab.icon && siteIcons.get(tab.icon),
+  const data = tab.icon && (siteIcons.get(tab.icon) || hitIcons.get(tab.icon)),
     kind = data
       ? tab.icon
       : tab.url === "about:blank"

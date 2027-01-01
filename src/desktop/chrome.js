@@ -355,34 +355,35 @@ function suggest(input) {
   if (!pendingLookup) queueMicrotask(dispatchLookup);
   pendingLookup = [request, state.current, state.active, floating, query];
 }
-window.historyMatches = (request, query, matches) => {
+window.historyMatches = (request, query, matches, icons = []) => {
   if (request === revision && floating && mode === "commands" && editor === address &&
       document.activeElement === address && editor.value.trim() === query && matches.length) {
-    importedHistory = matches;
+    importedHistory = matches.map((m, i) => ({ ...m, icon: icons[i] }));
     renderSuggestions(request, lastHits, index >= 0 ? index : 0);
   }
 };
-window.receiveSuggestions = (request, hits) => {
+window.receiveSuggestions = (request, found, icons = []) => {
   if (request !== revision || !editor || editor !== document.activeElement) return;
   if (!floating) dispatched = false;
+  const hits = found.map((h, i) => ({ ...h, icon: icons[i] }));
   lastHits = hits;
   renderSuggestions(request, hits, floating ? 0 : null);
 };
 function renderSuggestions(request, hits, selected) {
   const query = editor.value.trim();
   const seen = new Set(hits.filter(h => !h.tab && !h.search).map(h => h.value));
-  rows = hits.map(({title, value, search, tab}) => [
+  rows = hits.map(({title, value, search, tab, icon}) => [
     title, tab ? {select:tab} : {go:value},
     tab ? "Switch to tab" : search ? "Search" : value.replace(/^https?:\/\//, ""),
-    value, tab ? "globe" : search ? "search" : "history",
+    value, tab ? "globe" : search ? "search" : "history", icon,
   ]);
   if (floating) rows.push(...commandRows(query));
   if (query) rows.push([query, {go:query}, "Go or search", null, "external-link"]);
   if (importedHistory) {
-    for (const { title, url } of importedHistory) {
+    for (const { title, url, icon } of importedHistory) {
       if (!seen.has(url)) {
         seen.add(url);
-        rows.push([title ? title + " · " + url : url, { go: url }, "History"]);
+        rows.push([title ? title + " · " + url : url, { go: url }, "History", undefined, undefined, icon]);
       }
     }
   }
@@ -422,7 +423,7 @@ function showOptions(refresh = false) {
     // unchanged. Keep their elements in place and refresh the action.
     const same = previous === row || (row[4] && previous &&
       row[0] === previous[0] && row[2] === previous[2] && row[3] === previous[3] &&
-      row[4] === previous[4] && row[1].select === previous[1].select);
+      row[4] === previous[4] && row[5] === previous[5] && row[1].select === previous[1].select);
     let b = old;
     if (!same && old && previous && row[4] && previous[4] && old.id === "result-" + i) {
       reuse(old, row, previous);
@@ -458,15 +459,17 @@ function describe(b, [label, , key, value]) {
 function reuse(b, row, previous) {
   describe(b, row);
   const [mark, label, hint] = b.children;
-  if (row[4] !== previous[4] || row[1].select || previous[1].select) mark.replaceWith(markFor(row));
+  if (row[4] !== previous[4] || row[5] !== previous[5] || row[1].select || previous[1].select) mark.replaceWith(markFor(row));
   if (row[0] !== previous[0]) label.textContent = row[0];
   if (row[2] !== previous[2]) hint.textContent = row[2];
 }
-function markFor([, action, , , symbol], icon) {
+// The icon of the site, if it is known. Otherwise a page in the history keeps
+// the sign of the history, and an open tab the globe.
+function markFor([, action, , , symbol, site], icon) {
   const tab = action.select && state.tabs.find(t => t.id === action.select);
-  if (!tab) return glyph(symbol || icon);
+  if (!tab && !hitIcons.has(site)) return glyph(symbol || icon);
   const mark = el('<i class="mark"></i>');
-  drawMark(mark, tab, false);
+  drawMark(mark, { ...tab, icon: site || tab?.icon }, false);
   return mark;
 }
 function option(row, i) {

@@ -1235,7 +1235,44 @@ def the_kind_of_a_page_is_on_the_body(browser, html):
     app.close()
 
 
-TESTS = [the_kind_of_a_page_is_on_the_body, saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
+def suggestions_show_the_icon_of_their_site(browser, html):
+    """In the address bar and in the command view, which is a document of its own."""
+    dot = lambda color: "data:image/svg+xml;base64," + base64.b64encode(
+        f"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='{color}'/></svg>".encode()).decode()
+    hits = [{"title": "Inbox", "value": "https://mail.test/", "search": False, "tab": 2},
+            {"title": "Seen before", "value": "https://code.test/x", "search": False, "tab": None},
+            {"title": "No icon", "value": "https://bare.test/", "search": False, "tab": None},
+            {"title": "Bare tab", "value": "https://bare.test/tab", "search": False, "tab": 3},
+            {"title": "words", "value": "words", "search": True, "tab": None}]
+    tabs = [tab(1, url="about:blank"), tab(2, url="https://mail.test/"), tab(3, url="https://bare.test/tab")]
+    signs = """[...document.querySelectorAll('#results .suggestion')].map(b => {
+        const n = b.firstElementChild, img = n.querySelector?.('img');
+        return img ? img.src : (n.matches('svg') ? n : n.querySelector('svg')).dataset.i })"""
+    for floating in (False, True):
+        app = Chrome(browser, html.replace("<body>", "<body class=palette>", 1) if floating else html, state(tabs))
+        if floating:
+            app.js("address.focus()")
+        else:
+            app.js("window.openBar('url')")
+        app.until("document.activeElement === address")
+        app.js("address.value = 'a'; address.dispatchEvent(new Event('input', {bubbles: true})); 0")
+        app.js(f"window.hitIcon('m', '{dot('red')}'); window.hitIcon('c', '{dot('blue')}'); 0")
+        show = "([hits, keys]) => window.receiveSuggestions(revision, hits, keys)"
+        app.js(show, [hits, ["m", "c", None, None, None]])
+        app.until("document.querySelectorAll('#results .suggestion').length >= 5")
+        want = [dot("red"), dot("blue"), "history", "globe", "search"]
+        assert app.js(signs)[:5] == want, (floating, app.js(signs))
+        # The same row takes another icon, and gives it up again.
+        app.js(show, [hits, ["c", None, "m", None, None]])
+        want = [dot("blue"), "history", dot("red"), "globe", "search"]
+        assert app.js(signs)[:5] == want, (floating, app.js(signs))
+        # An older host sends no icons at all.
+        app.js("hits => window.receiveSuggestions(revision, hits)", hits)
+        assert app.js(signs)[:3] == ["globe", "history", "history"], app.js(signs)
+        app.close()
+
+
+TESTS = [the_kind_of_a_page_is_on_the_body, suggestions_show_the_icon_of_their_site, saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
          windows_never_hears_of_safari, the_frame_of_the_tour_never_moves, the_tour_is_left_with_what_was_picked, the_tour_gets_over_a_change_of_mind, a_long_list_of_browsers_fits_in_a_low_window, the_tour_keeps_the_keyboard,
          an_address_can_be_typed_from_the_first_moment, a_site_without_https_is_called_that, what_is_said_of_a_page_stays_until_it_is_gone,
          safari_comes_over_with_one_button, the_one_screen_that_explains_the_switch, floe_goes_on_after_it_was_opened_again, settings_import_again, the_stroke_is_painted_and_follows_the_answers, the_tour_is_calm_and_does_without_a_painting, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,

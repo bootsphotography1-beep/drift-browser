@@ -49,7 +49,7 @@ pub(super) enum Source {
 
 #[derive(Debug, Serialize)]
 pub(super) struct Link {
-    url: String,
+    pub(super) url: String,
     title: String,
 }
 
