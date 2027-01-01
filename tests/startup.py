@@ -495,6 +495,24 @@ def no_address_is_shown_before_its_page(exe, base):
         first, *later = [t for t in app.js("told") if t[0] == app.js("woken.id")]
         assert first[1:] == [True, True, False, "", "Opening\u2026"], first
         assert later and later[-1][1] is False and later[-1][4] == app.js("woken.url"), later
+        # In a split the one that was chosen can be awake while the other has to wake.
+        ours = f"t.url.startsWith({json.dumps(base)})"
+        app.js(f"state.tabs.filter(t=>!{ours}).forEach(t=>send({{close:t.id}}))")
+        app.check(f"{REST} && state.tabs.length===5")
+        app.js("send('split')")
+        app.check(f"{REST} && state.panes.length===2 && !state.tabs.some(t=>state.panes.includes(t.id) && (t.asleep||t.loading))")
+        app.js("window.pair=state.panes.slice()")
+        half = "state.tabs.filter(t=>pair.includes(t.id)&&t.asleep).length===1"
+        for other in app.js("state.tabs.filter(t=>!pair.includes(t.id)).map(t=>t.id)"):
+            if not app.js(half):
+                app.js(f"send({{select:{other}}})")
+                app.check(f"{REST} && state.active==={other} && !active().loading && !active().asleep")
+        app.check(half)
+        app.js("told.length=0;window.awake=state.tabs.find(t=>pair.includes(t.id)&&!t.asleep);send({select:awake.id})")
+        app.check("active().id===awake.id && !state.tabs.some(t=>pair.includes(t.id)&&(t.asleep||t.loading))")
+        first, *later = app.js("told")
+        assert first[0] == app.js("awake.id") and first[1] and first[4] == "", first
+        assert later and later[-1][1] is False and later[-1][4] == app.js("awake.url"), later
         app.close()
 
 

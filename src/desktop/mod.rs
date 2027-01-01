@@ -1797,6 +1797,9 @@ impl Shell {
     fn tab_state(&self, t: &floe::model::Tab) -> serde_json::Value {
         let page = self.pages.get(&t.id);
         let coming = self.coming.contains(&t.id);
+        // The other pane of a split can be awake, and still come on screen only
+        // after the one that is being made.
+        let waits = coming || !self.coming.is_empty() && !self.on_screen(t.id);
         let web = t.url != BLANK && t.url != SETTINGS;
         // A page that was opened without an address is no start page.
         let url = match page {
@@ -1809,8 +1812,8 @@ impl Shell {
             "folder": t.folder, "saved": t.saved,
             "icon": self.icons.key(t.id, &t.url),
             "loading": coming || page.is_some_and(|p| p.loading || p.going),
-            "coming": coming,
-            "going": coming || page.is_some_and(|p| p.going),
+            "coming": waits,
+            "going": waits || page.is_some_and(|p| p.going),
             "fresh": coming || page.is_some_and(|p| !p.settled),
             "asleep": page.is_none() && web && !coming
         });
