@@ -93,7 +93,7 @@ static void tabs(WKWebView *chrome) {
 static void awake(WKWebView *chrome) {
     visit(chrome, @"a");
     only(chrome, @"t.id===state.active", 1);
-    for (NSString *path in @[@"b", @"c", @"d", @"e"]) openTab(chrome, path);
+    for (NSString *path in @[@"b", @"c", @"d", @"e", @"f", @"g"]) openTab(chrome, path);
     js(chrome, @"window.woke=null;for(const name of ['render','pageChanged']){const was=window[name];window[name]=(...a)=>{const r=was(...a),w=window.woke;"
         "if(w&&state.active===w.id){const t=performance.now()-w.from;w.listed??=t;if(!active().loading)w.came??=t}return r}}0");
     for (int i = 0; i < 12; i++) {
