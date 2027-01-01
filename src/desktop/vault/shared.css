@@ -1,12 +1,9 @@
 /* The vault: dark glass in both appearances. `color-scheme` makes every
    light-dark() token below it answer for the night, in the ink that is chosen.
    Shared by the prompt, the menu under a field, the locked tile and the screen. */
-/* The same evening on light paper, where it has to be darker to be seen. */
-:root { --sunset-deep: light-dark(#b8452a, #ff9a70) }
 .vault {
   color-scheme: dark;
-  /* Nothing can blur what is behind a floating view on Windows, and words would
-     show through. Only the material of macOS makes room for some of it. */
+  /* Words would show through anything clearer. The prompt has glass of its own. */
   --glass: var(--raised);
   --rim: color-mix(in srgb, var(--ink) 17%, transparent);
   --rim-low: color-mix(in srgb, var(--ink) 7%, transparent);
@@ -76,6 +73,6 @@ body.mac.native-glass .vault .slab-dark { --glass: color-mix(in srgb, var(--rais
   .vault .wait i, .vault .drawn path { animation: none }
 }
 /* The floating view ends 8px from the slab, and so does its shade. */
-:is(.vault-prompt, .vault-menu) .slab-dark { box-shadow: 0 1px 2px var(--shadow), 0 3px 8px -3px #00000080 }
+.vault-menu .slab-dark { box-shadow: 0 1px 2px var(--shadow), 0 3px 8px -3px #00000080 }
 /* In the floating view nothing else is there. */
 .palette:has(> .vault) :is(aside, #bar, #menu) { display: none }

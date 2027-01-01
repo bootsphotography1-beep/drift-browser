@@ -1806,13 +1806,27 @@ impl Material {
     }
     /// Glass under the command view, which is a web view of its own. The
     /// numbers are x, y, width, height, corner radius and opacity in that view.
-    pub fn slab(&self, over: &WebView, glass: bool, [x, y, w, h, radius, alpha]: [f64; 6]) {
+    pub fn slab(
+        &self,
+        over: &WebView,
+        glass: bool,
+        dark: bool,
+        [x, y, w, h, radius, alpha]: [f64; 6],
+    ) {
         let over = over.webview();
         let parent =
             unsafe { over.superview() }.filter(|_| glass && alpha > 0. && w > 1. && h > 1.);
         let Some(parent) = parent else {
             return self.slab.view.removeFromSuperview();
         };
+        let look = if dark {
+            NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua })
+        } else {
+            self.base.view.appearance()
+        };
+        if self.slab.view.appearance() != look {
+            self.slab.view.setAppearance(look.as_deref());
+        }
         let host = over.frame();
         let top = if parent.isFlipped() {
             host.origin.y + y

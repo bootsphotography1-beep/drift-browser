@@ -566,6 +566,9 @@ enum Event {
     Icon(TabId, String, Option<Vec<u8>>),
     #[cfg(windows)]
     Sample(TabId, u32, String),
+    /// What the save prompt with this token covers, one view at a time.
+    #[cfg(windows)]
+    Behind(locker::Behind, String),
     #[cfg(target_os = "macos")]
     DeleteFailed,
     /// The engine hears this tab, or no longer does.
@@ -2056,6 +2059,8 @@ impl Shell {
         if focus {
             palette.view.focus()?;
         }
+        #[cfg(windows)]
+        self.look_behind(true);
         Ok(())
     }
 
@@ -2078,7 +2083,7 @@ impl Shell {
             palette.view.set_visible(false)?;
             #[cfg(target_os = "macos")]
             if let Some(material) = &self.material {
-                material.slab(&palette.view, false, [0.; 6]);
+                material.slab(&palette.view, false, false, [0.; 6]);
             }
             palette.hidden_since = Some(Instant::now());
         }
@@ -2241,7 +2246,10 @@ impl Shell {
             if width != 0 && self.peek != width && self.prefs.glass {
                 for p in self.placed.iter().filter(|p| p.bounds.x < 256) {
                     if let Some(page) = self.pages.get(&p.id).filter(|p| p.settled) {
-                        let _ = platform::sample(&page.view, self.proxy.clone(), p.id, width);
+                        let id = p.id;
+                        let _ = platform::sample(&page.view, self.proxy.clone(), move |jpeg| {
+                            Event::Sample(id, width, jpeg)
+                        });
                     }
                 }
             }
@@ -2252,7 +2260,8 @@ impl Shell {
             #[cfg(target_os = "macos")]
             if let (Some(material), Some(palette)) = (&self.material, &self.palette) {
                 let on = self.prefs.glass && palette.shown;
-                material.slab(&palette.view, on, _shape);
+                // The vault is dark glass by day as well.
+                material.slab(&palette.view, on, self.locker.state().is_some(), _shape);
             }
             return Ok(());
         }
@@ -3035,6 +3044,8 @@ impl Shell {
                 }
                 return Ok(());
             }
+            #[cfg(windows)]
+            Event::Behind(behind, jpeg) => return self.show_behind(&behind, &jpeg),
             #[cfg(target_os = "macos")]
             Event::DeleteFailed => {
                 return Ok(self
@@ -3150,6 +3161,13 @@ impl Shell {
                 popup: None,
             });
         }
+        #[cfg(windows)]
+        if matches!(
+            event,
+            Event::Page(_, Observation::Scroll(_)) | Event::Loaded(_, true)
+        ) {
+            self.look_behind(false);
+        }
         let visible = self.visible().contains(&id);
         let on_screen = self.on_screen(id);
         // Its row in the list shows the title, the icon and whether it loads.
@@ -3238,7 +3256,10 @@ impl Shell {
                     && self.placed.iter().any(|p| p.id == id && p.bounds.x < 256)
                 {
                     page.last_sample = Some(Instant::now());
-                    let _ = platform::sample(&page.view, self.proxy.clone(), id, self.peek);
+                    let epoch = self.peek;
+                    let _ = platform::sample(&page.view, self.proxy.clone(), move |jpeg| {
+                        Event::Sample(id, epoch, jpeg)
+                    });
                 }
             }
             Event::Title(_, title) if page.ready && !title.is_empty() => {

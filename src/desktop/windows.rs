@@ -86,10 +86,14 @@ pub fn icon(view: &WebView, proxy: &Proxy, id: TabId) -> Result<()> {
     Ok(favicon(&view.webview(), proxy.clone(), id, true)?)
 }
 
-// HWND siblings cannot participate in CSS backdrop-filter. Ask only the
-// visible page for a preview when a peek starts. It stays in memory, is
-// never sent to a page, and is discarded when the sidebar leaves.
-pub fn sample(view: &WebView, proxy: Proxy, id: TabId, epoch: u32) -> Result<()> {
+// HWND siblings cannot participate in CSS backdrop-filter. Ask only what is
+// visible for a preview, when a peek starts or the save prompt opens over it. It
+// stays in memory, is never sent to a page, and is discarded when that leaves.
+pub fn sample(
+    view: &WebView,
+    proxy: Proxy,
+    event: impl FnOnce(String) -> Event + 'static,
+) -> Result<()> {
     use base64::prelude::*;
     use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
     unsafe {
@@ -98,7 +102,7 @@ pub fn sample(view: &WebView, proxy: Proxy, id: TabId, epoch: u32) -> Result<()>
         let done = webview2_com::CapturePreviewCompletedHandler::create(Box::new(move |result| {
             result?;
             if let Some(bytes) = contents(&data, 4 * 1024 * 1024)? {
-                let _ = proxy.send_event(Event::Sample(id, epoch, BASE64_STANDARD.encode(bytes)));
+                let _ = proxy.send_event(event(BASE64_STANDARD.encode(bytes)));
             }
             Ok(())
         }));

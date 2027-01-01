@@ -25,6 +25,8 @@ const floeMotion = (() => {
     press:     { kind: "settle", k: 2400, z: 1 },
     release:   { kind: "settle", k: 900,  z: 1 },
     snap:      { kind: "settle", k: 520,  z: 1 },
+    bloom:     { kind: "settle", k: 620,  z: 0.7 },  // 4.6% over, for glass without words on it
+    stretch:   { kind: "settle", k: 520,  z: 0.78 }, // 2% over
   };
   for (const t of Object.values(TOKENS)) { t.m = 1; t.c = 2 * t.z * Math.sqrt(t.k * t.m); t.lead = 2 * Math.sqrt(t.k * t.m); }
   const H = 1 / 1000;                                 // fixed physics step; coarser steps visibly over-damp the stiff springs
@@ -73,6 +75,6 @@ const floeMotion = (() => {
     for (let i = 0; i < 2400; i++) { advance(s); out.push(s.x / travel); }
     return out;
   }
-  return { TOKENS, H, set rate(r) { rate = r; }, spring, project, rubber, sample };
+  return { TOKENS, H, set rate(r) { rate = r; }, get resting() { return !live.size; }, spring, project, rubber, sample };
 })();
 if (typeof module !== "undefined") module.exports = floeMotion;

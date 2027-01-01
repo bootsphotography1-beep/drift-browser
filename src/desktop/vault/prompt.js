@@ -1,13 +1,30 @@
-/* "Save password?" and "Update password?" after a sign-in: one editor with one
-   behavior, in three looks. LOOK is the only thing that picks one.
-     grown  a small editor that grows out of the key in the address field
-     slip   the account first, slid in from the side of the key
-     line   one sentence, and the details when somebody asks for them */
+/* "Save password?" and "Update password?" after a sign-in: one small editor that
+   grows out of the key in the address field. The glass and the words move apart:
+   the glass is on a spring that goes a little too far, the words never do. */
 (() => {
-  const LOOK = "grown";
-  const { act, press, part, host, mark, status, steady, MASK, OUT, verifier } = vaultUI;
-  const MARGIN = 8; // room for the shade around the slab
+  const { act, press, part, host, mark, status, steady, MASK, verifier } = vaultUI;
+  const MARGIN = 8, DEPTH = 24; // room for the shade around the slab, and under it
+  const SPILL = 32, TALL = 480; // what the frost takes in from outside of the slab, and its longest
   let ui = null;
+
+  /* Light as an ordered dither: a dot is there or it is not, and how many there are
+     makes the tone. `much` answers 0 to 1 for a place. A dot is 1.5px, on whole pixels
+     of the screen. */
+  const ORDER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  const DOT = Math.max(1, Math.round(1.5 * devicePixelRatio)) / devicePixelRatio;
+  function dots(name, wide, high, color, much) {
+    const n = document.createElement("canvas"), c = n.getContext("2d");
+    n.className = "dots " + name;
+    n.width = Math.ceil(wide / DOT);
+    n.height = Math.ceil(high / DOT);
+    n.style.width = n.width * DOT + "px";
+    n.style.height = n.height * DOT + "px";
+    c.fillStyle = color;
+    for (let y = 0; y < n.height; y++)
+      for (let x = 0; x < n.width; x++)
+        if (much(x * DOT, y * DOT) > (ORDER[(y % 4) * 4 + (x % 4)] + .5) / 16) c.fillRect(x, y, 1, 1);
+    return n;
+  }
 
   const busy = (d) => d.phase === "checking" || d.phase === "saving";
   const over = (d) => d.phase === "saved" || d.phase === "same";
@@ -18,7 +35,7 @@
     return update(d) ? "Update password?" : "Save password?";
   }
   // Before the first check nobody knows if this login is there already.
-  const verb = (d) => (d.phase === "ask" ? "Continue" : !update(d) ? "Save password" : (d.look || LOOK) === "line" ? "Update" : "Update password");
+  const verb = (d) => (d.phase === "ask" ? "Continue" : update(d) ? "Update password" : "Save password");
   // An update keeps the name, which stands above it already.
   const replaced = (d) => (d.replaces === d.user ? "Saved password" : d.replaces);
   const says = (d) =>
@@ -55,72 +72,55 @@
   }
   const site = (d) => { const n = text("bdi", host(d.site)); n.className = "where"; n.title = d.site; return n; };
   const user = (name) => { const n = text("bdi", name || "No username"); n.className = "who"; n.title = name || ""; return n; };
-  // A row that is only there for an update opens its own space.
-  const tuck = (...inside) => { const n = part("tuck", part("", ...inside)); n.inert = true; return n; };
 
-  /* ---------- the three looks ---------- */
-  const LOOKS = {
-    grown(d, k) {
-      const head = part("head", mark(d.site), part("", k.title, site(d)));
-      k.old = tuck(part("field", text("span", "Replaces"), part("was", glyph("key-round"), (k.replaces = user(replaced(d))))));
-      const fields = part("fields",
-        part("field", text("span", "Username"), (k.user = user(d.user))),
-        part("field", text("span", "Password"), k.secret.row),
-        k.old);
-      return [head, fields, k.status, part("go", k.go, k.stop), part("quiet", k.never, k.later)];
-    },
-    slip(d, k) {
-      k.old = tuck(part("then", part("thread"), user(replaced(d)), text("span", "Will be replaced")));
-      k.replaces = k.old.querySelector("bdi");
-      const now = part("now", mark(d.site), part("", (k.user = user(d.user)), k.secret.row));
-      return [part("head", glyph("key-round"), k.title, site(d)), part("account", k.old, now), k.status,
-        part("go", k.later, k.go, k.stop), part("quiet", k.never)];
-    },
-    line(d, k) {
-      const words = part("words", k.title, part("about", (k.user = user(d.user)), " on ", site(d)));
-      k.old = tuck(part("field", text("span", "Replaces"), (k.replaces = user(replaced(d)))));
-      const inner = tuck(part("field", text("span", "Password"), k.secret.row));
-      const more = press("Details", () => {
-        const on = inner.classList.toggle("open");
-        inner.inert = !on;
-        more.setAttribute("aria-expanded", on);
-        if (!on) k.secret.hide();
-        k.fit();
-      }, "plain details", "chevron-right");
-      more.setAttribute("aria-expanded", false);
-      return [words, part("fields", k.old, inner), part("aside", k.status, more), part("go", k.never, k.later, k.go, k.stop)];
-    },
-  };
+  function build(d, k) {
+    const head = part("head", mark(d.site), part("", k.title, site(d)));
+    // Only an update has this row. It opens its own space.
+    k.old = part("tuck", part("", part("field", text("span", "Replaces"), part("was", glyph("key-round"), (k.replaces = user(replaced(d)))))));
+    k.fields = part("fields",
+      part("field", text("span", "Username"), (k.user = user(d.user))),
+      part("field", text("span", "Password"), k.secret.row),
+      k.old);
+    return [head, k.fields, k.status, part("go", k.go, k.stop), part("quiet", k.never, k.later)];
+  }
 
   function open(d) {
-    const look = LOOKS[d.look] ? d.look : LOOK;
     const root = el('<section class="vault vault-prompt" role="dialog" aria-labelledby="vault-title"></section>');
-    root.dataset.look = look;
-    const slab = part("slab-dark"), body = part("body");
+    const slab = part("slab"), glass = part("slab-dark"), body = part("body"), behind = document.createElement("canvas");
+    glass.append(part("behind", behind));
     const heading = text("h2", title(d));
     heading.id = "vault-title";
-    const k = (ui = { d, root, slab, body, title: heading, status: status(), secret: secret(d) });
+    const k = (ui = { d, root, slab, glass, behind, body, title: heading, status: status(), secret: secret(d) });
     k.go = press(verb(d), () => act(d.known ? { accept: d.token } : { review: d.token }), "primary");
     k.stop = press("Cancel", () => act({ cancel: d.token }));
     k.later = press("Not now", () => finish({ vault: { later: d.token } }));
     k.never = press("Never for this site", () => finish({ vault: { never: d.token } }));
-    // The slab follows what is in it. It never cuts its words while it grows.
-    k.tall = floeCurve.make(0, (v) => { put(slab, { height: v.toFixed(1) + "px" }); under(k); });
+    k.grow = S(0, () => draw(k), "ratio");
+    k.ink = S(0, (v) => put(body, { opacity: clamp(v), transform: v === 1 ? "none" : `translateY(${((v - 1) * 4).toFixed(2)}px)` }), "ratio");
+    k.tall = S(0, (v) => { put(slab, { height: v.toFixed(1) + "px" }); draw(k); });
+    // What stands under a row that opens follows it down, and stops where it belongs.
+    // The row is only seen as far as that has made room for it.
+    k.fall = S(0, (v) => {
+      for (const n of k.under) put(n, { transform: v ? `translateY(${v.toFixed(2)}px)` : "none" });
+      put(k.fields, { clipPath: v < 0 ? `inset(0 0 ${(-v).toFixed(2)}px 0 round 10px)` : "none" });
+    });
     k.fit = (jump) => {
-      const h = body.offsetHeight, room = Math.ceil(h) + 2 * MARGIN;
+      const h = body.offsetHeight, room = (h) => act({ height: [d.token, Math.ceil(h) + MARGIN + DEPTH] });
       if (h === k.tall.target) return;
-      if (jump) { k.tall.set(h); act({ height: [d.token, room] }); return; }
-      if (h > k.tall.target) act({ height: [d.token, room] });
-      k.tall.to(h, 220).then((done) => done && ui === k && act({ height: [d.token, Math.ceil(k.tall.target) + 2 * MARGIN] }));
+      if (jump) { k.tall.set(h); room(h); return; }
+      if (h > k.tall.target) room(h);
+      k.tall.to(h, "stretch").then((done) => done && ui === k && room(h));
     };
-    body.append(...LOOKS[look](d, k));
-    slab.append(body);
+    body.append(...build(d, k));
+    k.under = [...body.children].slice(2);
+    slab.append(glass, (k.clip = part("clip", body)));
     root.append(slab);
     paint(d, k, true);
     return root;
   }
 
   function paint(d, k, first) {
+    const was = !first && k.status.offsetTop;
     if (d.phase === "ready") d.known = true;
     if (d.phase === "ask") d.known = false;
     const words = title(d);
@@ -151,29 +151,64 @@
     // A keyboard never falls off the card when its button makes room.
     if (had && !first) (wait ? k.stop : done ? null : failed ? k.later : k.go)?.focus({ preventScroll: true });
     if (wait || done) k.secret.hide();
-    if (!first) k.fit();
+    if (!first) {
+      k.fit();
+      const moved = was - k.status.offsetTop;
+      if (moved) { k.fall.set(k.fall.value + moved); k.fall.to(0, "snap"); }
+    }
     if (done) k.gone ??= setTimeout(() => ui === k && finish(), 1500);
   }
 
-  // On macOS the system blurs the page behind the slab, frame by frame.
-  function under(k) {
-    if (!state?.mac || !k.lit) return;
-    underlay(MARGIN, MARGIN, k.slab.offsetWidth, k.tall.value, 18, k.lit);
+  // One frame of the glass. On macOS the system blurs the page behind it.
+  function draw(k) {
+    const at = k.grow.value, size = mix(.9, 1, at), seen = clamp(at * 1.8);
+    // It stays in place while the glass grows, so it waits until they meet.
+    if (k.shade) put(k.shade, { opacity: clamp(at * 2 - 1) });
+    put(k.glass, { opacity: seen, transform: at === 1 ? "none" : `scale(${size.toFixed(4)})` });
+    // The words keep their size and place, but are never seen outside of the glass.
+    const cut = Math.max(0, 1 - size), px = (n) => (n * cut).toFixed(2) + "px";
+    put(k.clip, { clipPath: cut && k.wide ? `inset(0 ${px(k.wide - k.tip)} ${px(k.tall.value)} ${px(k.tip)} round 18px)` : "none" });
+    if (state?.mac && k.wide) underlay(MARGIN + k.tip * (1 - size), MARGIN, k.wide * size, k.tall.value * size, 18 * size, seen);
   }
-  const FROM = {
-    grown: { opacity: 0, transform: "translateY(-4px) scale(.94)" },
-    slip: { opacity: 0, transform: "translateX(18px)" },
-    line: { opacity: 0, clipPath: "inset(0 0 100% 0 round 18px)" },
+  /* On Windows nothing can blur what is behind this view. The host sends pictures of
+     what the prompt covers, chrome first and then the pages. They are drawn small,
+     blurred and dimmed, and are gone with the prompt. */
+  window.vaultBehind = (token, i, of, [x, y, w, h], jpeg) => {
+    const k = ui;
+    if (k?.d.token !== token) return;
+    const img = new Image();
+    img.onload = () => {
+      if (ui !== k) return;
+      (k.views ??= new Map()).set(i, [img, x, y, w, h]);
+      if (k.views.size < of) return;
+      const n = k.behind, off = SPILL - MARGIN;
+      n.width = Math.ceil((k.wide + 2 * SPILL) / 4);
+      n.height = (TALL + 2 * SPILL) / 4;
+      const g = n.getContext("2d");
+      g.imageSmoothingQuality = "high";
+      g.setTransform(.25, 0, 0, .25, off / 4, off / 4);
+      for (const [, view] of [...k.views].sort((a, b) => a[0] - b[0])) g.drawImage(...view);
+      k.glass.classList.add("frosted");
+    };
+    img.src = "data:image/jpeg;base64," + jpeg;
   };
-  const TO = { grown: { opacity: 1, transform: "none" }, slip: { opacity: 1, transform: "none" }, line: { opacity: 1, clipPath: "inset(-8px -8px -8px -8px round 18px)" } };
-  // The brief: 0.15 s and eased out. The bigger one that scales gets a little more.
-  const TIME = { grown: 190, slip: 150, line: 180 };
+  const fade = (k, opacity, duration, more) => k.slab.animate({ opacity }, { duration, easing: floeCurve.CSS, ...more }).finished.catch(() => {});
   function shown(d) {
-    const k = ui, look = k.root.dataset.look;
-    k.root.style.setProperty("--tip", (d.tip ?? innerWidth - 34) - MARGIN + "px");
-    k.lit = 1;
+    const k = ui;
+    k.tip = (d.tip ?? innerWidth - 34) - MARGIN;
+    k.root.style.setProperty("--tip", k.tip + "px");
+    k.wide = k.slab.offsetWidth;
+    const w = k.wide, side = (x) => Math.min(x, w - x);
+    // Dense at the edge, most of all where the key is, and gone 14px in, where the words start.
+    const R = 22, edge = (x, y) => (x < R && y < R ? R - Math.hypot(R - x, R - y) : Math.min(x, y));
+    k.glass.append(
+      dots("near", w, 150, "#ffffff30", (x, y) => (1 - edge(side(x), y) / 14) * (1.2 - Math.abs(x - k.tip) / 420) * (1 - y / 150)),
+      dots("far", w, 90, "#ffffff30", (x, y) => (1 - edge(side(x), 90 - y) / 14) * .9 * (y / 90)));
+    k.slab.prepend((k.shade = dots("shade", w, DEPTH, "#00000047", (x, y) => (1 - y / DEPTH) * .8 * clamp(side(x) / 40))));
     k.fit(true);
-    k.slab.animate(reduced() ? [{ opacity: 0 }, { opacity: 1 }] : [FROM[look], TO[look]], { duration: reduced() ? 120 : TIME[look], easing: OUT });
+    if (reduced()) fade(k, [0, 1], 120);
+    k.grow.to(1, "bloom");
+    k.ink.to(1, "snap");
   }
   function leave() {
     const k = ui;
@@ -181,10 +216,9 @@
     ui = null;
     clearTimeout(k.gone);
     k.secret.hide();
-    k.lit = 0;
-    if (state?.mac) underlay(MARGIN, MARGIN, k.slab.offsetWidth, k.tall.value, 18, 0);
-    const look = k.root.dataset.look;
-    return k.slab.animate(reduced() ? [{ opacity: 1 }, { opacity: 0 }] : [TO[look], FROM[look]], { duration: 110, easing: floeCurve.CSS, fill: "forwards" }).finished.catch(() => {});
+    if (reduced()) return fade(k, [1, 0], 110, { fill: "forwards" }).then(() => k.grow.set(0));
+    k.ink.to(0, "press");
+    return k.grow.to(0, "press");
   }
   // Only after a check of its own, and only for the prompt that asked.
   window.vaultPeek = (token, value) => { if (ui?.d.token === token && ui.d.peek && !document.hidden) ui.secret.show(value); };

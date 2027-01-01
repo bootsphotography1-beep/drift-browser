@@ -54,6 +54,15 @@ The prompt after a sign-in (`prompt.js`):
 - The prompt never takes the keyboard from the page. A press on the key in the
   address field sends `{focus: token}`, and the host then moves the keyboard in
   and calls `window.vaultFocus()`.
+- Its glass shows what is behind it. On macOS the system blurs that, and floe sees
+  none of it. On Windows every view is a window of its own, so the host sends
+  pictures of the views that the prompt covers, chrome first:
+  `window.vaultBehind(token, index, of, [x, y, width, height], jpeg)`. They go to
+  this one view of floe's own and nowhere else: not to a page, a file or a log.
+  They are drawn at a quarter of their size, blurred, and dropped with the prompt.
+  None are taken when the glass is off in Settings.
+- `{height: [token, px]}` reports the room that the slab needs, with 8px above it
+  and 24px under it for its shade.
 - `window.vaultPeek(token, value)` is ready for a host that can show the submitted
   password. Nothing calls it yet, and without `peek` there is no button for it.
 

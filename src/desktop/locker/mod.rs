@@ -335,6 +335,20 @@ struct Float {
     within: [f64; 4],
     height: f64,
     what: What,
+    /// When what is behind it was last asked for, and if that has changed since.
+    #[cfg(windows)]
+    behind: (Option<Instant>, bool),
+}
+
+/// One of the views that the prompt covers: of which prompt, which one of how many,
+/// and where it lies, seen from the prompt.
+#[cfg(windows)]
+#[derive(Debug)]
+pub(super) struct Behind {
+    token: String,
+    index: usize,
+    of: usize,
+    at: [i32; 4],
 }
 
 struct List {
@@ -633,6 +647,71 @@ impl Shell {
     }
 
     /// Tell the floating view what is new, and keep it for when it opens.
+    /// Every view is a window of its own on Windows, and none can blur what is under
+    /// it. So the prompt gets pictures of the views that it covers. The page cannot
+    /// tell, and they go to nobody but floe's own view. A page that scrolls is asked
+    /// again, and one that has just opened may still be painting.
+    #[cfg(windows)]
+    pub(super) fn look_behind(&mut self, all: bool) {
+        let own = self.palette_bounds();
+        let Some(float) = &mut self.locker.float else {
+            return;
+        };
+        let shown = self.palette.as_ref().is_some_and(|p| p.shown && p.ready);
+        if !shown || !self.prefs.glass || !matches!(float.what, What::Prompt { .. }) {
+            return;
+        }
+        if !all && (float.behind.0).is_some_and(|at| at.elapsed() < Duration::from_millis(125)) {
+            float.behind.1 = true;
+            return;
+        }
+        float.behind = (Some(Instant::now()), false);
+        let at = own.position.to_logical::<i32>(1.);
+        let size = (self.window.inner_size()).to_logical::<i32>(self.window.scale_factor());
+        let (right, bottom) = (at.x + WIDE as i32, at.y + 480);
+        let mut views: Vec<(&wry::WebView, _)> =
+            vec![(&self.chrome, [0, 0, size.width, size.height])];
+        for p in &self.placed {
+            let b = p.bounds;
+            let (w, h) = (b.width as i32, b.height as i32);
+            let covered = b.x < right && b.x + w > at.x && b.y < bottom && b.y + h > at.y;
+            if let Some(page) = self.pages.get(&p.id).filter(|_| covered) {
+                views.push((&page.view, [b.x, b.y, w, h]));
+            }
+        }
+        let of = views.len();
+        // floe's own view behind it stays as it is.
+        for (index, (view, [x, y, w, h])) in views.into_iter().enumerate().skip(usize::from(!all)) {
+            let behind = Behind {
+                token: float.token.clone(),
+                index,
+                of,
+                at: [x - at.x, y - at.y, w, h],
+            };
+            let _ = super::platform::sample(view, self.proxy.clone(), move |jpeg| {
+                Event::Behind(behind, jpeg)
+            });
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn show_behind(&self, behind: &Behind, jpeg: &str) -> Result<()> {
+        let here = (self.locker.float.as_ref()).is_some_and(|f| f.token == behind.token);
+        if let Some(palette) = (self.palette.as_ref()).filter(|p| here && p.shown && p.ready) {
+            let Behind {
+                token,
+                index,
+                of,
+                at,
+            } = behind;
+            palette.view.evaluate_script(&format!(
+                "window.vaultBehind({},{index},{of},{at:?},'{jpeg}')",
+                json!(token)
+            ))?;
+        }
+        Ok(())
+    }
+
     fn tell_float(&mut self, changes: Value) -> Result<()> {
         let Some(float) = &mut self.locker.float else {
             return Ok(());
@@ -834,6 +913,8 @@ impl Shell {
                 key: form.key.clone(),
                 rows: Vec::new(),
             },
+            #[cfg(windows)]
+            behind: (None, false),
         });
         self.open_palette()?;
         Ok(true)
@@ -946,6 +1027,8 @@ impl Shell {
                 watch: Box::new(Some(watch)),
                 offer: None,
             },
+            #[cfg(windows)]
+            behind: (None, false),
         });
         // The chrome shows the key in the address field, and says where it is.
         Ok(self
@@ -1643,6 +1726,12 @@ impl Shell {
         }
         if self.expire_locker().is_err() {
             eprintln!("floe: the vault's view was not updated");
+        }
+        #[cfg(windows)]
+        if (self.locker.float.as_ref())
+            .is_some_and(|f| f.behind.1 || f.since.elapsed() < Duration::from_secs(4))
+        {
+            self.look_behind(false);
         }
         self.locker
             .watches
