@@ -1,11 +1,30 @@
 # Native vault integration
 
-The public Rust surface lives in `floe::vault`. This core ships without a
-web bridge, Settings controls or migration. Existing saved logins, imports,
-WebAuthn and extension permissions are unchanged. Before enabling prompts,
-choose one authoritative store for each account and design an authenticated
-migration with rollback. Never dual-write secrets. The OS key is independent
-of the ordinary profile key and the legacy login journal.
+The public Rust surface lives in `floe::vault`. The native host supplies
+`Gesture::with_prompt` for secrets and consumes single-use authorization.
+`create_with_login` can atomically provision the first accepted login on a
+verified HTTPS submission. The evidence and review flow below applies once
+the vault exists. New saves and imports never write the old native journal.
+
+## Protection and recovery
+
+The original `FLOEVLT` version 1 envelope remains readable using the OS
+device key. A protected local envelope prepends `FLOEPWD` and a portable
+backup prepends `FLOEBAK`, each followed by version byte 1, three little-endian
+u32 Argon2id parameters (KiB, time, lanes) and a fresh 16-byte salt. The
+36-byte header is HKDF-SHA256 context. Input is 32 bytes from Argon2id v19.
+Local derivation also uses the independent random device key as HKDF salt.
+Portable files use no device key. No alternate OS-only key opens protected
+records. Only 65536/3/4, 32768/3/4 and 19456/2/1 are accepted. New files try
+these in order, stepping down above 1.5 seconds. Opening uses the saved cost.
+
+`set_passphrase` reseals each record and the outer index with fresh nonces
+using XChaCha20-Poly1305, then revokes outstanding gestures and fills.
+`backup` creates a password-only copy under a new key, ID and independent
+passphrase, verifies the published bytes and authenticates every row.
+`restore` authenticates before merging. `import_csv` and `migrate` accept
+native readers after authorization. The latter may retire only verified
+matches after a rollback copy and local readback. See [recovery](vault-recovery.md).
 
 ## Host contract
 
@@ -102,5 +121,5 @@ fill necessarily discloses the chosen values to the destination document.
   `Event` and `Error` contain no secret payloads.
 
 Use synthetic fixtures and `cargo test --locked --lib vault:: -- --nocapture`
-for a headless check. No tests require an OS authentication prompt. See
+for a headless check. The ignored Windows probe is for an interactive desktop only. See
 [vault threat model](vault-threat-model.md) for assumptions and limits.

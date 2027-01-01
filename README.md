@@ -16,7 +16,7 @@ floe encrypts its own saved tabs, pins, settings and history files on your devic
 - Quit other copies of floe. If your credential store is locked or access was denied, unlock it and retry. A locally signed Mac build may ask for access again after an update.
 - If floe cannot open a file or find its key, choose **Try Again** to recheck the originals in place, or quit to restore a backup. Only **Set Aside** on Mac or **Continue** on Windows moves files. For individual files, floe opens the rest of your profile. For a missing key or damaged key file, it sets aside the old profile and starts a new encrypted one. Starting fresh cannot decrypt old files or sign you out of websites.
 - Before restoring, quit floe and preserve the entire folder, including `profile.key-id` and `quarantine`. Look in `~/Library/Application Support/floe` on Mac or `%LOCALAPPDATA%\floe` on Windows. Quarantine keeps the original bytes, so older files may contain readable data. Keep them private. Restore matching files and system credentials together. OS backup and device transfer have not been verified. A permanently lost key cannot be recreated.
-- After an interrupted password change or import, unlock **Settings → Passwords** in that container to finish pending changes. Reimport the CSV to add missing entries. The original CSV is unencrypted.
+- Open **Settings → Passwords & Cards** in each container. Add a vault passphrase, move earlier logins and keep an encrypted `.floevault` backup. [Recovery and device tests](docs/security/vault-recovery.md) explain how to restore and retry interrupted moves.
 
 ## Run
 
@@ -63,7 +63,7 @@ codesign -d --entitlements :- "$app"
 
 If Xcode reports an unregistered Mac, get the team's approval before adding `-allowProvisioningDeviceRegistration` to the build command. If the bundle ID belongs to another team, set a unique `PRODUCT_BUNDLE_IDENTIFIER` locally by passing it on the xcodebuild command line.
 
-Check that the application identifier and sole Keychain group match the profile's app prefix and bundle ID. The vault requests user presence on the item itself. Touch ID needs no separate entitlement. This Debug target does not request browser passkeys. The 20 vault unit tests use a synthetic store. Live checks require a signed probe with a disposable service and verified cleanup.
+Check that the application identifier and sole Keychain group match the profile's app prefix and bundle ID. The vault requests user presence on the item itself. Touch ID needs no separate entitlement. This Debug target does not request browser passkeys. The automated vault unit tests use a synthetic store. Live checks require a signed probe with a disposable service and verified cleanup.
 
 ### Windows installer
 
@@ -119,9 +119,9 @@ floe checks Chrome (including Beta and Canary), Chromium, Safari, Arc, Brave, Ed
 
 Bookmarks become sleeping tabs in a collapsed **Imported bookmarks** folder. The command palette searches imported titles and URLs in the current container. Before import, counts show readable entries. After import, counts reflect new, distinct web addresses. Local files, scripts and URLs containing credentials are skipped.
 
-**Passwords CSV** accepts an explicit export with URL, username and password columns. floe saves passwords in Keychain or Windows Credential Manager and encrypts each container’s site and username index separately from imported history. It skips existing entries with a saved password. New vault entries use random identifiers. Older labels may still show sites and usernames. Other programs with access to your system credentials may be able to read saved passwords. Delete the unencrypted export after importing.
+**Passwords CSV** accepts an explicit export with URL, username and password columns. Set up the vault first. floe imports valid HTTPS logins into the encrypted vault for this container and skips existing accounts. Verify skipped rows before deleting the plaintext export.
 
-**Settings → Passwords** lets you search, reveal, copy, edit or delete saved logins after device verification. When editing a username, leave the new password blank to keep the current one. The site stays fixed. Select an account on a matching login page to fill it. If signing in redirects you to another site, check the address in the save or update prompt. It shows the site where you submitted the password.
+**Settings → Passwords & Cards** lets you manage saved logins. Device verification applies to each use. A passphrase adds protection if another program can access your Windows device key. Password entry and reveal use native dialogs. Copy clears after a minute if the clipboard is unchanged. Autofill requires the exact HTTPS origin. See [how to back up and restore](docs/security/vault-recovery.md).
 
 ### The tour and browsing
 
