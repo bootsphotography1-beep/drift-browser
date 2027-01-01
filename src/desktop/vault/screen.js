@@ -10,7 +10,7 @@
   const left = part("vault-left", part("vault-search", glyph("search"), search), tabs, list, part("vault-tools", add, lock));
   const panel = part("vault-panel"), message = status();
   const right = part("vault-right", panel, message);
-  const pane = vaultUI.glass(0), slab = part("vault-slab vault-book", pane.node, left, right);
+  const pane = vaultUI.glass(), slab = part("vault-slab vault-book", pane.node, left, right);
   const screen = part("vault vault-screen", vaultUnlock.tile, slab);
   section.querySelector("h2").after(screen, text("h3", "Earlier saved logins"));
   settings.querySelector("[data-to=passwords]").addEventListener("click", e => {

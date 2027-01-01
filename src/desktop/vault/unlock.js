@@ -10,7 +10,7 @@ const vaultUnlock = (() => {
     act("unlock");
   });
   const stop = press("Cancel", () => act("stop"));
-  const pane = vaultUI.glass(0);
+  const pane = vaultUI.glass();
   const tile = part("vault-slab vault-unlock", pane.node, emblem, heading, message, go, other, stop, hint);
   function set(phase, error) {
     const checking = phase === "checking", done = phase === "success", failed = phase === "failed" || (phase === "none" && error);

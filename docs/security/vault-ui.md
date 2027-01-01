@@ -74,15 +74,17 @@ locked tile and the list. None of them takes a color from the chosen ink.
   is off in Settings.
 - For a menu that opens upwards, `y` counts from its lower edge, because its top
   moves while it grows.
-- The prompt has a wide blur and draws the pictures at a quarter of their size. The
-  menu blurs by only 3px, where a quarter would show, so it draws them at half.
+- The pictures are drawn at a quarter of their size, which a blur of 14px hides.
 - The locked tile and the list lie in the chrome window itself. There the web engine
   blurs what is behind them, on macOS too, and no picture is taken.
-- The glass alone is too clear to read on. Every line of text and every icon on the
-  menu, the tile and the list has a black band of its own (50 to 60%). The band
-  is a `background-image` and lies over the color of a hover or a selection. Those
-  rules set `background-color`, because the `background` shorthand would erase it.
-- The clarity slider can make the glass denser and never thinner than these values.
+- All four have the same fill (`--smoke`), blur, rim and dots. The fill is just dense
+  enough to read white words over a white page, so no text needs a band of its own.
+- What stands on the glass has one tone at most (`--wash`), which lifts it a little
+  and is at rest never laid on itself. What is chosen also has a thin white outline.
+- On macOS the fill is thinner on all four, because less light reaches it: through the
+  system's own glass under the floating views, and through Settings, which are
+  see-through themselves. That brings both systems to about the same tone.
+- The clarity slider can make the glass denser and never thinner than this.
 - With less transparency, more contrast or forced colors, or with the glass off in
   Settings, all four are solid `#131314` without a blur.
 

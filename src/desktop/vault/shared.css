@@ -6,22 +6,24 @@
   color: var(--ink);
   font: var(--fw) 14px/20px var(--fu);
 }
-/* One clear gray glass. It has no color of its own, whatever ink is chosen: the only
-   color in it is that of the page behind. The selector outweighs the inks that
-   build.rs hands to the vault. Each surface says how clear it is:
-   --blur   how much the page behind is softened
-   --dim    a gray that it is multiplied with
-   --tint   smoke over that. Its share is the least there is: a clearer glass in
-            Settings does not go under it
-   --band   the dark that every line of words stands on */
+/* One clear gray glass, the same on all four surfaces. It has no color of its own,
+   whatever ink is chosen: the only color in it is that of the page behind. The
+   selector outweighs the inks that build.rs hands to the vault.
+   --smoke  the one fill: just dense enough to read the words over a white page. Its
+            share is the least there is, and a clearer glass in Settings does not go
+            under it
+   --wash   the one tone that anything on the glass may have. It lifts, and is never
+            laid on itself. What is chosen has a thin outline as well */
 :root[data-theme] .vault {
-  --ink: #fff; --quiet: #ececec; --raised: #131314; --hover: #ffffff1c; --pressed: #ffffff24;
+  --ink: #fff; --quiet: #ececec; --raised: #131314; --wash: #ffffff0f; --chosen: inset 0 0 0 1px #ffffffd9;
   --danger: #ffd9d5; --good: #fff;
   --rim: #ffffffa6; --rim-low: #ffffff2b;
-  --r: 18px; --pad: 6px;
-  --blur: 3px; --dim: linear-gradient(200deg, #0003, #00000039 55%, #00000036); --band: #00000080;
-  --tint: color-mix(in srgb, var(--raised) max(0%, var(--tint-shift)), transparent);
+  --r: 18px; --pad: 6px; --blur: 14px;
+  --smoke: color-mix(in srgb, #09090a max(65%, 65% + var(--tint-shift)), transparent);
 }
+/* A Mac takes some of the light first: its own glass does under the floating view, and
+   Settings are see-through themselves. */
+:root[data-theme] body.mac.glass .vault { --smoke: color-mix(in srgb, #09090a max(50%, 50% + var(--tint-shift)), transparent) }
 .vault .slab-dark {
   position: absolute; inset: 0; z-index: 0; isolation: isolate; overflow: hidden; border-radius: var(--r); background: var(--raised);
   box-shadow: 0 1px 2px #00000040, 0 4px 8px -4px #00000052, 0 12px 18px -12px #00000066;
@@ -48,13 +50,12 @@
 body.glass .vault .frosted .behind { opacity: 1 }
 .vault .behind canvas { position: absolute; left: -32px; top: -32px; width: calc(100% + 64px); height: 544px; filter: blur(var(--blur)) }
 .vault.above .behind canvas { top: auto; bottom: -32px }
-.vault .behind::before, .vault .behind::after { content: ""; position: absolute; inset: 0; z-index: 1; background: var(--tint) }
-.vault .behind::before { mix-blend-mode: multiply; background: var(--dim) }
+.vault .behind::after { content: ""; position: absolute; inset: 0; z-index: 1; background: var(--smoke) }
 /* The system blurs what is behind the floating view on macOS, and the engine what is
    behind a surface in Settings. */
-body.mac.glass :is(.vault-prompt, .vault-menu) .slab-dark { background: var(--tint) }
+body.mac.glass :is(.vault-prompt, .vault-menu) .slab-dark { background: var(--smoke) }
 body.glass .vault-screen .slab-dark {
-  background: linear-gradient(var(--tint), var(--tint)), var(--dim);
+  background: var(--smoke);
   -webkit-backdrop-filter: blur(var(--blur)); backdrop-filter: blur(var(--blur));
 }
 .vault bdi { direction: ltr; unicode-bidi: isolate }
@@ -73,14 +74,14 @@ body.glass .vault-screen .slab-dark {
 .vault .plain { height: 34px; padding: 0 10px; border-radius: 10px; white-space: nowrap; color: var(--quiet); font: 500 13px/18px var(--fu) }
 .vault .round { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--quiet) }
 /* The mark of a site: its own icon, or its first letter. A card shows a card. */
-.vault .site { left: auto; display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 9px; background: color-mix(in srgb, var(--ink) 9%, transparent); box-shadow: inset 0 0 0 .75px var(--rim-low); font: 600 14px/1 var(--fu); color: var(--ink) }
+.vault .site { left: auto; display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 9px; box-shadow: inset 0 0 0 1px var(--rim-low); font: 600 14px/1 var(--fu); color: var(--ink) }
 .vault .site img { width: 18px; height: 18px; border-radius: 4px }
 .vault .bullets { letter-spacing: 2px }
 /* One line that says how the check is going. Settings have a look for every p. */
 .vault p.status { display: flex; align-items: center; gap: 8px; min-height: 18px; margin: 0; color: var(--quiet); font: var(--fw) 12px/18px var(--fu) }
 .vault .status[data-tone=good] { color: var(--good) }
-/* A warning is pale red on a dark backing of its own, and has a sign. */
-.vault .status[data-tone=bad]:not(:empty) { align-items: flex-start; padding: 7px 10px; border-radius: 8px; background-color: #0000004d; color: var(--danger); text-align: left }
+/* A warning is pale red, and has a sign. */
+.vault .status[data-tone=bad]:not(:empty) { align-items: flex-start; color: var(--danger); text-align: left }
 .vault .status[data-tone=bad] svg { margin-top: 1px }
 /* The check is drawn from its short end, as everywhere else in floe. */
 .vault .drawn path { stroke-dasharray: 1; stroke-dashoffset: 0; animation: vault-draw .34s var(--s) }
@@ -93,7 +94,7 @@ body.glass .vault-screen .slab-dark {
 @keyframes vault-wait { from { opacity: .25 } to { opacity: 1 } }
 @media (hover: hover) and (pointer: fine) {
   .vault .primary:not(:disabled):hover::after { opacity: .14 }
-  .vault :is(.plain, .round):not(:disabled):hover { background-color: var(--hover); color: var(--ink) }
+  .vault :is(.plain, .round):not(:disabled):hover { background-color: var(--wash); color: var(--ink) }
 }
 @media (prefers-reduced-motion: reduce) {
   .vault button:active:not(:disabled) { transform: none }

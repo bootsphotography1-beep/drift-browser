@@ -163,7 +163,7 @@ def it_can_be_read_over_any_page(browser, html, surface, i):
     app.close()
 
 
-def a_pointer_takes_no_band_away(browser, html, surface, _):
+def a_pointer_makes_nothing_harder_to_read(browser, html, surface, _):
     """Everything that can be pressed, with the pointer on it, over a white page."""
     for kind in SURFACES[surface][:1] + [k for k in SURFACES[surface] if k in ("card", "add")]:
         app = show(browser, html, surface, kind, ["#fff"])
@@ -211,25 +211,25 @@ def it_is_solid_for_whoever_asks(browser, html, surface, _):
         app.close()
 
 
-def the_page_shows_through(browser, html, surface, _):
-    """A white page and a black one have to look different through the glass, where no band is."""
+def it_is_the_same_glass_everywhere(browser, html, surface, _):
+    """All four are one glass: the same page has the same tone behind each of them."""
     tones = []
     for paint in (["#fff"], ["#000"]):
         app = show(browser, html, surface, SURFACES[surface][0], paint)
         x, y, w, h = app.js("(r => [r.x, r.y, r.width, r.height])(" + GLASS % surface + ".getBoundingClientRect())")
-        spot = {"save": (w - 40, 40), "autofill": (w / 2, 4), "unlock": (30, h / 2), "screen": (w - 60, h - 60)}[surface]
+        spot = {"save": (w - 40, 40), "autofill": (w / 2, h - 32), "unlock": (30, h / 2), "screen": (w - 60, h - 60)}[surface]
         shot = picture(app, {"x": x + spot[0], "y": y + spot[1], "width": 1, "height": 1})
         tones.append(app.js("shot => new Promise(done => { const i = new Image(); i.onload = () => { const g = document.createElement('canvas').getContext('2d'); g.drawImage(i, 0, 0); done(g.getImageData(0, 0, 1, 1).data[1]) }; i.src = 'data:image/png;base64,' + shot })", shot))
         app.close()
     light, dark = tones
     print(f"     {browser.browser_type.name:9}{surface:9}white page looks {light}, black page {dark}")
-    assert light - dark > (70 if surface == "save" else 140), (surface, tones)
+    assert 91 <= light <= 99 and 3 <= dark <= 9, (surface, tones)
 
 
 # Each test, and the parts that it is split into so that they can run side by side.
 TESTS = {it_can_be_read_over_any_page: range(7), no_ink_and_no_slider_makes_it_worse: [""],
-         a_pointer_takes_no_band_away: [""],
-         it_is_solid_for_whoever_asks: [""], the_page_shows_through: [""]}
+         a_pointer_makes_nothing_harder_to_read: [""],
+         it_is_solid_for_whoever_asks: [""], it_is_the_same_glass_everywhere: [""]}
 
 
 def run(job):

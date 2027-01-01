@@ -8,7 +8,7 @@
 
   function open(d) {
     const root = el('<section class="vault vault-menu" role="dialog" aria-label="Autofill"></section>'),
-      slab = part("slab"), pane = vaultUI.glass(.5, d.up), clip = part("clip"), card = d.for === "card", site = vaultUI.host(d.site),
+      slab = part("slab"), pane = vaultUI.glass(d.up), clip = part("clip"), card = d.for === "card", site = vaultUI.host(d.site),
       what = card ? "cards" : "logins", token = d.token;
     root.classList.toggle("above", d.up);
     slab.append(pane.node, clip);

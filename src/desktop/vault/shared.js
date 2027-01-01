@@ -108,14 +108,15 @@ const vaultUI = (() => {
         if (much(x * DOT, y * DOT) > (ORDER[(y % 4) * 4 + (x % 4)] + .5) / 16) c.fillRect(x, y, 1, 1);
     return n;
   }
-  /* The one glass of the vault. Each surface only says how clear its own is, in CSS.
+  /* The one glass of the vault. How clear it is stands in shared.css.
      In the floating view on Windows nothing can blur what is behind it. So the host
      sends pictures of what it covers, chrome first and then the pages. They are drawn
-     at `scale` of their size, blurred and dimmed, and are gone with the glass. `up` is
+     at a quarter of their size, blurred and smoked, and are gone with the glass. `up` is
      for a view that grows upwards: its places count from its lower edge. */
   const MARGIN = 8; // room for the shade around a slab in the floating view
   const SPILL = 32, TALL = 480; // what the frost takes in from outside of the slab, and its longest
-  function glass(scale, up) {
+  const SCALE = .25;
+  function glass(up) {
     const node = part("slab-dark"), canvas = document.createElement("canvas");
     node.append(part("behind", canvas));
     let views = new Map(), lit = [], wide = 0;
@@ -141,11 +142,11 @@ const vaultUI = (() => {
           all.set(i, [img, x, y, w, h]);
           if (all.size < of) return;
           const off = SPILL - MARGIN, high = TALL + 2 * SPILL;
-          canvas.width = Math.ceil((node.offsetWidth + 2 * SPILL) * scale);
-          canvas.height = high * scale;
+          canvas.width = Math.ceil((node.offsetWidth + 2 * SPILL) * SCALE);
+          canvas.height = high * SCALE;
           const g = canvas.getContext("2d");
           g.imageSmoothingQuality = "high";
-          g.setTransform(scale, 0, 0, scale, off * scale, (up ? high - off : off) * scale);
+          g.setTransform(SCALE, 0, 0, SCALE, off * SCALE, (up ? high - off : off) * SCALE);
           for (const [, view] of [...all].sort((a, b) => a[0] - b[0])) g.drawImage(...view);
           node.classList.add("frosted");
           pane.seen?.();

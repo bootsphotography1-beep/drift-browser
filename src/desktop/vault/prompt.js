@@ -66,7 +66,7 @@
 
   function open(d) {
     const root = el('<section class="vault vault-prompt" role="dialog" aria-labelledby="vault-title"></section>');
-    const slab = part("slab"), pane = vaultUI.glass(.25), glass = pane.node, body = part("body");
+    const slab = part("slab"), pane = vaultUI.glass(), glass = pane.node, body = part("body");
     const heading = text("h2", title(d));
     heading.id = "vault-title";
     const k = (ui = { d, root, slab, pane, glass, body, title: heading, status: status(), secret: secret(d) });

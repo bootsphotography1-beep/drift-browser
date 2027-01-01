@@ -1,12 +1,6 @@
 /* See prompt.js. The slab stands 8px inside the view, and 24px over its end, which
-   leaves its shade room. This glass is smoked just enough to read the words over a
-   white page as well as a black one, without a band behind them. */
-:root[data-theme] .vault.vault-prompt {
-  position: fixed; inset: 8px 8px auto;
-  --blur: 14px; --dim: linear-gradient(200deg, #808080, #6e6e6e 55%, #787878);
-  --tint: color-mix(in srgb, var(--raised) max(30%, 30% + var(--tint-shift)), transparent);
-}
-:root[data-theme] body.mac.glass .vault.vault-prompt { --tint: color-mix(in srgb, var(--raised) max(42%, 42% + var(--tint-shift)), transparent) }
+   leaves its shade room. */
+.vault-prompt { position: fixed; inset: 8px 8px auto }
 .vault-prompt .slab { position: relative }
 .vault-prompt .slab-dark { transform-origin: var(--tip, 90%) 0 }
 .vault-prompt .clip { position: absolute; inset: 0; overflow: hidden; border-radius: 18px }
@@ -33,7 +27,7 @@
 .vault-prompt .head { display: flex; align-items: center; gap: 12px }
 .vault-prompt .head > div:last-child { min-width: 0 }
 /* 18 px outside less 14 px of space would be a 4 px corner. The tray keeps to the rim instead, 8 px in, and is 10 px round. */
-.vault-prompt .fields { margin: 14px -6px 0; border-radius: 10px; background: color-mix(in srgb, var(--ink) 5%, transparent) }
+.vault-prompt .fields { margin: 14px -6px 0; border-radius: 10px; background: var(--wash) }
 .vault-prompt .fields .field { border-top: 1px solid var(--rim-low) }
 .vault-prompt .fields > .field:first-child { border-top: 0 }
 .vault-prompt .was { display: flex; align-items: center; gap: 8px; min-width: 0 }
