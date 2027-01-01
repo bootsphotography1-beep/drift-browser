@@ -20,6 +20,8 @@ struct Icon {
     host: String,
     /// A complete `data:` URL.
     data: String,
+    #[serde(skip)]
+    key: String,
 }
 
 #[derive(Default)]
@@ -66,8 +68,8 @@ fn encode(bytes: &[u8]) -> Option<String> {
 }
 
 /// The first run's tabs have icons before anything was ever loaded.
-fn starter(host: &str) -> Option<&'static str> {
-    static ALL: LazyLock<[(&str, String); 3]> = LazyLock::new(|| {
+fn starter(host: &str) -> Option<(&'static str, &'static str)> {
+    static ALL: LazyLock<[(&str, String, String); 3]> = LazyLock::new(|| {
         [
             (
                 "www.google.com",
@@ -82,11 +84,15 @@ fn starter(host: &str) -> Option<&'static str> {
                 &include_bytes!("../../assets/sites/youtube.png")[..],
             ),
         ]
-        .map(|(host, png)| (host, encode(png).unwrap_or_default()))
+        .map(|(host, png)| {
+            let data = encode(png).unwrap_or_default();
+            let k = key(&data);
+            (host, data, k)
+        })
     });
     ALL.iter()
-        .find(|(name, _)| *name == host)
-        .map(|(_, data)| data.as_str())
+        .find(|(name, _, _)| *name == host)
+        .map(|(_, data, k)| (k.as_str(), data.as_str()))
 }
 
 fn host(url: &str) -> Option<String> {
@@ -113,6 +119,9 @@ impl Icons {
     fn decode(bytes: &[u8]) -> HashMap<TabId, Icon> {
         let mut tabs: HashMap<TabId, Icon> = serde_json::from_slice(bytes).unwrap_or_default();
         tabs.retain(|_, icon| icon.data.starts_with("data:image/"));
+        for icon in tabs.values_mut() {
+            icon.key = key(&icon.data);
+        }
         tabs
     }
 
@@ -126,15 +135,21 @@ impl Icons {
     pub fn set(&mut self, id: TabId, url: &str, bytes: Option<&[u8]>) -> bool {
         let next = host(url).and_then(|host| {
             let data = encode(bytes?)?;
-            Some(Icon { host, data })
+            Some((host, data))
         });
-        if self.tabs.get(&id) == next.as_ref() {
-            return false;
+        match (self.tabs.get(&id), next) {
+            (None, None) => return false,
+            (Some(old), Some((host, data))) if old.host == host && old.data == data => {
+                return false;
+            }
+            (_, Some((host, data))) => {
+                let key = key(&data);
+                self.tabs.insert(id, Icon { host, data, key });
+            }
+            (_, None) => {
+                self.tabs.remove(&id);
+            }
         }
-        match next {
-            Some(icon) => self.tabs.insert(id, icon),
-            None => self.tabs.remove(&id),
-        };
         true
     }
 
@@ -146,17 +161,18 @@ impl Icons {
     }
 
     /// Never borrow a site icon from another profile.
-    fn find(&self, id: TabId, url: &str) -> Option<&str> {
+    /// Returns `(key, data)`.
+    fn find(&self, id: TabId, url: &str) -> Option<(&str, &str)> {
         let host = host(url)?;
         self.tabs
             .get(&id)
             .filter(|icon| icon.host == host)
-            .map(|icon| icon.data.as_str())
+            .map(|icon| (icon.key.as_str(), icon.data.as_str()))
             .or_else(|| starter(&host))
     }
 
-    pub fn key(&self, id: TabId, url: &str) -> Option<String> {
-        self.find(id, url).map(key)
+    pub fn key(&self, id: TabId, url: &str) -> Option<&str> {
+        self.find(id, url).map(|(key, _)| key)
     }
 
     /// Keep both sides of the bridge bounded by the current tab lists.
@@ -165,12 +181,11 @@ impl Icons {
         let mut sent = self.sent.borrow_mut();
         let mut live = HashSet::new();
         let mut script = String::new();
-        for data in tabs.filter_map(|(id, url)| self.find(id, url)) {
-            let key = key(data);
-            if !sent.contains(&key) && !live.contains(&key) {
+        for (key, data) in tabs.filter_map(|(id, url)| self.find(id, url)) {
+            if !sent.contains(key) && !live.contains(key) {
                 script += &format!("window.siteIcon('{key}',{});", serde_json::json!(data));
             }
-            live.insert(key);
+            live.insert(key.to_owned());
         }
         for key in sent.difference(&live) {
             script += &format!("window.siteIcon('{key}',null);");
@@ -265,11 +280,27 @@ mod tests {
         let tabs = || [(1, "https://a.test/"), (2, "https://a.test/b")].into_iter();
         assert_eq!(icons.deliver(tabs()).matches("siteIcon").count(), 1);
         assert_eq!(icons.deliver(tabs()), "");
-        let key = icons.key(1, "https://a.test/").unwrap();
+        let key = icons.key(1, "https://a.test/").unwrap().to_owned();
         assert_eq!(
             icons.deliver(std::iter::empty()),
             format!("window.siteIcon('{key}',null);")
         );
         assert_eq!(icons.deliver(tabs()).matches("siteIcon").count(), 1);
+    }
+
+    #[test]
+    fn decoded_icons_precompute_their_key() {
+        let raw = format!(
+            r#"{{"1":{{"host":"a.test","data":"data:image/png;base64,{}"}}}}"#,
+            BASE64_STANDARD.encode(PNG)
+        );
+        let decoded = Icons::decode(raw.as_bytes());
+        let expected = key(&decoded[&1].data);
+        assert_eq!(decoded[&1].key, expected);
+        let icons = Icons {
+            tabs: decoded,
+            ..Icons::default()
+        };
+        assert_eq!(icons.key(1, "https://a.test/"), Some(expected.as_str()));
     }
 }

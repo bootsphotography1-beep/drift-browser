@@ -54,17 +54,17 @@ button svg[data-i], #field>svg[data-i] { stroke-width:2 }
   content:""; position:absolute; inset:auto -30% -14% -30%; height:46%; pointer-events:none;
   background:radial-gradient(50% 58% at 42% 100%,color-mix(in srgb,var(--container) 27%,transparent),transparent);
 }
-body:has(.remote) #mat-side { background:linear-gradient(150deg,light-dark(#ffffff66,#ffffff0f),transparent 46%),var(--rail-tint) }
+body.has-page #mat-side { background:linear-gradient(150deg,light-dark(#ffffff66,#ffffff0f),transparent 46%),var(--rail-tint) }
 .peek #mat-side { border-radius:0 14px 14px 0; box-shadow:inset 0 0 0 1px var(--stroke-edge), 4px 6px 26px var(--shadow) }
 .glass.peek #mat-side { background:var(--overlay-tint); backdrop-filter:blur(calc(38px * var(--fog-scale))) saturate(1.65) }
 .glass.peek #samples { will-change:transform; contain:strict }
 /* The page HWND covers exterior shadows. Keep the inset rim on the
    existing layer so the first hover needs no new shadow shader. */
-body:has(.remote) #mat-side {
+body.has-page #mat-side {
   border-radius:0 14px 14px 0; box-shadow:none; border-right:1px solid var(--stroke-seam)
 }
-body.glass:has(.remote):not(:has(.empty)) #mat-side,
-body.glass.peek:has(.remote) #mat-side { backdrop-filter:none; box-shadow:none }
+body.glass.has-page:not(.has-start) #mat-side,
+body.glass.peek.has-page #mat-side { backdrop-filter:none; box-shadow:none }
 #samples canvas { animation:sample-in .12s var(--s) }
 @keyframes sample-in { from {opacity:0} }
 .peek #edge { opacity:0 }
@@ -157,7 +157,7 @@ body:not(.top) .pinned .tab { height:44px }
   #scenery,#marks button:after { transition:none }
 }
 /* Solid paper has no glass edge, so the rail and the strip get a plain one. */
-body:not(.glass,:has(.remote)) #mat-side { box-shadow:inset -1px 0 var(--stroke) }
+body:not(.glass,.has-page) #mat-side { box-shadow:inset -1px 0 var(--stroke) }
 /* ---------- sheets ---------- */
 /* A page floats on the glass around it, Settings are a slab of it. */
 .pane.remote { box-shadow:0 0 0 var(--hair) var(--stroke),0 2px 8px var(--shadow) }
@@ -199,7 +199,7 @@ body.top:not(.mac) { --inset:12px }
   background:linear-gradient(light-dark(#ffffff59,#ffffff12),transparent),color-mix(in srgb,var(--sidebar) calc(64% + var(--tint-shift)),transparent);
   backdrop-filter:blur(calc(26px * var(--fog-scale))) saturate(1.7); box-shadow:inset 0 1px var(--stroke-edge),inset 0 -1px var(--stroke-lift),0 10px 26px -14px var(--fall)
 }
-body.glass:has(.remote) #mat-top { background:linear-gradient(light-dark(#ffffff59,#ffffff0f),transparent),var(--rail-tint) }
+body.glass.has-page #mat-top { background:linear-gradient(light-dark(#ffffff59,#ffffff0f),transparent),var(--rail-tint) }
 .top #bar #field { background:color-mix(in srgb,var(--raised) 60%,transparent); box-shadow:inset 0 1px 2px light-dark(#2a1c3a1f,#00000052),inset 0 0 0 var(--hair) var(--stroke),0 1px var(--lift-low) }
 :is(aside,.top) #bar #field:focus-within { box-shadow:0 0 0 2px var(--focus) }
 /* ---------- typefaces ---------- */

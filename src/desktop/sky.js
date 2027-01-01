@@ -41,7 +41,13 @@ const sky = (() => {
     LAND = 8;
   // The last place goes under the same filters, or it would light up as it leaves.
   const finish = el('<i class="sky-finish"></i>');
-  finish.style.setProperty("--grain", scene.grain());
+  // Its picture takes a third of the time that this whole script needs, so it is
+  // made when the view is shown, or in a quiet moment before that.
+  let film = () => {
+    film = () => {};
+    finish.style.setProperty("--grain", scene.grain());
+  };
+  setTimeout(() => film(), 1500);
   n.append(view, mine, was, el('<i class="sky-ink"></i>'), dim, air, finish, el('<i class="sky-veil"></i>'));
 
   let place = "sakura",
@@ -684,6 +690,7 @@ const sky = (() => {
     show(yes) {
       on = yes;
       if (yes) {
+        film();
         hold();
         measure();
         paint();

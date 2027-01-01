@@ -53,8 +53,9 @@ impl Worker {
         let thread = thread::spawn(move || {
             let mut imported: Option<(Instant, Request, String)> = None;
             let mut save = None;
-            let flush = |model: &Browser| {
-                if session::save(model).is_err() {
+            let mut save_cache = session::SaveCache::default();
+            let mut flush = |model: &Browser| {
+                if session::save_cached(model, &mut save_cache).is_err() {
                     let _ = sender.send_event((window, Event::SaveFailed));
                 }
             };

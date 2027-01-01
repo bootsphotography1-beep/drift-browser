@@ -215,6 +215,13 @@ function dropView(v) {
   v.veil.set(0);
   v.knob.remove();
   v.n.remove();
+  markKinds();
+}
+/* What `body:has(.remote)` and `body:has(.empty)` would say. With such a rule WebKit
+   styles the whole document again after every change in it, however small. */
+function markKinds() {
+  for (const [name, kind] of [["has-page", "remote"], ["has-start", "empty"]])
+    document.body.classList.toggle(name, !!document.querySelector(".pane." + kind));
 }
 function clearViews() {
   views.forEach(dropView);
@@ -232,6 +239,7 @@ function fillView(v, quietly) {
   v.n.classList.toggle("empty",kind === "start");
   v.n.classList.toggle("remote",kind === "web");
   v.n.classList.toggle("sheet",kind === "settings");
+  markKinds();
   if (kind !== "web") dropSkeleton(v);
   v.page = null;
   if (old) {

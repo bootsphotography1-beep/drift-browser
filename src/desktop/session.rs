@@ -105,7 +105,7 @@ fn stored<T>(
     path: &Path,
     decode: fn(&[u8]) -> Option<T>,
 ) -> io::Result<Option<T>> {
-    match profile.read(path, 128 * 1024 * 1024) {
+    match profile.read(path, LIMIT) {
         Ok(bytes) => decode(&bytes)
             .map(Some)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Corrupt session store")),
@@ -188,18 +188,71 @@ fn load_from(
     Ok((model, true))
 }
 
-fn save_to(session_path: &Path, pins_path: &Path, model: &Browser) -> io::Result<()> {
-    let mut model = model.clone();
-    prepare(&mut model).ok_or_else(|| io::Error::other("Invalid session destination"))?;
-    write_atomic(session_path, &serde_json::to_vec(&model)?)?;
-    write_atomic(pins_path, &serde_json::to_vec(&model.saved_pins())?)?;
-    Ok(())
+const LIMIT: u64 = 128 * 1024 * 1024;
+
+/// The last write of a file: a hash of what was to be saved, and one of the
+/// sealed bytes that came on the disk.
+type Saved = Option<([u8; 32], [u8; 32])>;
+
+#[derive(Default)]
+pub(super) struct SaveCache {
+    session: Saved,
+    pins: Saved,
 }
 
-pub fn save(model: &Browser) -> io::Result<()> {
+/// Nothing for a file that is gone, or is no plain file any more.
+fn on_disk(path: &Path) -> Option<[u8; 32]> {
+    let bytes = floe::storage::read(path, LIMIT).ok()?;
+    Some(digest(&bytes))
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+
+fn write_if_changed(path: &Path, bytes: &[u8], last: &mut Saved) -> io::Result<bool> {
+    let hash = digest(bytes);
+    if last.is_some_and(|(was, seen)| was == hash && on_disk(path) == Some(seen)) {
+        return Ok(false);
+    }
+    // A write can fail after it has replaced the file. Then nobody knows what is there.
+    *last = None;
+    write_atomic(path, bytes)?;
+    *last = on_disk(path).map(|seen| (hash, seen));
+    Ok(true)
+}
+
+fn save_to_cached(
+    session_path: &Path,
+    pins_path: &Path,
+    model: &Browser,
+    cache: &mut SaveCache,
+) -> io::Result<(bool, bool)> {
+    let mut model = model.clone();
+    prepare(&mut model).ok_or_else(|| io::Error::other("Invalid session destination"))?;
+    let session_wrote = write_if_changed(
+        session_path,
+        &serde_json::to_vec(&model)?,
+        &mut cache.session,
+    )?;
+    let pins_wrote = write_if_changed(
+        pins_path,
+        &serde_json::to_vec(&model.saved_pins())?,
+        &mut cache.pins,
+    )?;
+    Ok((session_wrote, pins_wrote))
+}
+
+#[cfg(test)]
+fn save_to(session_path: &Path, pins_path: &Path, model: &Browser) -> io::Result<()> {
+    save_to_cached(session_path, pins_path, model, &mut SaveCache::default()).map(|_| ())
+}
+
+pub(super) fn save_cached(model: &Browser, cache: &mut SaveCache) -> io::Result<()> {
     if let Some(path) = path() {
         let pins_path = path.with_file_name("pins.json");
-        save_to(&path, &pins_path, model)?;
+        save_to_cached(&path, &pins_path, model, cache)?;
     }
     Ok(())
 }
@@ -618,6 +671,79 @@ fn saved_credentials_are_not_replayed_or_written_to_pins() {
         assert!(!String::from_utf8_lossy(&data).contains("private-fixture"));
     }
     assert!(model.tab(id).unwrap().url.contains("private-fixture"));
+}
+
+#[test]
+fn unchanged_session_and_pins_are_not_rewritten() {
+    let dir = TestDir::new("save-cache");
+    let session = dir.0.join("session.json");
+    let pins = dir.0.join("pins.json");
+    let mut cache = SaveCache::default();
+    let mut model = Browser::first_run();
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (true, true)
+    );
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (false, false)
+    );
+    let tab = model.new_tab("https://example.org/".into());
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (true, false)
+    );
+    model.toggle_pin(tab);
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (true, true)
+    );
+    // A failed write must not advance the cached digest.
+    let bad_pins = dir.0.join("pins-dir");
+    fs::create_dir(&bad_pins).unwrap();
+    model.toggle_pin(tab);
+    assert!(save_to_cached(&session, &bad_pins, &model, &mut cache).is_err());
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (false, true)
+    );
+    // A file that somebody removed or changed is written again.
+    fs::remove_file(&pins).unwrap();
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (false, true)
+    );
+    fs::write(&session, b"something else").unwrap();
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (true, false)
+    );
+    // Also when it looks the same from outside, as after a restored backup.
+    let (when, mut bytes) = (
+        fs::metadata(&pins).unwrap().modified().unwrap(),
+        fs::read(&pins).unwrap(),
+    );
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&pins, &bytes).unwrap();
+    (fs::File::options().write(true).open(&pins).unwrap())
+        .set_modified(when)
+        .unwrap();
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (false, true)
+    );
+}
+
+#[test]
+fn after_a_failed_write_the_same_bytes_are_written_again() {
+    let dir = TestDir::new("save-failed");
+    let (path, blocked) = (dir.0.join("session.json"), dir.0.join("blocked"));
+    fs::create_dir(&blocked).unwrap();
+    let mut last = None;
+    assert!(write_if_changed(&path, b"first", &mut last).unwrap());
+    assert!(!write_if_changed(&path, b"first", &mut last).unwrap());
+    assert!(write_if_changed(&blocked, b"second", &mut last).is_err());
+    assert!(write_if_changed(&path, b"first", &mut last).unwrap());
 }
 
 #[test]

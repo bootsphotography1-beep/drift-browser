@@ -96,6 +96,7 @@ const security = (() => {
   master.setAttribute("aria-label", "Ad & tracker blocker");
   master.onclick = () => send({ blocking: !state.shield.enabled });
   local.onclick = shield.onclick = () => {
+    if (active().coming) return;
     const { target, host, paused } = state.shield;
     send({ pauseSite: [target, host, !paused] });
   };
