@@ -150,6 +150,16 @@ impl Tab {
         }
     }
 
+    /// Where it lies now.
+    fn place(&self) -> TabHome {
+        match self.folder {
+            Some(id) => TabHome::Folder(id),
+            None if self.saved => TabHome::Saved,
+            None if self.pinned => TabHome::Grid,
+            None => TabHome::Regular,
+        }
+    }
+
     pub fn is_grid_pin(&self) -> bool {
         self.pinned && !self.saved && self.folder.is_none()
     }
@@ -163,6 +173,30 @@ pub struct Folder {
     pub name: String,
     pub pinned: bool,
     pub open: bool,
+}
+
+/// What [`Browser::restore_folder`] needs to undo a deletion. Kept in memory only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedFolder {
+    pub folder: Folder,
+    index: usize,
+    tabs: Vec<RemovedRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RemovedRow {
+    id: TabId,
+    /// Where the deletion put it. Moved since then, it stays there.
+    left: TabHome,
+    /// The home of a second pin to the same address, which gave up its pin.
+    home: Option<Home>,
+}
+
+impl RemovedFolder {
+    /// The homes it remembers, for the host to clean like those of closed tabs.
+    pub fn homes_mut(&mut self) -> impl Iterator<Item = &mut Home> {
+        self.tabs.iter_mut().filter_map(|row| row.home.as_mut())
+    }
 }
 
 /// Tabs that share the window, in the order of the cells their shape gives them.
@@ -1059,15 +1093,79 @@ impl Browser {
         true
     }
 
-    /// Remove a folder. Its tabs stay in the list, pinned if they were.
-    pub fn remove_folder(&mut self, id: FolderId) -> bool {
+    /// Remove a folder and keep its tabs, in their order, ahead of the rows that
+    /// follow it in the list. Those of a pinned folder become Saved rows. One whose
+    /// address is a pin outside of folders already stays open as a regular tab, so
+    /// that nothing is pinned twice. Stale id: `None`.
+    pub fn remove_folder(&mut self, id: FolderId) -> Option<RemovedFolder> {
         let ws = self.current_mut();
-        let before = ws.folders.len();
-        ws.folders.retain(|f| f.id != id);
-        for tab in &mut ws.tabs {
-            tab.folder = tab.folder.filter(|&f| f != id);
+        let index = ws.folders.iter().position(|f| f.id == id)?;
+        let folder = ws.folders.remove(index);
+        let (mut inside, rest): (Vec<Tab>, Vec<Tab>) =
+            ws.tabs.drain(..).partition(|t| t.folder == Some(id));
+        ws.tabs = rest;
+        let mut pins: HashSet<String> = (ws.tabs.iter())
+            .filter(|t| t.pinned && t.folder.is_none())
+            .map(|t| t.kept().url)
+            .collect();
+        let mut tabs = Vec::new();
+        for tab in &mut inside {
+            let url = tab.kept().url;
+            let twice = folder.pinned && url != "about:blank" && !pins.insert(url);
+            let home = if twice { tab.home.clone() } else { None };
+            tab.folder = None;
+            tab.saved = folder.pinned && !twice;
+            tab.pin(tab.saved);
+            tabs.push(RemovedRow {
+                id: tab.id,
+                left: tab.place(),
+                home,
+            });
         }
-        ws.folders.len() < before
+        for place in [TabHome::Saved, TabHome::Regular] {
+            let at = (ws.tabs.iter().position(|t| t.place() == place)).unwrap_or(ws.tabs.len());
+            let rows: Vec<Tab> = inside.extract_if(.., |t| t.place() == place).collect();
+            ws.tabs.splice(at..at, rows);
+        }
+        Some(RemovedFolder {
+            folder,
+            index,
+            tabs,
+        })
+    }
+
+    /// Undo [`Browser::remove_folder`] in the same workspace. Tabs that were closed
+    /// or moved since then are left alone.
+    pub fn restore_folder(&mut self, removed: RemovedFolder) -> bool {
+        let RemovedFolder {
+            folder,
+            index,
+            tabs: rows,
+        } = removed;
+        let ws = self.current_mut();
+        if ws.folders.iter().any(|f| f.id == folder.id) {
+            return false;
+        }
+        let (id, pinned) = (folder.id, folder.pinned);
+        ws.folders.insert(index.min(ws.folders.len()), folder);
+        let mut first = None;
+        let mut back = Vec::new();
+        for row in rows {
+            let here = |t: &Tab| t.id == row.id && t.place() == row.left;
+            let Some(at) = ws.tabs.iter().position(here) else {
+                continue;
+            };
+            let mut tab = ws.tabs.remove(at);
+            first.get_or_insert(at);
+            tab.home = tab.home.or(row.home);
+            tab.saved = false;
+            tab.folder = Some(id);
+            tab.pin(pinned);
+            back.push(tab);
+        }
+        let at = first.unwrap_or(0).min(ws.tabs.len());
+        ws.tabs.splice(at..at, back);
+        true
     }
 
     /// Flip `pinned` on tab `id` and take it out of its folder, which has a pin of
@@ -1577,7 +1675,7 @@ mod tests {
         b.select(1);
         assert!(b.current().folders[0].open);
         // Its tabs outlive it, pinned as they were.
-        assert!(b.remove_folder(f) && !b.remove_folder(f));
+        assert!(b.remove_folder(f).is_some() && b.remove_folder(f).is_none());
         assert!(b.tab(1).unwrap().pinned && b.tab(1).unwrap().folder.is_none());
         assert_eq!(b.current().tabs.len(), 4);
         assert_invariants(&b);
@@ -1730,9 +1828,120 @@ mod tests {
         assert!(b.pin_folder(folder, true));
         go(&mut b, t, "https://else.example/", "Else");
         assert!(b.pin_folder(folder, true), "it was pinned already");
-        assert!(b.remove_folder(folder));
+        assert!(b.remove_folder(folder).is_some());
         b.close(t);
         assert_eq!(b.tab(t).unwrap().url, HOME);
+        assert_invariants(&b);
+    }
+
+    /// The full-width pins, in the order they are listed.
+    fn saved_rows(b: &Browser) -> Vec<TabId> {
+        let tabs = b.current().tabs.iter();
+        tabs.filter(|t| t.saved).map(|t| t.id).collect()
+    }
+
+    fn open(b: &mut Browser, name: &str, home: impl Into<TabHome>) -> TabId {
+        let id = b.new_tab(format!("https://{name}.example/"));
+        assert!(b.shelve(id, home));
+        id
+    }
+
+    #[test]
+    fn a_deleted_pinned_folder_leaves_its_tabs_pinned_in_its_place() {
+        let mut b = Browser::default();
+        let before = open(&mut b, "before", TabHome::Saved);
+        let folder = b.add_folder(true, None);
+        let other = b.add_folder(true, None);
+        let one = open(&mut b, "one", Some(folder));
+        let kept = open(&mut b, "kept", Some(other));
+        let after = open(&mut b, "after", TabHome::Saved);
+        let two = open(&mut b, "two", Some(folder));
+        b.select(before);
+        b.folder_mut(folder).unwrap().open = false;
+        go(&mut b, two, "https://else.example/", "Else");
+        let snapshot = b.clone();
+
+        let gone = b.remove_folder(folder).unwrap();
+        // Saved rows come right after the pinned folders.
+        assert_eq!(saved_rows(&b), [one, two, before, after]);
+        assert_eq!(b.tab(kept).unwrap().folder, Some(other));
+        assert_eq!(b.tab(two).unwrap().url, "https://else.example/");
+        assert_eq!(b.tab(two).unwrap().kept().url, "https://two.example/");
+        assert_eq!(b.current().active, before);
+        assert_invariants(&b);
+
+        assert!(b.restore_folder(gone.clone()));
+        assert_eq!(b.current().folders, snapshot.current().folders);
+        assert_eq!(saved_rows(&b), [before, after]);
+        for tab in &snapshot.current().tabs {
+            assert_eq!(b.tab(tab.id), Some(tab));
+        }
+        assert!(!b.restore_folder(gone), "only once");
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn a_deleted_folder_pins_no_address_twice_and_closes_nothing() {
+        let mut b = Browser::default();
+        let grid = open(&mut b, "a", TabHome::Grid);
+        let saved = open(&mut b, "b", TabHome::Saved);
+        // The pin is what counts, wherever its page is.
+        go(&mut b, grid, "https://else.example/", "Else");
+        let folder = b.add_folder(true, None);
+        let [a, c, b2, c2] = ["a", "c", "b", "c"].map(|n| open(&mut b, n, Some(folder)));
+        let snapshot = b.clone();
+        let gone = b.remove_folder(folder).unwrap();
+        assert_eq!(saved_rows(&b), [c, saved]);
+        for id in [a, b2, c2] {
+            let tab = b.tab(id).unwrap();
+            assert!(!tab.pinned && tab.folder.is_none() && tab.home.is_none());
+        }
+        assert_eq!(b.saved_pins()[0].pins.len(), 3);
+        assert_invariants(&b);
+
+        assert!(b.restore_folder(gone));
+        let inside: Vec<_> = (b.current().tabs.iter())
+            .filter(|t| t.folder == Some(folder))
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(inside, [a, c, b2, c2], "in their old order");
+        for tab in &snapshot.current().tabs {
+            assert_eq!(b.tab(tab.id), Some(tab));
+        }
+        assert_invariants(&b);
+    }
+
+    #[test]
+    fn deleting_empty_loose_and_split_folders() {
+        let mut b = Browser::default();
+        let last = b.new_tab("https://last.example/".into());
+        let empty = b.add_folder(true, None);
+        let tabs = b.current().tabs.clone();
+        let gone = b.remove_folder(empty).unwrap();
+        assert!(b.current().folders.is_empty());
+        assert_eq!(b.current().tabs, tabs);
+        assert!(b.restore_folder(gone));
+        assert_eq!(b.current().folders[0].id, empty);
+
+        // Tabs of a folder that was never pinned do not turn into pins.
+        let loose = b.add_folder(false, None);
+        let x = open(&mut b, "x", Some(loose));
+        let y = open(&mut b, "y", Some(loose));
+        assert!(b.remove_folder(loose).is_some());
+        assert_eq!(tab_ids(b.current()), [x, y, 1, last]);
+        assert!(b.current().tabs.iter().all(|t| !t.pinned));
+
+        b.select(x);
+        assert!(b.split_tab(y));
+        let folder = b.add_folder(true, Some(x));
+        let gone = b.remove_folder(folder).unwrap();
+        assert_eq!(b.panes(), [x, y]);
+        assert_eq!(saved_rows(&b), [x, y]);
+        // What happened to a tab in the meantime is not undone.
+        b.toggle_pin(y);
+        assert!(b.restore_folder(gone));
+        assert_eq!(b.tab(x).unwrap().folder, Some(folder));
+        assert!(!b.tab(y).unwrap().pinned && b.tab(y).unwrap().folder.is_none());
         assert_invariants(&b);
     }
 
@@ -2770,7 +2979,18 @@ mod tests {
                     }
                 }
                 17 => {
-                    b.remove_folder(pick_folder(next()).unwrap_or(u64::MAX));
+                    let count = b.current().tabs.len();
+                    let gone = b.remove_folder(pick_folder(next()).unwrap_or(u64::MAX));
+                    assert_eq!(b.current().tabs.len(), count, "no tab is lost");
+                    assert_invariants(&b);
+                    if let Some(gone) = gone.filter(|_| next() % 2 == 0) {
+                        if next() % 2 == 0 {
+                            b.close(pick_tab(next()));
+                            b.toggle_pin(pick_tab(next()));
+                        }
+                        assert!(b.restore_folder(gone));
+                        assert_invariants(&b);
+                    }
                     if next() % 8 == 0 {
                         b.close_all_unpinned(b.current);
                     }

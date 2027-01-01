@@ -278,6 +278,24 @@ def saved_rows_drag_close_remove_and_undo(browser, html):
     app.close()
 
 
+def deleting_a_folder_keeps_its_rows_and_offers_undo(browser, html):
+    tabs = [tab(1, 9001, True), tab(2, 9001, True), tab(3, pinned=True) | {"saved": True}, tab(4)]
+    app = Chrome(browser, html, state(tabs, [folder(9001, True)], active=4))
+    top = app.js("geometry.get(9001).y")
+    items = app.js("menuFor({folder: 9001}).filter(i => i.act.deleteFolder).map(i => [i.act.deleteFolder, i.note])")
+    assert items == [[9001, "Its tabs stay pinned"]], items
+    kept = [t | ({"folder": None, "saved": True} if t["folder"] else {}) for t in tabs]
+    app.render(state(kept, active=4, deletedFolder=9001))
+    places = app.js("[1, 2, 3].map(i => geometry.get(i).y)")
+    assert places == sorted(places) and abs(places[0] - top) < 38, (top, places)
+    assert app.js("message.firstChild.data") == "Folder deleted"
+    app.page.locator("#message button").click()
+    assert app.js("calls.some(c => c.undoFolder === 9001)")
+    app.render(state(tabs, [folder(9001, True)], active=4))
+    app.until("!message.textContent")
+    app.close()
+
+
 def dragging_keeps_up_with_the_pointer(browser, html):
     """Every step has to fit into a frame, however long the list is."""
     late = []
@@ -1272,7 +1290,7 @@ def suggestions_show_the_icon_of_their_site(browser, html):
         app.close()
 
 
-TESTS = [the_kind_of_a_page_is_on_the_body, suggestions_show_the_icon_of_their_site, saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
+TESTS = [the_kind_of_a_page_is_on_the_body, suggestions_show_the_icon_of_their_site, saved_rows_drag_close_remove_and_undo, deleting_a_folder_keeps_its_rows_and_offers_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
          windows_never_hears_of_safari, the_frame_of_the_tour_never_moves, the_tour_is_left_with_what_was_picked, the_tour_gets_over_a_change_of_mind, a_long_list_of_browsers_fits_in_a_low_window, the_tour_keeps_the_keyboard,
          an_address_can_be_typed_from_the_first_moment, a_site_without_https_is_called_that, what_is_said_of_a_page_stays_until_it_is_gone,
          safari_comes_over_with_one_button, the_one_screen_that_explains_the_switch, floe_goes_on_after_it_was_opened_again, settings_import_again, the_stroke_is_painted_and_follows_the_answers, the_tour_is_calm_and_does_without_a_painting, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,
