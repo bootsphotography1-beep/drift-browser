@@ -61,7 +61,12 @@ impl Origin {
     /// retire a previously valid host. Keep its exact AAD and display name
     /// for management, but never construct a live Target from this path.
     pub(super) fn stored(ascii: &str) -> Result<Self> {
-        let authority = ascii.strip_prefix("https://").ok_or(Error::Corrupt)?;
+        // Legacy CSV imports can include HTTP or loopback accounts. Preserve
+        // them for recovery and management, never as an eligible fill target.
+        let authority = ascii
+            .strip_prefix("https://")
+            .or_else(|| ascii.strip_prefix("http://"))
+            .ok_or(Error::Corrupt)?;
         if authority.is_empty()
             || authority.len() > 260
             || !authority

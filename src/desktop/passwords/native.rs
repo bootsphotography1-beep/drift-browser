@@ -1,6 +1,7 @@
 use super::super::{Result, Window};
 
 #[cfg(windows)]
+#[path = "../../vault/account.rs"]
 mod account;
 
 #[cfg(windows)]
@@ -49,8 +50,9 @@ pub fn verify(_: &Window, reason: &str, done: impl Fn(bool) + Send + 'static) ->
     use objc2_local_authentication::{LAContext, LAPolicy};
     // One context per gesture. This policy offers Touch ID with the macOS
     // account password fallback, including during biometric lockout.
-    let reply =
-        block2::RcBlock::new(move |ok: objc2::runtime::Bool, _: *mut NSError| done(ok.as_bool()));
+    let reply = block2::RcBlock::new(move |ok: objc2::runtime::Bool, e: *mut NSError| {
+        done(ok.as_bool() && e.is_null())
+    });
     unsafe {
         let context = LAContext::new();
         context.evaluatePolicy_localizedReason_reply(

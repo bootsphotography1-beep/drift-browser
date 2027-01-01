@@ -51,47 +51,60 @@ fn native_sender_rejects_foreign_frames_and_forged_or_malformed_messages() {
     assert!(form(SITE, &body.replace("alice", "synthetic-password"), "view").is_none());
 }
 
-fn request(op: Operation) -> Request {
-    Request {
-        tab: 3,
-        space: 4,
-        id: Uuid::new_v4(),
-        since: Instant::now(),
-        op,
-        account: (SITE.into(), "alice".into()),
-    }
-}
-
 #[test]
-fn no_action_survives_denial_stale_confirmation_or_wrong_context() {
-    for op in [
-        Operation::Unlock,
-        Operation::Import,
-        Operation::Copy,
-        Operation::Edit("alice".into(), Secret::new("fixture-new".into())),
-        Operation::Delete,
-        Operation::Reveal("list".into(), 0),
-        Operation::Fill("field".into()),
-    ] {
-        let page = matches!(op, Operation::Fill(_));
-        let url = if page { SITE } else { SETTINGS };
-        let mut r = request(op);
-        assert!(r.authorize(r.id, true, 3, 4, url).is_some());
-        assert!(r.authorize(r.id, false, 3, 4, url).is_none());
-        assert!(r.authorize(Uuid::new_v4(), true, 3, 4, url).is_none());
-        assert!(r.authorize(r.id, true, 5, 4, url).is_none());
-        assert!(r.authorize(r.id, true, 3, 5, url).is_none());
-        assert!(r
-            .authorize(r.id, true, 3, 4, if page { SETTINGS } else { SITE })
-            .is_none());
-        r.since -= LIFETIME;
-        assert!(r.authorize(r.id, true, 3, 4, url).is_none());
-    }
+fn fill_rejects_a_changed_tab_container_document_form_or_hidden_page() {
+    let g = floe::vault::Target::check;
+    let frame = floe::vault::Frame {
+        scope: None,
+        tab: 3,
+        document: 4,
+        form: 2,
+        visible_secure_main_frame: true,
+        committed: SITE,
+        sender: SITE,
+        actions: &[SITE],
+    };
+    let selected = g(floe::vault::Frame { ..frame }).unwrap();
+    assert!(selected != g(floe::vault::Frame { tab: 4, ..frame }).unwrap());
+    assert!(
+        selected
+            != g(floe::vault::Frame {
+                scope: Some([1; 16]),
+                ..frame
+            })
+            .unwrap()
+    );
+    assert!(
+        selected
+            != g(floe::vault::Frame {
+                document: 5,
+                ..frame
+            })
+            .unwrap()
+    );
+    assert!(selected != g(floe::vault::Frame { form: 3, ..frame }).unwrap());
+    assert!(g(floe::vault::Frame {
+        visible_secure_main_frame: false,
+        ..frame
+    })
+    .is_err());
 }
 
 #[test]
 fn fill_rechecks_exact_scheme_host_and_port_after_verification() {
-    let r = request(Operation::Fill("field".into()));
+    use floe::vault::{Frame, Target};
+    let live = |committed: &str| {
+        Target::check(Frame {
+            scope: None,
+            tab: 3,
+            document: 4,
+            form: 2,
+            visible_secure_main_frame: true,
+            committed,
+            sender: SITE,
+            actions: &[SITE],
+        })
+    };
     for url in [
         "https://example.org:444",
         "https://accounts.example.org",
@@ -101,11 +114,9 @@ fn fill_rechecks_exact_scheme_host_and_port_after_verification() {
         "https://exаmple.org",
         "about:blank",
     ] {
-        assert!(r.authorize(r.id, true, 3, 4, url).is_none());
+        assert!(live(url).is_err());
     }
-    assert!(r
-        .authorize(r.id, true, 3, 4, "https://example.org:443/path")
-        .is_some());
+    assert!(live("https://example.org:443/path").is_ok());
 }
 
 #[test]
@@ -117,6 +128,7 @@ fn save_offer_has_a_bounded_review_window_and_no_secret_in_chrome() {
             token: Uuid::new_v4().to_string(),
             since: Instant::now() - LIFETIME,
             form: Form {
+                recipient: None,
                 site: SITE.into(),
                 key: String::new(),
                 kind: Kind::Save,
@@ -125,7 +137,6 @@ fn save_offer_has_a_bounded_review_window_and_no_secret_in_chrome() {
                 secret: Secret::new("synthetic-password".into()),
                 place: About::default(),
             },
-            users: vec![],
         }),
         ..Vault::default()
     };
@@ -160,13 +171,21 @@ fn save_offer_has_a_bounded_review_window_and_no_secret_in_chrome() {
 
 #[test]
 fn container_delete_requires_fresh_approval_in_the_original_window_context() {
-    let mut r = request(Operation::DeleteContainer(12, [3; 16]));
-    assert!(r.authorize(r.id, true, 3, 4, SITE).is_some());
-    assert!(r.authorize(r.id, false, 3, 4, SITE).is_none());
-    assert!(r.authorize(r.id, true, 3, 5, SITE).is_none());
-    assert!(r.authorize(Uuid::new_v4(), true, 3, 4, SITE).is_none());
+    let mut r = Request {
+        tab: 3,
+        space: 4,
+        id: Uuid::new_v4(),
+        since: Instant::now(),
+        container: 12,
+        profile: [3; 16],
+    };
+    assert!(r.authorize(r.id, true, 2, 4).is_none());
+    assert!(r.authorize(r.id, true, 3, 4).is_some());
+    assert!(r.authorize(r.id, false, 3, 4).is_none());
+    assert!(r.authorize(r.id, true, 3, 5).is_none());
+    assert!(r.authorize(Uuid::new_v4(), true, 3, 4).is_none());
     r.since -= LIFETIME;
-    assert!(r.authorize(r.id, true, 3, 4, SITE).is_none());
+    assert!(r.authorize(r.id, true, 3, 4).is_none());
 }
 
 fn message(kind: &str, user: &str, password: &str, hint: Option<&str>) -> Option<Form> {
@@ -272,33 +291,29 @@ fn names_travel_without_a_password_and_a_bad_hint_costs_nothing() {
 }
 
 #[test]
-fn a_known_name_narrows_the_saved_logins() {
-    let users = || vec!["ada@example.org".to_string(), "bob@example.org".into()];
-    assert_eq!(matching(users(), "BOB@example.org"), ["bob@example.org"]);
-    assert_eq!(matching(users(), "someone"), users());
-    assert_eq!(matching(users(), ""), users());
+fn chrome_cannot_address_the_retired_password_store() {
+    for action in [
+        r#"{"fill":["token",0]}"#,
+        r#""unlock""#,
+        r#"{"reveal":[1,2]}"#,
+    ] {
+        assert!(serde_json::from_str::<Action>(action).is_err());
+    }
 }
 
 #[test]
-fn a_name_offer_belongs_to_one_document_and_says_what_it_is() {
-    let offer = Offer {
-        tab: 3,
-        space: 4,
-        token: String::new(),
-        since: Instant::now(),
-        form: message("account", "", "", None).unwrap(),
-        users: vec!["ada".into()],
-    };
-    assert!(offer.remains(3, 4, Some(SITE), false));
-    assert!(!offer.remains(3, 4, Some(SITE), true));
-    assert!(!offer.remains(3, 4, Some("https://login.example.org"), false));
+fn first_save_prompts_never_enumerate_accounts() {
     let vault = Vault {
-        offer: Some(offer),
+        offer: Some(Offer {
+            tab: 3,
+            space: 4,
+            token: String::new(),
+            since: Instant::now(),
+            form: message("save", "alice", "synthetic-password", None).unwrap(),
+        }),
         ..Vault::default()
     };
     let prompt = vault.prompt().unwrap();
-    assert_eq!(
-        (&prompt["name"], &prompt["save"]),
-        (&json!(true), &json!(false))
-    );
+    assert_eq!(prompt["save"], true);
+    assert!(prompt.get("users").is_none());
 }

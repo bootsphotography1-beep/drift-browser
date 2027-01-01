@@ -379,3 +379,74 @@ fn interrupted_delete_cleanup_replays_and_allows_reimport() {
         "repaired"
     );
 }
+
+#[test]
+fn migration_preserves_legacy_and_staged_logins_until_verified_retirement() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::default();
+    let store = fixture.store(&temp);
+    let proof = test_verification();
+    fixture
+        .secrets
+        .lock()
+        .unwrap()
+        .insert(None, "original".into());
+    let mut db = store.open().unwrap();
+    db.execute("INSERT INTO accounts VALUES (?1,?2)", [SITE, "legacy"])
+        .unwrap();
+    store.save(&mut db).unwrap();
+    store.never_save("https://blocked.example").unwrap();
+    fixture.error_after_write.store(true, Ordering::Relaxed);
+    assert!(store.save_login(SITE, "second", "staged").is_err());
+    let mut batch = store.migration_batch(&proof).unwrap();
+    assert_eq!(batch.len(), 2);
+    assert_eq!(fixture.secrets.lock().unwrap().len(), 2);
+    batch[0].password.push('x');
+    assert!(store.retire_migrated(&proof, &batch).is_err());
+    assert_eq!(fixture.secrets.lock().unwrap().len(), 2);
+    batch[0].password.pop();
+    fixture.denied.store(true, Ordering::Relaxed);
+    assert!(store.retire_migrated(&proof, &batch).is_err());
+    fixture.denied.store(false, Ordering::Relaxed);
+    let index = database::logins(&store.path);
+    *fixture.block_after_delete.lock().unwrap() = Some(index.clone());
+    assert!(store.retire_migrated(&proof, &batch).is_err());
+    restore(&index);
+    let reopened = fixture.store(&temp);
+    assert!(reopened.migration_batch(&proof).unwrap().is_empty());
+    assert!(!reopened.has_logins().unwrap());
+    assert!(fixture.secrets.lock().unwrap().is_empty());
+    assert!(reopened.blocked("https://blocked.example").unwrap());
+}
+
+#[test]
+fn migration_missing_source_keeps_all_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = Fixture::default();
+    let store = fixture.store(&dir);
+    store.save_login(SITE, "one", "fixture").unwrap();
+    fixture.secrets.lock().unwrap().clear();
+    store.save_login(SITE, "two", "fixture-two").unwrap();
+    let proof = test_verification();
+    let batch = store.migration_batch(&proof).unwrap();
+    assert_eq!(batch.len(), 1);
+    store.retire_migrated(&proof, &batch).unwrap();
+    assert_eq!(
+        store.accounts(None).unwrap(),
+        [(SITE.to_owned(), "one".to_owned())]
+    );
+    assert!(store.has_logins().unwrap());
+}
+
+#[test]
+fn csv_warns_when_an_account_appears_again_with_another_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fixture.csv");
+    let csv="url,username,password\nhttps://example.org/,alice,fixture-first\nhttps://example.org/login,alice,fixture-second";
+    fs::write(&path, csv).unwrap();
+    let (batch, skipped) = Store::csv(&path).unwrap();
+    assert!(skipped);
+    assert_eq!(batch.len(), 1);
+    assert!(batch[0].password.as_str() == "fixture-first");
+    assert!(fs::read_to_string(path).unwrap() == csv);
+}

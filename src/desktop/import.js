@@ -14,7 +14,7 @@ const importPanel = (() => {
     <h3>Import from a file</h3>
     <button class="reference row" type="button" data-file="html"><span class="ic">${glyph("folder-open").outerHTML}</span><span>Bookmarks HTML</span><span>Choose file…</span></button>
     <button class="reference row" type="button" data-file="passwords"><span class="ic">${glyph("download").outerHTML}</span><span>Passwords CSV</span><span>Choose file…</span></button>
-    <p>Passwords are saved for this container in ${primary === "⌘" ? "Keychain" : "Windows Credential Manager"}. Existing accounts are skipped. Verify your identity to import. Manage saved logins in Passwords. Delete the unencrypted CSV after import.</p>
+    <p>Set up the vault in Passwords &amp; Cards first. Passwords go into this container’s encrypted vault. Existing accounts are skipped. Verify the import before securely removing the unencrypted CSV.</p>
   </div>`);
   part.querySelector("h2").textContent = "Import from another browser";
   part.append(form);

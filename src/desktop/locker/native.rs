@@ -27,30 +27,52 @@ pub fn lent() -> bool {
 /// Copy a secret, and take it back after a while. The thread does not depend on
 /// the window, which may be closed by then.
 pub fn lend(secret: &str) -> Result<()> {
-    passwords::copy(secret)?;
     let id = {
         let mut lent = loan();
-        let id = lent.map_or(0, |(id, _)| id) + count();
+        passwords::copy(secret)?;
+        let id = count();
         *lent = Some((id, system::mark(secret)));
         id
     };
-    std::thread::Builder::new()
+    if let Err(error) = std::thread::Builder::new()
         .name("clipboard".into())
         .spawn(move || {
             std::thread::sleep(LOAN);
-            if loan().is_some_and(|(last, _)| last == id) {
-                take_back();
-            }
-        })?;
+            reclaim(Some(id));
+        })
+    {
+        reclaim(Some(id));
+        return Err(error.into());
+    }
     Ok(())
 }
 
 /// Whatever somebody has copied since then stays.
 pub fn take_back() {
-    let lent = loan().take();
-    if let Some((_, mark)) = lent {
+    reclaim(None);
+}
+
+fn reclaim(expected: Option<u64>) {
+    let mut lent = loan();
+    if let Some(mark) = due(&mut lent, expected) {
         system::clear(mark);
     }
+}
+
+fn due(lent: &mut Option<(u64, u64)>, expected: Option<u64>) -> Option<u64> {
+    lent.take_if(|(id, _)| expected.is_none_or(|wanted| *id == wanted))
+        .map(|(_, mark)| mark)
+}
+
+#[test]
+fn clipboard_deadline_only_reclaims_its_own_copy_and_lock_reclaims_now() {
+    let mut latest = Some((2, 23));
+    assert_eq!(due(&mut latest, Some(1)), None);
+    assert_eq!(due(&mut latest, Some(2)), Some(23));
+    assert_eq!(due(&mut latest, Some(2)), None);
+    latest = Some((3, 42));
+    assert_eq!(due(&mut latest, None), Some(42));
+    assert!(latest.is_none());
 }
 
 /// A keyed digest of the cookies that scripts cannot read. Their values are not

@@ -1,4 +1,6 @@
 //! Run on an MTA worker with the owning floe window as parent.
+#[path = "account.rs"]
+mod account;
 use super::{
     crypto::{new_key, Key},
     Error, Gesture, Keystore, Result, AUTH_WINDOW,
@@ -52,17 +54,47 @@ impl Native {
                 .map_err(|_| Error::Denied)?;
         let (tx, rx) = mpsc::sync_channel(1);
         op.when(move |outcome| {
-            let _ = tx.send(matches!(
-                outcome,
-                Ok(UserConsentVerificationResult::Verified)
-            ));
+            let _ = tx.send(outcome.ok());
         })
         .map_err(|_| Error::Denied)?;
-        if let Err(error) = auth.wait_for_auth(rx) {
+        let status = auth.wait_for_reply(rx).inspect_err(|_| {
             let _ = op.Cancel();
-            return Err(error);
-        }
-        Ok(())
+        })?;
+        let ok = consent(status, || {
+            account::verify(auth.hwnd as usize, &HSTRING::from(reason))
+        });
+        auth.check(AUTH_WINDOW)?;
+        ok.then_some(()).ok_or(Error::Denied)
+    }
+}
+
+fn consent(status: Option<UserConsentVerificationResult>, fallback: impl FnOnce() -> bool) -> bool {
+    match status {
+        Some(UserConsentVerificationResult::Verified) => true,
+        Some(s) if account::needs_password(s) => fallback(),
+        _ => false,
+    }
+}
+
+#[test]
+fn only_verified_or_successful_missing_enrollment_fallback_releases_a_key() {
+    use UserConsentVerificationResult as Status;
+    for status in [
+        None,
+        Some(Status::DeviceBusy),
+        Some(Status::DisabledByPolicy),
+        Some(Status::Canceled),
+        Some(Status::RetriesExhausted),
+        Some(Status(-1)),
+    ] {
+        assert!(!consent(status, || panic!("unexpected fallback")));
+    }
+    assert!(consent(Some(Status::Verified), || panic!(
+        "unexpected fallback"
+    )));
+    for status in [Status::DeviceNotPresent, Status::NotConfiguredForUser] {
+        assert!(consent(Some(status), || true));
+        assert!(!consent(Some(status), || false));
     }
 }
 
@@ -133,6 +165,62 @@ impl Keystore for Native {
                 return Err(Error::Corrupt);
             }
         }
+        auth.check(AUTH_WINDOW)?;
         Ok(key)
+    }
+}
+
+/// Run only from the local Windows desktop with tools/test-vault-hello.ps1.
+/// Exercises the real owning-window interop. No vault or key access.
+#[test]
+#[ignore = "requires a human to approve and then cancel on the Windows desktop"]
+fn interactive_consent() {
+    use std::{ptr::null_mut, thread, time::Duration};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    assert_eq!(
+        std::env::var("FLOE_INTERACTIVE_CONSENT").as_deref(),
+        Ok("approve-then-cancel")
+    );
+    let vault = super::Vault::for_container(None).unwrap();
+    // SAFETY: the owner and message loop live on this thread through both
+    // synchronous worker joins. The built-in STATIC class needs no callback.
+    unsafe {
+        let owner = CreateWindowExW(
+            0,
+            windows_sys::w!("STATIC"),
+            windows_sys::w!("floe vault verification test"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            440,
+            160,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!owner.is_null());
+        for (message, expected) in [
+            ("Approve this floe test", true),
+            ("Cancel this floe test", false),
+        ] {
+            let gesture = vault.user_gesture(owner as isize);
+            println!("{message}");
+            let worker = thread::spawn(move || Native.hello(message, &gesture));
+            let mut event = MSG::default();
+            while !worker.is_finished() {
+                while PeekMessageW(&mut event, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&event);
+                    DispatchMessageW(&event);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(IsWindow(owner) != 0);
+            assert_eq!(
+                worker.join().unwrap(),
+                if expected { Ok(()) } else { Err(Error::Denied) }
+            );
+        }
+        DestroyWindow(owner);
     }
 }

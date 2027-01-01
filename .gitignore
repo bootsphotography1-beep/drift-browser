@@ -5,6 +5,12 @@
 Thumbs.db
 __pycache__/
 
+# Local vaults, recovery files and plaintext password exports
+*.floevault
+vault-*.bin
+*.logins
+*[Pp]assword*.csv
+
 /packaging/macos/Signing.local.xcconfig
 /packaging/macos/floe.xcodeproj/xcuserdata/
 /packaging/macos/floe.xcodeproj/project.xcworkspace/

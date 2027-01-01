@@ -3,6 +3,7 @@
 //! page can bring a prompt or a menu up. It can never press anything in one, and is
 //! never told what was in it. See docs/security/vault-ui.md.
 mod native;
+mod prompt;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -22,7 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -41,9 +42,6 @@ const IDLE: Duration = Duration::from_secs(30);
 const MOST: Duration = Duration::from_secs(300);
 /// After somebody has closed a menu, its page cannot bring up the next one at once.
 const QUIET: Duration = Duration::from_secs(2);
-/// How long it is known that the older store has something for a site. A page can
-/// ask as often as it likes, and each look opens that store.
-const KNOWN: Duration = Duration::from_secs(1);
 const AFTER: &str = include_str!("after.js");
 /// The view of the prompt, with 8 px around the slab. The question about the
 /// camera hangs from the address field with the same measures.
@@ -58,6 +56,11 @@ thread_local! {
 fn count() -> u64 {
     COUNT.set(COUNT.get() + 1);
     COUNT.get()
+}
+
+pub(super) fn end_session() {
+    VAULTS.with_borrow(|all| all.values().for_each(|vault| vault.lock()));
+    native::take_back();
 }
 
 fn vault_of(scope: Scope) -> Checked<Arc<Vault>> {
@@ -156,12 +159,11 @@ pub(super) enum Action {
     Reveal(String, usize),
     Copy(String, usize, Field),
     Delete(String, usize),
-    AddLogin(
-        String,
-        String,
-        String,
-        #[serde(deserialize_with = "secret")] Secret,
-    ),
+    Passphrase,
+    Backup,
+    Restore,
+    Migrate,
+    AddLogin(String, String, String),
     AddCard(
         String,
         String,
@@ -170,12 +172,7 @@ pub(super) enum Action {
         u8,
         u16,
     ),
-    EditLogin(
-        String,
-        usize,
-        String,
-        #[serde(deserialize_with = "secret")] Secret,
-    ),
+    EditLogin(String, usize, String),
     EditCard(
         String,
         usize,
@@ -263,8 +260,8 @@ pub(super) enum Outcome {
     Reviewed(Box<Review>),
     Accepted(bool),
     Permit(Box<Preparation>),
-    /// A whole call for the chrome.
-    Secret(Secret),
+    Reveal(Secret),
+    Managed(String),
     Copy(Secret),
     Put(Option<usize>, Box<Row>),
     Gone(usize),
@@ -284,6 +281,7 @@ pub(super) enum News {
 /// Which surface asked, by its token.
 #[derive(Clone, PartialEq, Debug)]
 enum Asker {
+    First,
     Float(String),
     Screen,
 }
@@ -298,6 +296,8 @@ struct Job {
 
 /// A fill on its way into the page.
 struct Going {
+    name_only: bool,
+    recipient: passwords::wire::Recipient,
     id: Uuid,
     tab: TabId,
     key: String,
@@ -315,6 +315,8 @@ enum What {
         site: String,
     },
     Menu {
+        name_only: bool,
+        recipient: passwords::wire::Recipient,
         target: Box<Target>,
         key: String,
         rows: Vec<Selection>,
@@ -367,13 +369,8 @@ pub(super) struct Locker {
     job: Option<Job>,
     going: Option<Going>,
     watches: HashMap<TabId, (Watch, Option<native::Answers>)>,
-    /// Sites without anything saved, by the last look. They are left alone until
-    /// something is saved.
-    bare: HashSet<(Scope, String, bool)>,
     /// The tab in which a menu was closed last.
     closed: Option<(TabId, Instant)>,
-    /// What the older store had for the last site.
-    older: Option<(Instant, Scope, String, bool)>,
     /// By both clocks. Only the one on the wall goes on while the computer sleeps.
     seen: (Duration, SystemTime),
 }
@@ -387,9 +384,7 @@ impl Default for Locker {
             job: None,
             going: None,
             watches: HashMap::new(),
-            bare: HashSet::new(),
             closed: None,
-            older: None,
             seen: (native::awake(), SystemTime::now()),
         }
     }
@@ -531,37 +526,31 @@ fn call(site: &str, key: &str, name: &str, args: &str) -> Secret {
 }
 
 /// Read or change one thing on a worker, and turn it into what the chrome gets.
-fn revealed(gesture: Gesture, row: Row, token: String, index: usize) -> Checked<Outcome> {
-    let mut script = None;
+fn revealed(gesture: Gesture, row: Row) -> Checked<Outcome> {
+    let mut value = None;
     gesture.reveal(row.selection, |entry| {
-        let fields = Secret::new(match entry {
-            Entry::Login { username, password } => format!(
-                r#"{{"user":{},"password":{}}}"#,
-                *quoted(username),
-                *quoted(password)
-            ),
+        value = Some(Secret::new(match entry {
+            Entry::Login { password, .. } => password.to_owned(),
             Entry::Card {
-                name,
                 number,
+                name,
                 month,
                 year,
-            } => format!(
-                r#"{{"name":{},"number":{},"month":{month},"year":{year}}}"#,
-                *quoted(name),
-                *quoted(number)
-            ),
-        });
-        script = Some(Secret::new(format!(
-            "window.vaultSecret({},{index},{})",
-            json!(token),
-            *fields
-        )));
+            } => format!("{name}  {number}  {month:02}/{year}"),
+        }));
     })?;
-    script.map(Outcome::Secret).ok_or(Error::Stale)
+    value.map(Outcome::Reveal).ok_or(Error::Stale)
 }
 
-fn quoted(text: &str) -> Secret {
-    Secret::new(serde_json::to_string(text).unwrap_or_else(|_| "null".into()))
+// Bind this to the originally selected step, never the page's last reply.
+// The renderer of a username-only step must never receive the password.
+fn login_fields<'a>(
+    name_only: bool,
+    user: &'a str,
+    password: &'a str,
+    form: u64,
+) -> (&'a str, Option<&'a str>, u64) {
+    (user, (!name_only).then_some(password), form)
 }
 
 fn copied(gesture: Gesture, row: Row, field: Field) -> Checked<Outcome> {
@@ -614,6 +603,43 @@ impl Shell {
         (ws.profile, ws.active, ws.id)
     }
 
+    fn prompt_owner(&self) -> isize {
+        #[cfg(windows)]
+        {
+            self.owner()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            0
+        }
+    }
+
+    pub(super) fn vault_gesture(&self, scope: Scope) -> Checked<Gesture> {
+        let owner = self.prompt_owner();
+        let vault = vault_of(scope)?;
+        Ok(vault
+            .user_gesture(
+                #[cfg(windows)]
+                owner,
+            )
+            .with_prompt(move |purpose| prompt::ask(owner, purpose)))
+    }
+
+    pub(super) fn save_first(
+        &mut self,
+        site: String,
+        user: String,
+        password: Secret,
+    ) -> Result<()> {
+        if Store::for_profile(self.scope())?.blocked(&site)? {
+            return Ok(());
+        }
+        self.work(Asker::First, move |gesture| {
+            gesture.create_with_login(&Origin::parse(&site)?, &user, &password)?;
+            Ok(Outcome::Created)
+        })
+    }
+
     /// Run one job for a surface. The press that led here is the only one it has.
     fn work(
         &mut self,
@@ -625,8 +651,8 @@ impl Shell {
         }
         let id = Uuid::new_v4();
         let place = self.spot();
-        let vault = match vault_of(place.0) {
-            Ok(vault) => vault,
+        let gesture = match self.vault_gesture(place.0) {
+            Ok(gesture) => gesture,
             Err(error) => {
                 self.locker.job = Some(Job {
                     id,
@@ -637,10 +663,6 @@ impl Shell {
                 return self.done(id, Err(error));
             }
         };
-        #[cfg(windows)]
-        let gesture = vault.user_gesture(self.owner());
-        #[cfg(target_os = "macos")]
-        let gesture = vault.user_gesture();
         self.locker.job = Some(Job {
             id,
             asker,
@@ -777,7 +799,10 @@ impl Shell {
         } else {
             "none"
         };
-        self.tell_screen(json!({ "phase": phase }))
+        let earlier = Store::for_profile(self.scope())?
+            .has_logins()
+            .unwrap_or(true);
+        self.tell_screen(json!({ "phase": phase, "earlier":earlier }))
     }
 
     fn lock_list(&mut self) -> Result<()> {
@@ -792,6 +817,7 @@ impl Shell {
     /// container, and with it whatever a page has submitted.
     fn lock_vaults(&mut self) -> Result<()> {
         VAULTS.with_borrow(|all| all.values().for_each(|v| v.lock()));
+        self.locker.stop(|_| true);
         self.locker.watches.clear();
         self.locker.going = None;
         native::take_back();
@@ -818,8 +844,7 @@ impl Shell {
         })
     }
 
-    /// Whether this form belongs to the vault. A site has one place for its logins:
-    /// whoever has saved some the older way goes on with those.
+    /// Every fill goes through the vault. Only the initial save can provision it.
     pub(super) fn offer_locker(&mut self, tab: TabId, form: &Form) -> Result<bool> {
         let ours = self.locker.float.as_ref().filter(|f| f.tab == tab);
         let menu = ours.is_some_and(|f| matches!(f.what, What::Menu { .. }));
@@ -863,19 +888,21 @@ impl Shell {
         }
         let scope = self.scope();
         let place = &form.place;
-        if !exists(scope)
-            || self.model.current().active != tab
+        if self.model.current().active != tab
             || !Origin::parse(&form.site).is_ok_and(|o| o.eligible())
-            || (form.kind != Kind::Card && self.older_has(scope, &form.site)?)
         {
-            return Ok(form.kind == Kind::Card);
+            return Ok(true);
         }
-        // Whatever does not hold up is dropped. It does not fall back to the other
-        // store, which would then have a login for a site of the vault.
         let Ok(target) = self.target(tab, &form.site, &form.key, place) else {
             return Ok(true);
         };
+        if !exists(scope) {
+            return Ok(form.kind != Kind::Save);
+        }
         if form.kind == Kind::Save {
+            if menu {
+                self.hide_palette()?;
+            }
             self.submitted(tab, form, target)?;
             return Ok(true);
         }
@@ -884,7 +911,6 @@ impl Shell {
             || self.vault.busy()
             || self.palette.as_ref().is_some_and(|p| p.shown)
             || (self.locker.closed).is_some_and(|(t, at)| t == tab && at.elapsed() < QUIET)
-            || (self.locker.bare).contains(&(scope, form.site.clone(), card))
         {
             return Ok(true);
         }
@@ -925,6 +951,8 @@ impl Shell {
             within,
             height,
             what: What::Menu {
+                name_only: form.kind == Kind::Account,
+                recipient: form.recipient.clone().ok_or("Missing document channel")?,
                 target: Box::new(target),
                 key: form.key.clone(),
                 rows: Vec::new(),
@@ -934,17 +962,6 @@ impl Shell {
         });
         self.open_palette()?;
         Ok(true)
-    }
-
-    fn older_has(&mut self, scope: Scope, site: &str) -> Result<bool> {
-        if let Some((at, of, known, has)) = &self.locker.older {
-            if at.elapsed() < KNOWN && *of == scope && known == site {
-                return Ok(*has);
-            }
-        }
-        let has = !(Store::for_profile(scope)?.accounts(Some(site))?).is_empty();
-        self.locker.older = Some((Instant::now(), scope, site.into(), has));
-        Ok(has)
     }
 
     fn submitted(&mut self, tab: TabId, form: &Form, target: Target) -> Result<()> {
@@ -1228,6 +1245,69 @@ impl Shell {
             return self.tell_done("failed", Some("stale"));
         }
         let ask = Asker::Screen;
+        if matches!(
+            action,
+            Action::Passphrase | Action::Backup | Action::Restore | Action::Migrate
+        ) {
+            let scope = self.scope();
+            if !exists(scope) {
+                return self.tell_locked();
+            }
+            let store = Store::for_profile(scope)?;
+            let path = if matches!(action, Action::Passphrase) {
+                None
+            } else {
+                let dialog = rfd::FileDialog::new()
+                    .set_parent(&self.window)
+                    .add_filter("Encrypted floe passwords", &["floevault"]);
+                let selected = if matches!(action, Action::Restore) {
+                    dialog.pick_file()
+                } else {
+                    dialog
+                        .set_file_name(if matches!(action, Action::Migrate) {
+                            "earlier-logins.floevault"
+                        } else {
+                            "passwords.floevault"
+                        })
+                        .save_file()
+                };
+                let Some(path) = selected else {
+                    return Ok(());
+                };
+                Some(path)
+            };
+            self.locker.list = None;
+            self.tell_screen(json!({"phase":"checking"}))?;
+            return self.work(ask, move |g| {
+                let message = match (action, path) {
+                    (Action::Passphrase, None) => {
+                        g.set_passphrase()?;
+                        "Passphrase saved. You will need it on each use.".into()
+                    }
+                    (Action::Backup, Some(path)) => {
+                        g.backup(&path)?;
+                        "Encrypted backup saved and verified.".into()
+                    }
+                    (Action::Restore, Some(path)) => {
+                        let (added, skipped) = g.restore(&path)?;
+                        format!("Restored {added} passwords. Skipped {skipped} existing accounts.")
+                    }
+                    (Action::Migrate, Some(path)) => {
+                        let (added, same) = passwords::migrate(g, store, &path)?;
+                        let remaining = Store::for_profile(scope)
+                            .and_then(|s| s.has_logins())
+                            .unwrap_or(true);
+                        if remaining {
+                            format!("Moved {added}. Verified {same}. Some earlier logins need attention and were kept. Check missing or conflicting accounts before retrying.")
+                        } else {
+                            format!("Moved {added} passwords. Verified {same} already saved.")
+                        }
+                    }
+                    _ => return Err(Error::Invalid),
+                };
+                Ok(Outcome::Managed(message))
+            });
+        }
         if matches!(action, Action::Create | Action::Unlock) {
             self.locker.list = None;
             self.tell_screen(json!({ "phase": "checking" }))?;
@@ -1251,10 +1331,11 @@ impl Shell {
         };
         list.used = Instant::now();
         let held = list.token.clone();
+        let owner = self.prompt_owner();
         let row = |token: &str, i: usize| self.locker.row(token, i).cloned();
         match action {
             Action::Reveal(token, i) => match row(&token, i) {
-                Some(row) => self.work(ask, move |g| revealed(g, row, token, i)),
+                Some(row) => self.work(ask, move |g| revealed(g, row)),
                 None => self.tell_done("failed", Some("stale")),
             },
             Action::Copy(token, i, field) => match row(&token, i) {
@@ -1267,10 +1348,10 @@ impl Shell {
                 }),
                 None => self.tell_done("failed", Some("stale")),
             },
-            Action::AddLogin(token, site, user, password) if token == held => {
-                if !self.elsewhere_empty(&site)? {
-                    return self.tell_done("failed", Some("legacy"));
-                }
+            Action::AddLogin(token, site, user) if token == held => {
+                let Ok(password) = prompt::password(owner) else {
+                    return self.tell_done("canceled", None);
+                };
                 self.work(ask, move |g| {
                     let entry = Entry::Login {
                         username: user.trim(),
@@ -1290,14 +1371,19 @@ impl Shell {
                     written(g, None, site.trim(), entry)
                 })
             }
-            Action::EditLogin(token, i, user, password) => match row(&token, i) {
-                Some(row) if matches!(row.sort, Sort::Login(_)) => self.work(ask, move |g| {
-                    let entry = Entry::Login {
-                        username: user.trim(),
-                        password: &password,
+            Action::EditLogin(token, i, user) => match row(&token, i) {
+                Some(row) if matches!(row.sort, Sort::Login(_)) => {
+                    let Ok(password) = prompt::password(owner) else {
+                        return self.tell_done("canceled", None);
                     };
-                    written(g, Some((i, row.selection)), &row.site, entry)
-                }),
+                    self.work(ask, move |g| {
+                        let entry = Entry::Login {
+                            username: user.trim(),
+                            password: &password,
+                        };
+                        written(g, Some((i, row.selection)), &row.site, entry)
+                    })
+                }
                 _ => self.tell_done("failed", Some("stale")),
             },
             Action::EditCard(token, i, name, number, month, year) => match row(&token, i) {
@@ -1314,16 +1400,6 @@ impl Shell {
             },
             _ => self.tell_done("failed", Some("stale")),
         }
-    }
-
-    /// Whether the older store has nothing for this site, so a login may go here.
-    fn elsewhere_empty(&self, site: &str) -> Result<bool> {
-        let Ok(origin) = Origin::parse(site.trim()) else {
-            return Ok(true); // the core refuses it, and says why
-        };
-        Ok(Store::for_profile(self.scope())?
-            .accounts(Some(origin.as_str()))?
-            .is_empty())
     }
 
     pub(super) fn locker_news(&mut self, news: News) -> Result<()> {
@@ -1386,20 +1462,35 @@ impl Shell {
     }
 
     fn done(&mut self, id: Uuid, outcome: Checked<Outcome>) -> Result<()> {
+        self.expire_locker()?;
         // Dropping it wipes it. Whoever asked is not there any more.
         let Some(job) = self.locker.job.take_if(|j| j.id == id) else {
             return Ok(());
         };
-        self.expire_locker()?;
+        let outcome = if job.cancel.expired() && !matches!(outcome, Ok(Outcome::Managed(_))) {
+            Err(Error::Stale)
+        } else {
+            outcome
+        };
         let (scope, tab, space) = self.spot();
         if job.place != (scope, tab, space) {
             return Ok(());
+        }
+        if job.asker == Asker::First {
+            let notice = if matches!(outcome, Ok(Outcome::Created)) {
+                "Password saved in your encrypted vault."
+            } else {
+                "Save stopped. Check Passwords & Cards."
+            };
+            return Ok(self
+                .chrome
+                .evaluate_script(&format!("window.notice({})", json!(notice)))?);
         }
         if let Asker::Float(token) = &job.asker {
             if self.locker.float.as_ref().is_none_or(|f| f.token != *token) {
                 return Ok(());
             }
-            return self.float_done(id, scope, outcome);
+            return self.float_done(id, outcome);
         }
         if self.vault_url(tab).as_deref() != Some(SETTINGS) {
             return Ok(());
@@ -1435,18 +1526,22 @@ impl Shell {
                 self.locker.list = Some(list(rows));
                 self.tell_list()
             }
-            Outcome::Secret(script) if self.locker.list.is_some() => {
-                // It is only shown while the window has the keyboard, which the
-                // system's dialog took.
-                self.chrome.focus()?;
-                Ok(self.chrome.evaluate_script(&script)?)
+            Outcome::Managed(message) => {
+                self.tell_locked()?;
+                Ok(self
+                    .chrome
+                    .evaluate_script(&format!("window.notice({})", json!(message)))?)
+            }
+            Outcome::Reveal(value) if self.locker.list.is_some() => {
+                self.tell_done("shown", None)?;
+                prompt::show(self.prompt_owner(), &value);
+                Ok(())
             }
             Outcome::Copy(value) if self.locker.list.is_some() => match native::lend(&value) {
                 Ok(()) => self.tell_done("copied", None),
                 Err(_) => self.tell_done("failed", Some("clipboard")),
             },
             Outcome::Put(index, row) => {
-                self.locker.bare.clear();
                 let Some(list) = &mut self.locker.list else {
                     return Ok(());
                 };
@@ -1471,7 +1566,7 @@ impl Shell {
         }
     }
 
-    fn float_done(&mut self, id: Uuid, scope: Scope, outcome: Checked<Outcome>) -> Result<()> {
+    fn float_done(&mut self, id: Uuid, outcome: Checked<Outcome>) -> Result<()> {
         let Some(float) = &mut self.locker.float else {
             return Ok(());
         };
@@ -1498,7 +1593,6 @@ impl Shell {
                 }
             },
             (Outcome::Accepted(update), What::Prompt { .. }) => {
-                self.locker.bare.clear();
                 let mode = if update { "update" } else { "save" };
                 self.tell_float(json!({ "phase": "saved", "mode": mode }))
             }
@@ -1511,14 +1605,18 @@ impl Shell {
                 *held = rows.iter().map(|r| r.selection).collect();
                 float.since = Instant::now();
                 float.life = DISPLAY_WINDOW;
-                if rows.is_empty() && !lookalike {
-                    let site = float.data["site"].as_str().unwrap_or_default().to_owned();
-                    self.locker.bare.insert((scope, site, card));
-                }
                 let shown: Vec<_> = rows.iter().enumerate().map(|(i, r)| r.json(i)).collect();
                 self.tell_float(json!({ "phase": "open", "rows": shown, "lookalike": lookalike }))
             }
-            (Outcome::Permit(permit), What::Menu { key, .. }) => {
+            (
+                Outcome::Permit(permit),
+                What::Menu {
+                    key,
+                    recipient,
+                    name_only,
+                    ..
+                },
+            ) => {
                 let Preparation::Ready(permit) = *permit else {
                     return self.tell_float(json!({ "phase": "open" }));
                 };
@@ -1536,6 +1634,8 @@ impl Shell {
                     },
                 )?;
                 self.locker.going = Some(Going {
+                    name_only: *name_only,
+                    recipient: recipient.clone(),
                     id,
                     tab,
                     key,
@@ -1576,31 +1676,29 @@ impl Shell {
                 permit.dispatch(&live, |target, fill| {
                     let site = target.origin().as_str();
                     let form = place.form;
-                    let script = match fill {
-                        Fill::Login { username, password } => {
-                            let args = Secret::new(format!(
-                                "{},{},{form}",
-                                *quoted(username),
-                                *quoted(password)
-                            ));
-                            call(site, &key, "", &args)
-                        }
+                    let args = match fill {
+                        Fill::Login { username, password } => passwords::wire::seal(
+                            &going.recipient,
+                            site,
+                            &key,
+                            "login",
+                            login_fields(going.name_only, username, password, form),
+                        )?,
                         Fill::Card {
                             name,
                             number,
                             month,
                             year,
                             cvv,
-                        } => {
-                            let args = Secret::new(format!(
-                                "{form},{},{},{month},{year},{}",
-                                *quoted(name),
-                                *quoted(number),
-                                *quoted(cvv)
-                            ));
-                            call(site, &key, "pay", &args)
-                        }
+                        } => passwords::wire::seal(
+                            &going.recipient,
+                            site,
+                            &key,
+                            "card",
+                            (form, name, number, month, year, cvv),
+                        )?,
                     };
+                    let script = call(site, &key, "", &args);
                     page.view
                         .evaluate_script_with_callback(&script, move |answer| {
                             let news = News::Filled(id, answer);
@@ -1712,6 +1810,7 @@ impl Shell {
 
     /// A page is on its way in this tab. What hung from a field of the last one goes.
     pub(super) fn left(&mut self, tab: TabId) -> Result<()> {
+        self.locker.stop(|a| *a == Asker::First);
         let menu = |f: &Float| f.tab == tab && matches!(f.what, What::Menu { .. });
         if self.locker.float.as_ref().is_some_and(menu) {
             self.hide_palette()?;

@@ -12,7 +12,17 @@
   const right = part("vault-right", panel, message);
   const pane = vaultUI.glass(), slab = part("vault-slab vault-book", pane.node, left, right);
   const screen = part("vault vault-screen", vaultUnlock.tile, slab);
-  section.querySelector("h2").after(screen, text("h3", "Earlier saved logins"));
+  const earlier = press("Move earlier logins", () => act("migrate"));
+  const move = part("vault-move", text("p", "Earlier logins are still in the system store. Choose a new file for an encrypted rollback copy before moving them."), earlier);
+  const manage = part("vault-manage", move,
+    text("p", "Add a passphrase for extra protection. Without one, software running as you on Windows may be able to open the vault."),
+    press("Set or change passphrase", () => act("passphrase")),
+    press("Back up passwords", () => act("backup")),
+    press("Restore passwords", () => act("restore")),
+    press("Import passwords from CSV", () => settingsPart("import")),
+    text("p", "Backups cover this container’s passwords. Keep your backup passphrase safe. Restoring skips existing accounts. Copied passwords clear after one minute."));
+  manage.hidden = move.hidden = true;
+  section.querySelector("h2").after(screen, manage);
   settings.querySelector("[data-to=passwords]").addEventListener("click", e => {
     if (!e.isTrusted) e.stopPropagation();
   });
@@ -23,7 +33,7 @@
   if (CSS.supports("transition-timing-function", spring)) screen.style.setProperty("--bloom", spring);
 
   let here = false, session = null, cards = false, narrow = false, selected = -1, visible = [];
-  let idle, hold, lastUse, maskTimer, feedback, secret, shown, copying, conceal, asked = false, editing = false;
+  let idle, hold, lastUse, feedback, shown, copying, conceal, asked = false, editing = false;
   const buttons = ["Passwords", "Cards"].map((name, i) => {
     const button = press(name, () => switchTo(i), "plain");
     button.setAttribute("role", "tab");
@@ -40,15 +50,9 @@
     filter();
   }
 
-  /* The only copy of a revealed value is in the field itself. */
-  function mask() {
-    clearTimeout(maskTimer);
-    secret?.hide();
-  }
   function resetPanel() {
-    mask();
     clearTimeout(feedback);
-    copying = secret = conceal = shown = null;
+    copying = conceal = shown = null;
     editing = false;
     for (const input of panel.querySelectorAll("input")) input.value = "";
     panel.replaceChildren();
@@ -88,8 +92,6 @@
   settings.stop = () => window.vaultPage(false);
   document.addEventListener("visibilitychange", () => window.vaultPage(!section.hidden && screen.isConnected && !settings.inert));
   window.addEventListener("blur", () => {
-    // The system check itself can take focus. Already visible values go away.
-    if (secret?.shown) mask();
     // Somebody may fetch the very password that goes in here.
     conceal?.();
   });
@@ -128,6 +130,8 @@
 
   window.vaultScreen = data => {
     if (!here || document.hidden) return;
+    manage.hidden = data.phase === "none" || data.phase === "checking";
+    if (data.earlier != null) move.hidden = !data.earlier;
     // After a change the entry it was about stays in view. A new one comes last.
     const refresh = !!session, kind = cards, many = session?.rows.length, was = visible[selected]?.index;
     clear();
@@ -268,9 +272,7 @@
     const command = (name, ...args) => ask({ [name]: [session.token, row.index, ...args] });
     const name = card ? "card number" : "password";
     const eye = press("Show " + name, () => {
-      if (secret.shown) return mask();
       if (!command("reveal")) return;
-      secret.waiting = true;
       waiting();
     }, "round", "eye");
     function field(label, value, copy, reveal) {
@@ -295,39 +297,9 @@
     value.className = "vault-value";
     if (!card) field("Website", row.site);
     else panel.append(text("p", "The security code is never stored. floe asks for it when it fills."));
-    const drain = part("vault-drain");
-    secret = {
-      hide() {
-        if (this.waiting) message.say("");
-        this.waiting = false;
-        if (!this.shown) return;
-        this.shown = false;
-        value.textContent = dots;
-        if (card) {
-          holder.textContent = MASK;
-          expiry.textContent = "••/••••";
-        }
-        drain.remove();
-        eyeLabel(eye, false, name);
-      },
-      show(data) {
-        this.waiting = false;
-        this.shown = true;
-        message.say("");
-        if (card) {
-          holder.textContent = data.name;
-          expiry.textContent = String(data.month).padStart(2, "0") + "/" + data.year;
-        }
-        reword(value, card ? data.number : data.password);
-        eyeLabel(eye, true, name);
-        value.parentNode.append(drain);
-        maskTimer = setTimeout(mask, 30000);
-      },
-    };
     if (row.eligible === false) panel.append(text("p", "This address can no longer be filled. You can still see or delete it."));
     panel.append(actions);
     const remove = press("Delete", () => {
-      mask();
       const keep = press("Keep", () => { normal(); remove.focus(); });
       const confirm = press("Delete", () => { if (command("delete")) waiting(); normal(); remove.focus(); }, "plain danger");
       actions.replaceChildren(text("span", card ? "Delete this card?" : "Delete this login?"), confirm, keep);
@@ -339,24 +311,13 @@
     }
     normal();
   }
-  window.vaultSecret = (token, index, data) => {
-    const mine = secret, since = performance.now();
-    if (session?.token === token) asked = false;
-    // The system's own dialog may still be handing the focus back.
-    (function late() {
-      if (session?.token !== token || secret !== mine || !mine?.waiting || visible[selected]?.index !== index) return;
-      if (!document.hidden && document.hasFocus()) mine.show(data);
-      else if (performance.now() - since > 1500) mask();
-      else setTimeout(late, 50);
-    })();
-  };
   window.vaultDone = (token, result, error) => {
     if (!session || session.token !== token) return;
     asked = false;
+    if (result === "shown") return message.say("");
     if (result === "failed" || result === "canceled") {
       clearTimeout(feedback);
       for (const icon of panel.querySelectorAll(".drawn")) icon.replaceWith(glyph("copy"));
-      mask();
       copying = null;
       message.say(result === "failed" ? vaultUI.failed(error) : "Canceled", result === "failed" ? "bad" : "");
       return;
@@ -427,20 +388,18 @@
     const user = input(card ? "Name on card" : "Username", s => !s.trim() && (card ? "Enter the name on the card." : "Enter a username."));
     if (row && !card) user.value = row.user;
     const digits = s => s.replace(/[ -]/g, "");
-    const password = card ? input("Card number", s => !validNumber(digits(s)) && "Check the card number.", true)
-      : input(row ? "New password" : "Password", s => !s && "Enter a password.");
-    password.type = "password";
-    const what = card ? "card number" : "password";
-    const turn = on => {
-      password.type = on ? "text" : "password";
-      eyeLabel(eye, on, what);
-    };
-    const eye = press("Show " + what, () => turn(password.type === "password"), "round", "eye");
-    conceal = () => turn(false);
-    password.parentNode.append(eye);
-    if (row) fields.append(text("small", "Not changing it? Enter the current one again."));
-    let month, year;
+    let password, month, year;
+    if (!card) fields.append(text("small", "Enter the password in the secure window that opens when you save."));
     if (card) {
+      password = input("Card number", s => !validNumber(digits(s)) && "Check the card number.", true);
+      password.type = "password";
+      const turn = on => {
+        password.type = on ? "text" : "password";
+        eyeLabel(eye, on, "card number");
+      };
+      const eye = press("Show card number", () => turn(password.type === "password"), "round", "eye");
+      conceal = () => turn(false);
+      password.parentNode.append(eye);
       month = input("Month", s => !/^(0?[1-9]|1[012])$/.test(s) && "Enter a month from 1 to 12.", true);
       year = input("Year", s => (!/^\d{4}$/.test(s) || +s < new Date().getFullYear()) && "Enter this year or later in four digits.", true);
       fields.append(part("vault-dates", month.closest(".vault-input").parentNode, year.closest(".vault-input").parentNode));
@@ -450,7 +409,7 @@
       if (wrong) return wrong.focus();
       const key = (row ? "edit" : "add") + (card ? "Card" : "Login");
       if (!ask({ [key]: [session.token, row ? row.index : origin(site.value), user.value.trim(),
-        ...(card ? [digits(password.value), +month.value, +year.value] : [password.value])] })) return;
+        ...(card ? [digits(password.value), +month.value, +year.value] : [])] })) return;
       cancel();
       waiting();
     }

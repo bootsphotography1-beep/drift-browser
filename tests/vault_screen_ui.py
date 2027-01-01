@@ -116,24 +116,13 @@ def details(browser, html):
     assert app.last() == {"reveal": ["session", 3]}
     tall = panel.bounding_box()["height"]
     assert "Waiting for Windows Hello" in app.box.inner_text()
-    app.js("vaultSecret('old',3,{password:'stale-secret'})")
-    assert "stale-secret" not in panel.inner_text()
-    reveal = "s=>vaultSecret('session',3,{password:s})"
-    for how in ("Hide password", "blur", "row"):
-        if how != "Hide password":
-            app.click("Show password")
-        app.js(reveal, SECRET)
-        assert SECRET in panel.inner_text()
-        assert panel.bounding_box()["height"] == tall, "nothing jumps"
-        if how == "row":
-            app.box.get_by_role("option").last.click()
-        elif how == "blur":
-            app.js("dispatchEvent(new Event('blur'))")
-        else:
-            app.click(how)
-        assert SECRET not in panel.inner_text()
+    assert app.js("typeof window.vaultSecret") == "undefined"
+    app.js("vaultDone('session','shown')")
+    assert SECRET not in panel.inner_text()
+    assert panel.bounding_box()["height"] == tall
+    app.box.get_by_role("option").last.click()
     assert not app.btn("Edit").count() and "no longer" in panel.inner_text()
-    app.js(reveal, SECRET)
+    app.js("vaultDone('session','shown')")
     assert SECRET not in panel.inner_text()
     app.click("Delete")
     app.click("Keep")
@@ -146,13 +135,13 @@ def details(browser, html):
     app.js("vaultDone('session','canceled')")
     app.box.get_by_role("option").first.click()
     app.click("Show password")
-    app.js(reveal, SECRET)
-    assert SECRET in panel.inner_text()
+    app.js("vaultDone('session','shown')")
+    assert SECRET not in panel.inner_text()
     app.box.get_by_role("tab", name="Cards").click()
     assert SECRET not in app.js("document.documentElement.outerHTML") and app.box.locator(".vault-item").count() == 1
     shot(app, "cards")
     app.click("Show card number")
-    app.js("n=>vaultSecret('session',9,{name:'Test Name',number:n,month:2,year:2099})", NUMBER)
+    app.js("vaultDone('session','shown')")
     app.box.get_by_role("tab", name="Passwords").click()
     assert NUMBER not in app.js("document.documentElement.outerHTML") and "Test Name" not in panel.inner_text()
     app.box.get_by_role("tab", name="Cards").click()
@@ -162,8 +151,8 @@ def details(browser, html):
         app.js("vaultDone('session','copied')")
     app.click("Show card number")
     assert app.last() == {"reveal": ["session", 9]}
-    app.js("n=>vaultSecret('session',9,{name:'Test Name',number:n,month:2,year:2099})", NUMBER)
-    assert all(s in panel.inner_text() for s in (NUMBER, "Test Name", "02/2099"))
+    app.js("vaultDone('session','shown')")
+    assert all(s not in panel.inner_text() for s in (NUMBER, "Test Name", "02/2099"))
     phase(app, "locked")
     clean(app)
     app.close()
@@ -182,16 +171,16 @@ def editor(browser, html):
     fill("Username", USER)
     assert "https://" in app.box.inner_text()
     fill("Website", SITE)
-    fill("Password", SECRET)
-    app.click("Show password")
+    assert not app.box.locator('input[type="password"]').count()
     app.click("Save")
-    assert app.last() == {"addLogin": ["session", SITE, USER, SECRET]}
+    assert app.last() == {"addLogin": ["session", SITE, USER]}
     clean(app)
     phase(app)
     app.click("Edit")
-    fill("New password", SECRET)
+    assert not app.box.locator('input[type="password"]').count()
+    fill("Username", USER)
     app.page.keyboard.press("Enter")
-    assert app.last() == {"editLogin": ["session", 3, USER, SECRET]}
+    assert app.last() == {"editLogin": ["session", 3, USER]}
     assert "Waiting for Windows Hello" in app.box.inner_text()
     app.js("vaultDone('session','canceled')")
     app.box.get_by_role("tab", name="Cards").click()
@@ -237,23 +226,16 @@ def after_a_change(browser, html):
     app.js(refresh, [rows + [new], "saved"])
     assert "new@example.test" in app.box.locator(".vault-panel").inner_text(), "the new one is in view"
     assert "Saved" in app.box.inner_text()
-    app.js("vaultDone('next','failed','legacy')")
-    assert "Earlier saved logins" in app.box.locator(".vault-right").inner_text()
-    # The dialog of the system may give the keyboard back a little late.
+    app.js("vaultDone('next','failed','corrupt')")
+    assert "passphrase" in app.box.locator(".vault-right").inner_text()
     app.click("Show password")
-    app.js("Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false}); 0")
-    app.js("([i,password])=>vaultSecret('next',i,{password})", [new["index"], SECRET])
+    app.js("vaultDone('next','shown')")
     assert SECRET not in app.box.inner_text()
-    app.js("delete document.hasFocus")
-    app.until("document.querySelector('.vault-panel').textContent.includes(%r)" % SECRET)
-    app.click("Hide password")
-    app.click("Show password")
-    app.js("Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false}); 0")
-    app.js("([i,password])=>vaultSecret('next',i,{password})", [new["index"], SECRET])
-    app.page.wait_for_timeout(1700)
-    app.js("delete document.hasFocus")
-    app.page.wait_for_timeout(200)
-    assert SECRET not in app.box.inner_text(), "nobody came back"
+    app.js("vaultScreen({phase:'locked',earlier:true})")
+    for name, cmd in [("Move earlier logins", "migrate"), ("Set or change passphrase","passphrase"),
+                      ("Back up passwords","backup"), ("Restore passwords","restore")]:
+        app.page.get_by_role("button", name=name, exact=True).click()
+        assert app.last() == cmd
     app.close()
 
 
@@ -316,13 +298,13 @@ def lifetime(browser, html):
     app.page.clock.install()
     phase(app)
     app.click("Show password")
-    app.js("s=>vaultSecret('session',3,{password:s})", SECRET)
+    app.js("vaultDone('session','shown')")
     app.page.clock.fast_forward(15000)
     app.box.get_by_label("Search vault").focus()
     app.page.keyboard.press("Shift")
     app.page.keyboard.press("Shift")
     assert app.js(SENT).count({"stay": "session"}) == 1
-    assert SECRET in app.box.inner_text()
+    assert SECRET not in app.box.inner_text()
     app.page.clock.fast_forward(15100)
     assert SECRET not in app.box.inner_text() and USER in app.box.inner_text()
     app.page.clock.fast_forward(16000)

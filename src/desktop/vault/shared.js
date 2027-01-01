@@ -75,16 +75,15 @@ const vaultUI = (() => {
   }
   const FAILED = {
     denied: `${verifier} did not confirm it was you. Nothing changed.`,
-    unavailable: mac ? "This Mac cannot open the vault right now." : "Windows Hello is not set up on this PC.",
-    invalid: "Those details cannot be saved. Check them and try again.",
+    unavailable: mac ? "This Mac cannot open the vault right now." : "Check Windows sign-in and access to the vault key.",
+    invalid: "Check the details. New passphrases must match and have at least 12 characters.",
     unsafe: "floe only fills on a secure page of the same site.",
     stale: "That took too long. Start again.",
     conflict: "This login changed in another window. Start again.",
-    corrupt: "The vault file is damaged. floe left it as it is.",
+    corrupt: "Check the passphrase. If it is correct, the file or its key may be damaged.",
     full: "The vault is full.",
-    storage: "The vault could not be written. Nothing changed.",
+    storage: "Check storage and try a new file name. Existing backups are never overwritten.",
     clipboard: "The clipboard did not take it. Try again.",
-    legacy: "This site already has logins under Earlier saved logins. floe keeps using those.",
   };
   const failed = (error) => FAILED[error] || "That did not work. Nothing changed.";
   const cardName = (row) => BRANDS[row.brand] || BRANDS.other;

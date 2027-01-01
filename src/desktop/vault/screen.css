@@ -104,3 +104,10 @@
   .vault-list .selection, .vault-screen [role=tablist]::before { transition: none }
   .vault-drain { animation: none }
 }
+
+.vault-manage:not([hidden]) { display:flex; flex-wrap:wrap; gap:8px 14px; margin-top:18px }
+.vault-manage > p, .vault-move { flex-basis:100% }
+.vault-move:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px }
+.vault-move p { flex:1 1 240px }
+.vault-manage button { color:inherit; border:1px solid color-mix(in srgb,currentColor 20%,transparent); border-radius:8px; padding:8px 12px }
+.vault-manage button:hover { background:var(--hover) }

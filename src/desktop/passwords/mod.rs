@@ -1,6 +1,8 @@
 //! Untrusted documents can offer a login. Only the sealed chrome can pick
 //! an action, and only a matching native completion can authorize it.
 mod native;
+pub(super) mod wire;
+pub(super) use wire::Host;
 #[cfg(test)]
 mod tests;
 
@@ -21,7 +23,6 @@ use zeroize::Zeroizing;
 pub(super) use native::copy;
 
 type Secret = Zeroizing<String>;
-type Account = (String, String);
 const SAVE_LIFETIME: Duration = Duration::from_secs(300);
 const LIFETIME: Duration = Duration::from_secs(60);
 const NAME_LIFETIME: Duration = Duration::from_secs(300);
@@ -55,6 +56,7 @@ fn valid_user(user: &str) -> bool {
 }
 
 pub(super) struct Form {
+    pub recipient: Option<wire::Recipient>,
     pub site: String,
     pub key: String,
     pub kind: Kind,
@@ -114,11 +116,15 @@ struct Message(
     #[serde(default)] About,
 );
 
-pub(super) fn form(source: &str, body: &str, channel: &str) -> Option<Form> {
-    if body.len() > 36 * 1024 {
+#[cfg(test)]
+fn form(source: &str, body: &str, channel: &str) -> Option<Form> {
+    parse_form(source, body.strip_prefix(channel)?.strip_prefix(':')?)
+}
+
+fn parse_form(source: &str, data: &str) -> Option<Form> {
+    if data.len() > 36 * 1024 {
         return None;
     }
-    let data = body.strip_prefix(channel)?.strip_prefix(':')?;
     let Message(site, key, kind, user, secret, mut hint, place) =
         serde_json::from_str(data).ok()?;
     if site != origin(source)?
@@ -137,6 +143,7 @@ pub(super) fn form(source: &str, body: &str, channel: &str) -> Option<Form> {
         hint.clear();
     }
     Some(Form {
+        recipient: None,
         site,
         key,
         kind,
@@ -202,14 +209,6 @@ impl Names {
     }
 }
 
-/// Only the login for `user`, if there is one. Any of them otherwise.
-fn matching(users: Vec<String>, user: &str) -> Vec<String> {
-    match users.iter().find(|u| u.eq_ignore_ascii_case(user)) {
-        Some(one) => vec![one.clone()],
-        None => users,
-    }
-}
-
 fn secret<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Secret, D::Error> {
     String::deserialize(input).map(Secret::new)
 }
@@ -217,20 +216,8 @@ fn secret<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Sec
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Action {
-    Unlock,
-    Lock,
-    Reveal(String, usize),
-    Copy(String, usize),
-    Edit(
-        String,
-        usize,
-        String,
-        #[serde(deserialize_with = "secret")] Secret,
-    ),
-    Delete(String, usize),
     Save(String, String),
     Never(String),
-    Fill(String, usize),
 }
 
 struct Offer {
@@ -239,7 +226,6 @@ struct Offer {
     token: String,
     since: Instant,
     form: Form,
-    users: Vec<String>,
 }
 
 impl Offer {
@@ -264,32 +250,13 @@ impl Offer {
     }
 }
 
-struct List {
-    tab: TabId,
-    space: u64,
-    token: String,
-    since: Instant,
-    rows: Vec<Account>,
-}
-
-enum Operation {
-    Unlock,
-    Import,
-    Reveal(String, usize),
-    Copy,
-    Edit(String, Secret),
-    Delete,
-    DeleteContainer(u64, [u8; 16]),
-    Fill(String),
-}
-
 struct Request {
     tab: TabId,
     space: u64,
     id: Uuid,
     since: Instant,
-    op: Operation,
-    account: Account,
+    container: u64,
+    profile: [u8; 16],
 }
 
 pub(super) struct Verified(());
@@ -300,23 +267,8 @@ pub(super) fn test_verification() -> Verified {
 }
 
 impl Request {
-    fn matches_destination(&self, url: &str) -> bool {
-        match self.op {
-            Operation::DeleteContainer(..) => true, // chrome action, independent of the page
-            Operation::Fill(_) => origin(url).as_ref() == Some(&self.account.0),
-            _ => url == SETTINGS,
-        }
-    }
-    fn authorize(
-        &self,
-        id: Uuid,
-        success: bool,
-        tab: TabId,
-        space: u64,
-        url: &str,
-    ) -> Option<Verified> {
-        (self.matches_destination(url)
-            && success
+    fn authorize(&self, id: Uuid, success: bool, tab: TabId, space: u64) -> Option<Verified> {
+        (success
             && self.id == id
             && self.tab == tab
             && self.space == space
@@ -329,7 +281,6 @@ impl Request {
 pub(super) struct Vault {
     names: Names,
     offer: Option<Offer>,
-    list: Option<List>,
     pending: Option<(Request, native::Prompt)>,
 }
 
@@ -350,32 +301,37 @@ impl Vault {
     }
     pub fn prompt(&self) -> Option<serde_json::Value> {
         let o = self.offer.as_ref()?;
-        Some(
-            json!({"site":o.form.site, "user":o.form.user, "users":o.users,
-            "save":o.form.kind==Kind::Save, "name":o.form.kind==Kind::Account, "token":o.token}),
-        )
+        Some(json!({"site":o.form.site, "user":o.form.user, "save":true, "token":o.token}))
     }
     pub fn has_offer(&self) -> bool {
         self.offer.is_some()
     }
     pub fn height(&self) -> Option<u32> {
-        let o = self.offer.as_ref()?;
-        Some(if o.form.kind == Kind::Save {
-            252
-        } else {
-            128 + o.users.len().min(4) as u32 * 38
-        })
+        self.offer.as_ref().map(|_| 252)
     }
 }
 
-/// ExecuteScript is asynchronous. Guard inside the destination too, before
-/// resolving the per-document callback.
-fn fill_script(site: &str, key: &str, args: &str) -> Secret {
-    Secret::new(format!(
-        "if(window===top && location.origin==={} ) window[{}]?.(...{args});",
-        json!(site),
-        json!(key),
-    ))
+pub(super) fn migrate(
+    gesture: floe::vault::Gesture,
+    store: Store,
+    path: &std::path::Path,
+) -> floe::vault::Result<(usize, usize)> {
+    // The core invokes read only after both factors, and retire only after
+    // durable backup, publication, re-open and comparison of every login.
+    let proof = Verified(());
+    gesture.migrate(
+        path,
+        || {
+            store
+                .migration_batch(&proof)
+                .map_err(|_| floe::vault::Error::Storage)
+        },
+        |batch| {
+            store
+                .retire_migrated(&proof, batch)
+                .map_err(|_| floe::vault::Error::Storage)
+        },
+    )
 }
 
 impl Shell {
@@ -425,23 +381,15 @@ impl Shell {
         }) {
             let _ = self.hide_palette();
         }
-        if self.vault.list.as_ref().is_some_and(|l| {
-            gone(l.tab, l.space, l.since) || self.vault_url(l.tab).as_deref() != Some(SETTINGS)
-        }) {
-            self.vault.list = None;
-            let _ = self.chrome.evaluate_script("window.lockPasswords()");
+        if self
+            .vault
+            .pending
+            .as_ref()
+            .is_some_and(|(r, _)| gone(r.tab, r.space, r.since))
+        {
+            self.vault.pending = None;
         }
-        if self.vault.pending.as_ref().is_some_and(|(r, _)| {
-            gone(r.tab, r.space, r.since)
-                || !r.matches_destination(&self.vault_url(r.tab).unwrap_or_default())
-                || navigation == Some(r.tab) && matches!(r.op, Operation::Fill(_))
-        }) {
-            if let Some((r, _)) = self.vault.pending.take() {
-                if matches!(r.op, Operation::Import) {
-                    let _ = self.chrome.evaluate_script("window.importFinished(null)");
-                }
-            }
-        }
+        self.expire_password_import();
     }
 
     pub(super) fn offer_password(&mut self, tab: TabId, mut form: Form) -> Result<()> {
@@ -459,56 +407,23 @@ impl Shell {
         if self.offer_locker(tab, &form)? {
             return Ok(());
         }
-        if matches!(form.kind, Kind::Type | Kind::Down) {
-            form.kind = Kind::Dismiss;
-        }
-        if self.vault.pending.is_some()
-            || self.vault_url(tab).and_then(|u| origin(&u)).as_ref() != Some(&form.site)
-        {
-            return Ok(());
-        }
-        if let Some(o) = &self.vault.offer {
-            if o.form.kind == Kind::Save
-                && matches!(form.kind, Kind::Focus | Kind::Account | Kind::Dismiss)
-            {
-                return Ok(());
-            }
-            self.hide_palette()?;
-        }
-        if matches!(form.kind, Kind::Dismiss | Kind::Cancel)
+        if form.kind != Kind::Save
+            || self.vault.busy()
             || self.palette.as_ref().is_some_and(|p| p.shown)
         {
             return Ok(());
         }
         let ws = self.model.current();
-        let store = Store::for_profile(ws.profile)?;
-        if form.kind == Kind::Save && store.blocked(&form.site)? {
+        if Store::for_profile(ws.profile)?.blocked(&form.site)? {
             return Ok(());
         }
-        let mut users: Vec<_> = store
-            .accounts(Some(&form.site))?
-            .into_iter()
-            .map(|a| a.1)
-            .filter(|u| valid_user(u))
-            .collect();
-        if form.kind != Kind::Save && users.is_empty() {
-            return Ok(());
-        }
-        form.user = match form.kind {
-            Kind::Save => self.vault.names.whose(tab, &form),
-            Kind::Focus => {
-                users = matching(users, &self.vault.names.whose(tab, &form));
-                String::new()
-            }
-            _ => String::new(),
-        };
+        form.user = self.vault.names.whose(tab, &form);
         self.vault.offer = Some(Offer {
             tab,
             space: ws.id,
             token: Uuid::new_v4().to_string(),
             since: Instant::now(),
             form,
-            users,
         });
         self.open_palette()
     }
@@ -520,53 +435,8 @@ impl Shell {
         let Some(url) = self.vault_url(tab) else {
             return Ok(());
         };
-        if matches!(action, Action::Lock) {
-            self.vault.list = None;
-            if url == SETTINGS {
-                self.vault.pending = None;
-            }
+        if self.vault.busy() || url == SETTINGS {
             return Ok(());
-        }
-        if self.vault.pending.is_some() {
-            return Ok(());
-        }
-        if url == SETTINGS {
-            let (op, account) = match &action {
-                Action::Unlock => (Operation::Unlock, Account::default()),
-                Action::Reveal(token, i)
-                | Action::Copy(token, i)
-                | Action::Delete(token, i)
-                | Action::Edit(token, i, ..) => {
-                    let Some(row) = self
-                        .vault
-                        .list
-                        .as_ref()
-                        .filter(|l| l.token == *token)
-                        .and_then(|l| l.rows.get(*i))
-                    else {
-                        return Ok(());
-                    };
-                    let op = match action {
-                        Action::Reveal(..) => Operation::Reveal(token.clone(), *i),
-                        Action::Copy(..) => Operation::Copy,
-                        Action::Edit(_, _, name, password) => {
-                            if !valid_user(&name)
-                                || name == *password
-                                || password.contains('\0')
-                                || password.len() > import::MAX_PASSWORD_BYTES
-                                || (name == row.1 && password.is_empty())
-                            {
-                                return Ok(());
-                            }
-                            Operation::Edit(name, password)
-                        }
-                        _ => Operation::Delete,
-                    };
-                    (op, row.clone())
-                }
-                _ => return Ok(()),
-            };
-            return self.verify_password(op, account);
         }
         let Some(o) = self.vault.offer.take() else {
             return Ok(());
@@ -585,73 +455,18 @@ impl Shell {
                     && user != *o.form.secret =>
             {
                 self.vault.forget(tab);
-                // This write can only consume the submitted secret. It grants
-                // no Verified capability to read an existing credential.
-                let store = Store::for_profile(self.model.current().profile)?;
-                if !store.blocked(&site)? {
-                    let notice = if store.save_login(&site, &user, &o.form.secret).is_ok() {
-                        "window.notice('Password saved')"
-                    } else {
-                        "window.notice('Could not confirm the save. Unlock Passwords in Settings to check and recover pending changes.')"
-                    };
-                    self.chrome.evaluate_script(notice)?;
-                }
-                Ok(())
-            }
-            Action::Fill(token, i) if token == o.token && o.form.kind == Kind::Focus => {
-                let Some(user) = o.users.get(i) else {
-                    return Ok(());
-                };
-                self.verify_password(Operation::Fill(o.form.key), (site, user.clone()))
-            }
-            Action::Fill(token, i) if token == o.token && o.form.kind == Kind::Account => {
-                let (Some(user), Some(page)) = (o.users.get(i), self.pages.get(&tab)) else {
-                    return Ok(());
-                };
-                // Chosen in floe's own view. No secret is read, so there is
-                // nothing to verify. The next step offers the login for it.
-                let args = serde_json::to_string(&(user,))?;
-                page.view
-                    .evaluate_script(&fill_script(&site, &o.form.key, &args))?;
-                page.view.focus()?;
-                self.vault.names.note(tab, &site, user);
-                Ok(())
+                self.save_first(site, user, o.form.secret)
             }
             _ => Ok(()),
         }
-    }
-
-    pub(super) fn verify_import(&mut self, id: u64) -> Result<()> {
-        let ws = self.model.current();
-        if id != ws.id
-            || self.vault_url(ws.active).as_deref() != Some(SETTINGS)
-            || self.vault.pending.is_some()
-        {
-            return Ok(self.chrome.evaluate_script("window.importFinished(null)")?);
-        }
-        self.verify_password(Operation::Import, Account::default())
     }
 
     pub(super) fn verify_container_deletion(&mut self, id: u64, profile: [u8; 16]) -> Result<()> {
         if self.vault.pending.is_some() {
             return Err("Verification in progress".into());
         }
-        self.verify_password(Operation::DeleteContainer(id, profile), Account::default())
-    }
-
-    fn verify_password(&mut self, op: Operation, account: Account) -> Result<()> {
-        let reason = match op {
-            Operation::Unlock => "View saved logins".into(),
-            Operation::Import => "Import passwords".into(),
-            Operation::Fill(_) => format!("Fill a password on {}", account.0),
-            Operation::Copy => format!("Copy a password for {}", account.0),
-            Operation::Edit(..) => format!("Edit a saved login for {}", account.0),
-            Operation::DeleteContainer(..) => {
-                "Delete this container and its saved passwords".into()
-            }
-            Operation::Delete => format!("Delete a password for {}", account.0),
-            Operation::Reveal(..) => format!("Show a password for {}", account.0),
-        };
+        let container = id;
+        let reason = "Delete this container and its saved passwords";
         let ws = self.model.current();
         let id = Uuid::new_v4();
         let window = self.window.id();
@@ -661,10 +476,10 @@ impl Shell {
             space: ws.id,
             since: Instant::now(),
             id,
-            op,
-            account,
+            container,
+            profile,
         };
-        match native::verify(&self.window, &reason, move |ok| {
+        match native::verify(&self.window, reason, move |ok| {
             let _ = tx.send_event((window, Event::Verified(id, ok)));
         }) {
             Ok(prompt) => self.vault.pending = Some((request, prompt)),
@@ -673,10 +488,7 @@ impl Shell {
         Ok(())
     }
 
-    fn password_failed(&self, r: &Request) -> Result<()> {
-        if matches!(r.op, Operation::Import) {
-            self.chrome.evaluate_script("window.importFinished(null)")?;
-        }
+    fn password_failed(&self, _: &Request) -> Result<()> {
         Ok(self.chrome.evaluate_script(
             "window.notice('Could not verify. Check device sign-in and try again.')",
         )?)
@@ -688,77 +500,9 @@ impl Shell {
         }
         let (r, _) = self.vault.pending.take().unwrap();
         let ws = self.model.current();
-        let url = self.vault_url(r.tab).unwrap_or_default();
-        let Some(proof) = r.authorize(id, ok, ws.active, ws.id, &url) else {
+        let Some(proof) = r.authorize(id, ok, ws.active, ws.id) else {
             return self.password_failed(&r);
         };
-        let store = Store::for_profile(ws.profile)?;
-        let (site, user) = &r.account;
-        match r.op {
-            Operation::Import => {
-                self.start_import(ws.id, import::Source::Passwords, Some(proof))?
-            }
-            Operation::Unlock => {
-                store.recover_logins(&proof)?;
-                self.show_logins(&store)?;
-            }
-            Operation::DeleteContainer(id, profile) => {
-                self.delete_container(id, profile, Some(&proof))?;
-            }
-            Operation::Delete => {
-                store.delete_login(&proof, site, user)?;
-                self.show_logins(&store)?;
-            }
-            Operation::Edit(name, password) => {
-                if store
-                    .edit_login(&proof, site, user, &name, &password)
-                    .is_err()
-                {
-                    self.chrome.evaluate_script(
-                        "window.notice('Could not confirm the edit. Unlock Passwords again and check the username.')",
-                    )?;
-                } else {
-                    self.show_logins(&store)?;
-                }
-            }
-            Operation::Copy => {
-                native::copy(&store.read_login(&proof, site, user)?)?;
-                self.chrome
-                    .evaluate_script("window.notice('Password copied')")?;
-            }
-            Operation::Reveal(token, index) => {
-                let secret = store.read_login(&proof, site, user)?;
-                let args = Secret::new(serde_json::to_string(&(token, index, &*secret))?);
-                self.chrome
-                    .evaluate_script(&Secret::new(format!("window.revealLogin(...{})", *args)))?;
-            }
-            Operation::Fill(key) => {
-                let Some(page) = self.pages.get(&r.tab).filter(|p| !p.loading) else {
-                    return Ok(());
-                };
-                let secret = store.read_login(&proof, site, user)?;
-                let args = Secret::new(serde_json::to_string(&(user, &*secret))?);
-                page.view.evaluate_script(&fill_script(site, &key, &args))?;
-                page.view.focus()?;
-            }
-        }
-        Ok(())
-    }
-
-    fn show_logins(&mut self, store: &Store) -> Result<()> {
-        let ws = self.model.current();
-        let rows = store.accounts(None)?;
-        let token = Uuid::new_v4().to_string();
-        let args = serde_json::to_string(&(ws.id, ws.active, &token, &rows))?;
-        self.vault.list = Some(List {
-            tab: ws.active,
-            space: ws.id,
-            token,
-            since: Instant::now(),
-            rows,
-        });
-        Ok(self
-            .chrome
-            .evaluate_script(&format!("window.savedLogins(...{args})"))?)
+        self.delete_container(r.container, r.profile, Some(&proof))
     }
 }

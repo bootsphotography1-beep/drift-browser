@@ -856,7 +856,7 @@ impl Page {
 
 /// What every page in a tab may do, and what it reports to the shell.
 fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBuilder<'a> {
-    let channel = uuid::Uuid::new_v4().simple().to_string();
+    let forms = passwords::Host::new();
     let (title, load, page) = (route.clone(), route.clone(), route.clone());
     let plain = route.plain.clone();
     #[cfg(target_os = "macos")]
@@ -879,7 +879,10 @@ fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBui
         })
         .with_initialization_script(include_str!("observe.js"))
         .with_initialization_script(
-            include_str!("passwords/detect.js").replace("__FLOE_FORM__", &channel),
+            forms
+                .as_ref()
+                .map(passwords::Host::script)
+                .unwrap_or_default(),
         )
         .with_ipc_handler(move |mut request| {
             use zeroize::Zeroize;
@@ -888,7 +891,10 @@ fn page<'a>(builder: WebViewBuilder<'a>, id: TabId, route: &Proxy) -> WebViewBui
                 if let Ok(event) = serde_json::from_str::<Observation>(body) {
                     let _ = page.send_event(Event::Page(id, event));
                 }
-            } else if let Some(form) = passwords::form(&request.uri().to_string(), body, &channel) {
+            } else if let Some(form) = forms
+                .as_ref()
+                .and_then(|host| host.receive(&request.uri().to_string(), body))
+            {
                 let _ = page.send_event(Event::Login(id, Box::new(form)));
             }
             request.body_mut().zeroize();
@@ -2394,9 +2400,8 @@ impl Shell {
             }
             Command::Password(action) => return self.password_action(action),
             Command::Vault(action) => return self.locker_action(action),
-            Command::Import(id, import::Source::Passwords) => return self.verify_import(id),
             Command::DetectBrowsers => self.detect_browsers()?,
-            Command::Import(id, source) => self.start_import(id, source, None)?,
+            Command::Import(id, source) => self.start_import(id, source)?,
             Command::CancelSuggestions => self.search.cancel(),
             Command::Zoom(step) => {
                 if let Some(page) = self.pages.get_mut(&active) {
@@ -3803,6 +3808,7 @@ pub fn run() -> Result<()> {
     #[cfg_attr(target_os = "macos", allow(unused_variables))]
     events.run(move |event, target, flow| {
         if matches!(event, TaoEvent::LoopDestroyed) {
+            locker::end_session();
             shells.clear();
             profile.take();
             return;
@@ -4144,9 +4150,9 @@ mod tests {
             r#""settings""#,
             r#"{"canvas":"refresh"}"#,
             r#"{"import":[1,"passwords"]}"#,
-            r#"{"password":"unlock"}"#,
-            r#"{"password":{"fill":["nonce",0]}}"#,
-            r#"{"password":{"edit":["nonce",0,"alice","fixture-new"]}}"#,
+            r#"{"vault":"unlock"}"#,
+            r#"{"vault":{"fill":["nonce",0]}}"#,
+            r#"{"vault":{"editLogin":["nonce",0,"alice"]}}"#,
             r#""downloadList""#,
             r#"{"suggest":[1,1,1,true,"test"]}"#,
         ] {
@@ -4271,12 +4277,12 @@ mod tests {
     #[test]
     fn only_the_chrome_can_touch_files() {
         for input in [
-            r#"{"password":"unlock"}"#,
-            r#"{"password":{"reveal":["list",0]}}"#,
-            r#"{"password":{"copy":["list",0]}}"#,
-            r#"{"password":{"delete":["list",0]}}"#,
-            r#"{"password":{"edit":["list",0,"alice","fixture-new"]}}"#,
-            r#"{"password":{"fill":["offer",0]}}"#,
+            r#"{"vault":"unlock"}"#,
+            r#"{"vault":{"reveal":["list",0]}}"#,
+            r#"{"vault":{"copy":["list",0,"password"]}}"#,
+            r#"{"vault":{"delete":["list",0]}}"#,
+            r#"{"vault":{"editLogin":["list",0,"alice"]}}"#,
+            r#"{"vault":{"fill":["offer",0]}}"#,
             r#""detectBrowsers""#,
             r#"{"import":[1,{"browser":{"index":0,"bookmarks":true,"history":false}}]}"#,
             r#"{"import":[1,"passwords"]}"#,
