@@ -293,6 +293,7 @@ enum Command {
     Close(TabId),
     RemoveSaved(TabId),
     UndoRemoval(TabId),
+    UndoFolder(FolderId),
     CloseActive,
     Select(TabId),
     Pin(TabId),
@@ -941,6 +942,8 @@ struct Shell {
     peek: u32,
     motion: Option<bool>,
     closed: Option<(u64, floe::model::Tab, usize)>,
+    /// The folder deleted last, and its container, for as long as Undo can be asked for.
+    unfoldered: Option<(u64, floe::model::RemovedFolder)>,
     palette: Option<Palette>,
     pages: HashMap<TabId, Page>,
     /// Tabs whose page is about to be made. The chrome hears of them first.
@@ -1561,6 +1564,7 @@ impl Shell {
             eprintln!("floe: imported history was not cleared");
         }
         self.closed.take_if(|(ws, _, _)| *ws == id);
+        self.unfoldered.take_if(|(ws, _)| *ws == id);
         self.popups.retain(|tab| !tabs.contains(&tab));
         for tab in tabs {
             self.drop_page(tab)?;
@@ -1923,6 +1927,7 @@ impl Shell {
             "sound": sound,
             "canRestore": self.closed.as_ref().is_some_and(|(id,_,_)| *id==ws.id),
             "removed": self.closed.as_ref().filter(|(id,t,_)| *id == ws.id && t.pinned).map(|(_,t,_)| t.id),
+            "deletedFolder": self.unfoldered.as_ref().filter(|(id, _)| *id == ws.id).map(|(_, f)| f.folder.id),
             "current": ws.id, "active": ws.active, "panes": self.visible(),
             "shape": ws.shape(), "splits": splits(ws), "folders": ws.folders(),
             "setup": self.setup, "prefs":self.prefs, "chosen": self.chosen,
@@ -2267,6 +2272,7 @@ impl Shell {
         if self.closed.as_ref().is_some_and(|(ws, _, _)| *ws == id) {
             self.closed = None;
         }
+        self.unfoldered.take_if(|(ws, _)| *ws == id);
         // Nothing may hold the profile while it is erased.
         (self.popups).retain(|id| ws.tabs.iter().all(|t| t.id != id));
         for tab in &ws.tabs {
@@ -2781,7 +2787,20 @@ impl Shell {
                 }
             }
             Command::DeleteFolder(id) => {
-                if self.model.remove_folder(id) {
+                self.refresh_urls();
+                if let Some(mut removed) = self.model.remove_folder(id) {
+                    session::retire_folder(&mut removed);
+                    self.unfoldered = Some((self.model.current().id, removed));
+                    self.sync()?;
+                }
+            }
+            Command::UndoFolder(id) => {
+                let ws = self.model.current().id;
+                let mine = |(owner, f): &mut (u64, floe::model::RemovedFolder)| {
+                    *owner == ws && f.folder.id == id
+                };
+                if let Some((_, removed)) = self.unfoldered.take_if(mine) {
+                    self.model.restore_folder(removed);
                     self.sync()?;
                 }
             }
@@ -2937,6 +2956,7 @@ impl Shell {
                 if let Some((index, mut tab)) = self.model.remove_saved(id) {
                     session::retire(&mut tab);
                     self.closed = Some((self.model.current().id, tab, index));
+                    self.unfoldered = None;
                     self.sync()?;
                 }
             }
@@ -2974,6 +2994,7 @@ impl Shell {
                     if self.closed.as_ref().is_some_and(|(id, _, _)| *id == ws_id) {
                         self.closed = None;
                     }
+                    self.unfoldered.take_if(|(id, _)| *id == ws_id);
                     self.sync()?;
                 }
             }
@@ -3712,6 +3733,7 @@ fn new_shell(
         peek: 0,
         motion: None,
         closed: None,
+        unfoldered: None,
         palette: None,
         pages: HashMap::new(),
         coming: Vec::new(),
@@ -4255,6 +4277,8 @@ mod tests {
             r#"{"shelve":[1,{"folder":3}]}"#,
             r#"{"removeSaved":1}"#,
             r#"{"undoRemoval":1}"#,
+            r#"{"deleteFolder":1}"#,
+            r#"{"undoFolder":1}"#,
             r#"{"seedContainers":[["Work","rust"]]}"#,
             r#"{"containerMenu":{"x":4,"y":9,"width":44,"height":18,"about":{"pane":1}}}"#,
             r#"{"media":[1,"toggle"]}"#,

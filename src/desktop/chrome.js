@@ -92,7 +92,7 @@ const noted = floeCurve.make(
 );
 noted.set(0);
 // Without words, the last notice leaves early: it is no longer true.
-window.notice = (message, hold = 3200, removed = null) => {
+window.notice = (message, hold = 3200, undone = null) => {
   const leave = async () => {
     if (await noted.to(0, floeCurve.MS.quick)) $("message").textContent = "";
   };
@@ -100,10 +100,10 @@ window.notice = (message, hold = 3200, removed = null) => {
   if (!message) return leave();
   const node = $("message");
   node.textContent = message;
-  if (removed != null) {
-    const undo = button("Undo removal", () => {
+  if (undone) {
+    const undo = button(undone.undoFolder ? "Undo deleting the folder" : "Undo removal", () => {
       notice("");
-      send({ undoRemoval: removed });
+      send(undone);
     });
     undo.textContent = "Undo";
     node.append(undo);
@@ -885,8 +885,11 @@ window.render = (next) => {
   if (prev?.current === state.current && prev.removed !== state.removed) {
     if (state.removed != null) {
       const old = prev.tabs.find(t => t.id === state.removed);
-      notice(old?.saved ? "Removed from Saved" : "Removed from pinned folder", 6000, state.removed);
+      notice(old?.saved ? "Removed from Saved" : "Removed from pinned folder", 6000, { undoRemoval: state.removed });
     } else if ($("message").firstElementChild) notice("");
+  } else if (prev?.current === state.current && prev.deletedFolder !== state.deletedFolder) {
+    if (state.deletedFolder != null) notice("Folder deleted", 6000, { undoFolder: state.deletedFolder });
+    else if ($("message").firstElementChild) notice("");
   } else if (switched && prev?.current !== state.current && $("message").firstElementChild) notice("");
   showContainers(!prev);
   renderTabs();

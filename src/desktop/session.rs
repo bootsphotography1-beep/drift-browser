@@ -3,7 +3,7 @@
 //! separately in `pins.json` so they survive close-all and restarts even when
 //! session restore is disabled.
 use super::{address, preferences, Browser, Url, BLANK, SETTINGS};
-use floe::model::{ContainerPins, Tab, COLORS};
+use floe::model::{ContainerPins, RemovedFolder, Tab, COLORS};
 #[cfg(test)]
 use std::fs;
 use std::{
@@ -42,10 +42,21 @@ fn places(tab: &mut Tab) -> impl Iterator<Item = (&mut String, &mut String)> {
 /// Use the same destination for a closed tab or unloaded pin as on restart.
 pub(super) fn retire(tab: &mut Tab) {
     for (url, title) in places(tab) {
-        if durable(url, title).is_none() {
-            *url = BLANK.into();
-            title.clear();
-        }
+        rest(url, title);
+    }
+}
+
+/// The same for the homes that a deleted folder remembers for Undo.
+pub(super) fn retire_folder(removed: &mut RemovedFolder) {
+    for home in removed.homes_mut() {
+        rest(&mut home.url, &mut home.title);
+    }
+}
+
+fn rest(url: &mut String, title: &mut String) {
+    if durable(url, title).is_none() {
+        *url = BLANK.into();
+        title.clear();
     }
 }
 
@@ -492,6 +503,78 @@ fn folders_and_splits_survive_a_restart_in_their_own_container() {
         assert!(next.workspaces[0].folders().is_empty());
         assert!(next.valid());
     }
+}
+
+#[test]
+fn tabs_of_a_deleted_folder_are_still_pinned_after_a_restart() {
+    let dir = TestDir::new("deleted-folder");
+    let session_path = dir.0.join("session.json");
+    let pins_path = dir.0.join("pins.json");
+    let mut model = Browser::default();
+    let pin = model.new_tab("https://a.example/".into());
+    model.toggle_pin(pin);
+    let folder = model.add_folder(true, None);
+    for url in [
+        "https://b.example/",
+        "https://a.example/",
+        "https://c.example/",
+    ] {
+        let id = model.new_tab(url.into());
+        assert!(model.shelve(id, Some(folder)));
+    }
+    let gone = model.remove_folder(folder).unwrap();
+    save_to(&session_path, &pins_path, &model).unwrap();
+
+    let no_prompt = |_: &floe::profile::Recovery, _: &Path| -> bool { panic!("unexpected prompt") };
+    let missing = dir.0.join("missing.json");
+    // With the session, without it, and with restoring it turned off.
+    for (path, restore) in [
+        (&session_path, true),
+        (&missing, true),
+        (&session_path, false),
+    ] {
+        let next = load_from(path, &pins_path, restore, no_prompt).unwrap().0;
+        let ws = next.current();
+        let pins: Vec<_> = (ws.tabs.iter().filter(|t| t.pinned))
+            .map(|t| (t.url.as_str(), t.saved, t.folder))
+            .collect();
+        assert_eq!(
+            pins,
+            [
+                ("https://a.example/", false, None),
+                ("https://b.example/", true, None),
+                ("https://c.example/", true, None),
+            ]
+        );
+        assert!(ws.folders().is_empty() && next.valid());
+    }
+
+    // Undone, the folder is back after a restart as well.
+    assert!(model.restore_folder(gone));
+    save_to(&session_path, &pins_path, &model).unwrap();
+    for path in [&session_path, &missing] {
+        let next = load_from(path, &pins_path, true, no_prompt).unwrap().0;
+        let ws = next.current();
+        assert_eq!(ws.folders().len(), 1);
+        assert_eq!(ws.tabs.iter().filter(|t| t.folder.is_some()).count(), 3);
+    }
+}
+
+#[test]
+fn undo_of_a_deleted_folder_keeps_no_sign_in_address() {
+    let mut model = Browser::default();
+    let url = "https://a.example/callback?code=secret&state=x";
+    let folder = model.add_folder(true, None);
+    for _ in 0..2 {
+        let id = model.new_tab(url.into());
+        assert!(model.shelve(id, Some(folder)));
+    }
+    let mut gone = model.remove_folder(folder).unwrap();
+    assert_eq!(gone.homes_mut().count(), 1);
+    retire_folder(&mut gone);
+    assert!(gone
+        .homes_mut()
+        .all(|home| home.url == "https://a.example/"));
 }
 
 #[test]
