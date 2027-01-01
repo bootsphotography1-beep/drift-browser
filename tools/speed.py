@@ -218,7 +218,7 @@ def awake(exes, rounds, url):
                     visit(app, url + "/a")
                     app.js("state.tabs.filter(t=>t.id!==state.active).forEach(t=>send({close:t.id}))")
                     app.check("state.tabs.length===1")
-                    for path in "bcde":
+                    for path in "bcdefg":
                         app.js("send('new')")
                         app.check("active().url==='about:blank'")
                         visit(app, f"{url}/{path}")
@@ -279,8 +279,8 @@ def tabs(exes, rounds, url):
                             app.check("floeCurve.resting")
 
                     cycle("2 tabs")
-                    # Two hidden pages stay awake, so with five the others sleep.
-                    for path in "cde":
+                    # Exceed the four-hidden-page ceiling even on a roomy machine.
+                    for path in "cdefg":
                         app.js("send('new')")
                         app.check("active().url==='about:blank'")
                         visit(app, f"{url}/{path}")

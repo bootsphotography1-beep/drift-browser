@@ -838,6 +838,7 @@ dependencies = [
  "block2",
  "chacha20poly1305",
  "csv",
+ "dispatch2",
  "embed-resource",
  "getrandom 0.4.4",
  "hkdf",

@@ -535,12 +535,28 @@ def malformed_history_requires_consent(exe, base):
         assert path.read_bytes().startswith(b"FLOE\x00\x01")
 
 
+def loaded_pin_survives_automatic_eviction(exe, base):
+    with Place(exe, base) as place:
+        app = place.start(base + "/pin")
+        app.check("active().title==='Local fixture' && !active().loading")
+        app.js("window.kept=state.active;send({pin:kept})")
+        app.check("active().pinned")
+        for name in "abcdef":
+            app.js("send('new')")
+            app.check("active().url==='about:blank'")
+            app.js(f"send({{go:'{base}/{name}'}})")
+            app.check(f"active().url.endsWith('/{name}') && active().title==='Local fixture' && !active().loading")
+        app.check(f"{REST} && state.tabs.some(t=>t.url==='{base}/a' && t.asleep)")
+        assert app.js("state.tabs.some(t=>t.id===kept && t.pinned && !t.asleep) && !active().asleep")
+        app.close()
+
+
 def no_address_is_shown_before_its_page(exe, base):
     """While a tab wakes, the page before it is still on screen. It must not be
     seen under the address of the one that is on its way."""
     with Place(exe, base) as place:
         app = place.start()
-        for name in "abcde":
+        for name in "abcdefg":
             if name != "a":
                 app.js("send('new')")
                 app.check("active().url==='about:blank'")
@@ -557,7 +573,7 @@ def no_address_is_shown_before_its_page(exe, base):
         # In a split the one that was chosen can be awake while the other has to wake.
         ours = f"t.url.startsWith({json.dumps(base)})"
         app.js(f"state.tabs.filter(t=>!{ours}).forEach(t=>send({{close:t.id}}))")
-        app.check(f"{REST} && state.tabs.length===5")
+        app.check(f"{REST} && state.tabs.length===7")
         app.js("send('split')")
         app.check(f"{REST} && state.panes.length===2 && !state.tabs.some(t=>state.panes.includes(t.id) && (t.asleep||t.loading))")
         app.js("window.pair=state.panes.slice()")
@@ -575,7 +591,8 @@ def no_address_is_shown_before_its_page(exe, base):
         app.close()
 
 
-TESTS = [no_address_is_shown_before_its_page, engine_forgets_visit_urls, legacy_temp_files_are_sealed, malformed_history_requires_consent,
+TESTS = [loaded_pin_survives_automatic_eviction, no_address_is_shown_before_its_page,
+         engine_forgets_visit_urls, legacy_temp_files_are_sealed, malformed_history_requires_consent,
          download_records_are_sealed,
          saved_rows_unload_remove_and_restart, a_pin_comes_home, a_damaged_session_starts_clean, damaged_settings_start_clean,
          a_second_start_hands_its_link_over, personal_can_be_cleared]

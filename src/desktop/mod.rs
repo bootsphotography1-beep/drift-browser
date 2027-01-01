@@ -23,6 +23,7 @@ mod icons;
 mod import;
 mod keyboard;
 mod locker;
+mod memory;
 #[cfg(target_os = "macos")]
 #[path = "macos_menu.rs"]
 mod menu;
@@ -1718,7 +1719,7 @@ impl Shell {
                     // state in sessionStorage. Never replay a live callback.
                     || (!p.detached && p.opener.is_some_and(|parent| self.pages.contains_key(&parent)))
                     || self.model.tab(**id).is_some_and(|tab| {
-                        Url::parse(&tab.url).is_ok_and(|url| address::sensitive(&url))
+                        tab.pinned || Url::parse(&tab.url).is_ok_and(|url| address::sensitive(&url))
                     })
                     || self.awaited(**id)
                     || self.popups.asks(**id)
@@ -3685,7 +3686,7 @@ fn new_shell(
         model,
         icons: icons::Icons::load(),
         sound: Sound::default(),
-        idle: Idle::new(Duration::from_secs(120), 2),
+        idle: Idle::new(Duration::from_secs(300), memory::hidden_limit()),
         placed: Vec::new(),
         asked: Vec::new(),
         prefs,
@@ -3809,7 +3810,9 @@ pub fn run() -> Result<()> {
         }
         if Instant::now() >= next {
             next = Instant::now() + TICK;
+            let limit = memory::hidden_limit();
             for shell in shells.values_mut() {
+                shell.idle.set_limit(limit);
                 shell.expire_passwords(None);
                 if shell
                     .palette

@@ -25,6 +25,11 @@ impl Idle {
         }
     }
 
+    /// Change capacity without resetting recency or waking discarded pages.
+    pub fn set_limit(&mut self, max_hidden: usize) {
+        self.max_hidden = max_hidden;
+    }
+
     /// Reconcile against a fresh host snapshot.
     ///
     /// * `live`      - ids of all webviews currently alive.
@@ -157,6 +162,27 @@ mod tests {
         assert!(idle
             .reconcile(start + Duration::from_secs(2), &[1], &[], &[1])
             .is_empty());
+    }
+
+    #[test]
+    fn tightening_the_budget_keeps_recent_pages_and_respects_protection() {
+        let start = Instant::now();
+        let mut idle = Idle::new(Duration::from_secs(300), 4);
+        let live = [1, 2, 3, 4, 5, 6];
+        let panes = [5, 6];
+        // 4 is pinned, 1 is revisited more recently than 2 or 3.
+        idle.reconcile(start, &live, &panes, &[4]);
+        idle.reconcile(start + Duration::from_secs(60), &live, &[1, 5, 6], &[4]);
+        let later = start + Duration::from_secs(121);
+        assert!(idle.reconcile(later, &live, &panes, &[4]).is_empty());
+        idle.set_limit(2);
+        assert_eq!(idle.reconcile(later, &live, &panes, &[4]), [2, 3]);
+        idle.set_limit(0);
+        assert_eq!(idle.reconcile(later, &[1, 4, 5, 6], &panes, &[4]), [1]);
+        idle.set_limit(4);
+        // A released pin is still subject to its original idle deadline.
+        let deadline = start + Duration::from_secs(300);
+        assert_eq!(idle.reconcile(deadline, &[4, 5, 6], &panes, &[]), [4]);
     }
 
     #[test]
