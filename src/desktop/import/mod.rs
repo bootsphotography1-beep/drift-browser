@@ -80,6 +80,7 @@ pub(super) struct Importer {
     profiles: Vec<Profile>,
     scanning: bool,
     busy: Option<u64>,
+    cancel: Option<floe::vault::Cancellation>,
 }
 
 #[derive(Default, Debug, Serialize)]
@@ -112,7 +113,7 @@ fn read(
     profile: Option<Profile>,
     file: Option<&Path>,
     store: &Store,
-    proof: Option<Verified>,
+    gesture: Option<floe::vault::Gesture>,
 ) -> Report {
     let mut report = Report::default();
     match source {
@@ -151,23 +152,26 @@ fn read(
                 .warnings
                 .push("No readable bookmarks found. Choose a bookmarks HTML export."),
         },
-        Source::Passwords => match file
-            .zip(proof)
-            .and_then(|(path, proof)| store.passwords(&proof, path).ok())
-        {
-            Some((saved, skipped)) => {
+        Source::Passwords => {
+            let mut invalid = false;
+            let result = file.zip(gesture).and_then(|(path, g)| {
+                g.import_csv(|| {
+                    let (batch, skipped) =
+                        Store::csv(path).map_err(|_| floe::vault::Error::Invalid)?;
+                    invalid = skipped;
+                    Ok(batch)
+                })
+                .ok()
+            });
+            if let Some((saved, skipped)) = result {
                 report.passwords = Some(saved);
-                if skipped {
-                    report.warnings.push(
-                        "Some rows were invalid or couldn’t be saved to the system credential store."
-                    );
+                if invalid || skipped != 0 {
+                    report.warnings.push("Skipped duplicate or invalid rows. Check the vault before removing the CSV.");
                 }
+            } else {
+                report.warnings.push("Import stopped. Set up the vault in Passwords & Cards, verify your identity and check the CSV.");
             }
-            None => report.warnings.push(
-                "Choose a CSV with URL, username and password columns. Check that your system \
-                 credential store is available.",
-            ),
-        },
+        }
     }
     report
 }
@@ -239,15 +243,12 @@ impl Shell {
         Ok(())
     }
 
-    pub(super) fn start_import(
-        &mut self,
-        id: u64,
-        source: Source,
-        proof: Option<Verified>,
-    ) -> Result<()> {
+    pub(super) fn start_import(&mut self, id: u64, source: Source) -> Result<()> {
         let ws = self.model.current();
         if self.importer.busy.is_some()
-            || (matches!(source, Source::Passwords) && proof.is_none())
+            || (matches!(source, Source::Passwords)
+                && (self.vault_url(ws.active).as_deref() != Some(SETTINGS)
+                    || !super::locker::exists(ws.profile)))
             || ws.id != id
             || self.importer.scanning
             || !(self.in_settings() || self.setup && matches!(source, Source::Browser { .. }))
@@ -275,17 +276,39 @@ impl Shell {
                 Some(path)
             }
         };
+        let gesture = if matches!(source, Source::Passwords) {
+            let Ok(gesture) = self.vault_gesture(ws.profile) else {
+                return Ok(self.chrome.evaluate_script("window.importFinished(null)")?);
+            };
+            self.importer.cancel = Some(gesture.cancellation());
+            Some(gesture)
+        } else {
+            None
+        };
         self.importer.busy = Some(id);
         let window = self.window.id();
         let tx = self.proxy.sender.clone();
         std::thread::spawn(move || {
-            let report = read(source, selected, file.as_deref(), &store, proof);
+            let report = read(source, selected, file.as_deref(), &store, gesture);
             let _ = tx.send_event((window, Event::Imported(id, report)));
         });
         Ok(())
     }
 
+    pub(super) fn expire_password_import(&mut self) {
+        let ws = self.model.current();
+        if self.importer.cancel.is_some()
+            && (self.importer.busy != Some(ws.id)
+                || self.vault_url(ws.active).as_deref() != Some(SETTINGS))
+        {
+            if let Some(cancel) = self.importer.cancel.take() {
+                cancel.cancel();
+            }
+        }
+    }
+
     pub(super) fn finish_import(&mut self, id: u64, mut report: Report) -> Result<()> {
+        self.importer.cancel = None;
         self.importer.busy = None;
         report.bookmarks = merge(&mut self.model, id, std::mem::take(&mut report.pins));
         if report.bookmarks > 0 {

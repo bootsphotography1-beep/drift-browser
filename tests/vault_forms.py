@@ -9,7 +9,8 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).parents[1]
-DETECT = (ROOT / "src/desktop/passwords/detect.js").read_text(encoding="utf8")
+# Form-behavior unit harness. Production transport is exercised separately.
+DETECT = """const wire = {seal:s=>s,receiver:(fill,pay,look)=>Object.assign(fill,{pay,look})};""" + (ROOT / "src/desktop/passwords/detect.js").read_text(encoding="utf8")
 AFTER = (ROOT / "src/desktop/locker/after.js").read_text(encoding="utf8").strip().removesuffix(";")
 SITE = "https://example.test/"
 LOGIN = """<form action="/in" onsubmit="event.preventDefault()"><input autocomplete=username>

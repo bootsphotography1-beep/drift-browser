@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 pub(super) const LIMIT: u64 = 16 * 1024 * 1024;
-const MAX_ROWS: usize = 4096;
+pub(super) const MAX_ROWS: usize = 10_000;
 const MAGIC: &[u8; 8] = b"FLOEVLT\x01";
 const VERSION: u8 = 1;
 const HEADER: usize = MAGIC.len() + 16 + 24;
@@ -150,6 +150,18 @@ impl Store {
             return Err(Error::Corrupt);
         }
         Ok(Self { id, rows, key })
+    }
+
+    pub fn rekey(&self, id: [u8; 16], key: Key, logins_only: bool) -> Result<Self> {
+        let mut rows = Vec::new();
+        for row in &self.rows {
+            if logins_only && row.card {
+                continue;
+            }
+            let origin = row.origin()?;
+            rows.push(row.with_entry(&self.key, |entry| Record::seal(&key, None, &origin, entry))?);
+        }
+        Ok(Self { id, key, rows })
     }
 
     pub fn seal(&self, scope: Scope) -> Result<Vec<u8>> {

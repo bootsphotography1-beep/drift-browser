@@ -48,10 +48,7 @@ pub fn login_redirect() {
     shell.launch().unwrap();
     let id = shell.model.current().active;
     let end = Instant::now() + Duration::from_secs(20);
-    let (tx, rx) = std::sync::mpsc::channel();
     let mut submitted = false;
-    let mut checking = false;
-    let mut updating = false;
     let mut passed = false;
     let mut loaded = None;
     events.run_return(|event, _, flow| {
@@ -77,74 +74,34 @@ pub fn login_redirect() {
         let Some(url) = loaded.as_deref() else { return };
         if !submitted && url == format!("{source}/login") {
             submitted = true;
-            let value = if updating { "fixture-updated" } else { "fixture-password" };
+            let value = "fixture-password";
             page.view
-                .evaluate_script(&format!(r#"
+                .evaluate_script(&format!(
+                    r#"
                 document.querySelector('[type=password]').focus();
                 document.execCommand('insertText', false, '{value}');
                 document.forms[0].requestSubmit();
-            "#))
+            "#
+                ))
                 .unwrap();
         }
         if !url.starts_with(&format!("{callback}/done?")) {
             return;
         }
-        let Some(palette) = shell.palette.as_ref().filter(|p| p.ready && p.shown) else {
-            return;
-        };
-        if !checking {
-            checking = true;
-            let tx = tx.clone();
-            palette
-                .view
-                .evaluate_script_with_callback(
-                    "[document.querySelector('.login-offer bdi')?.textContent,document.querySelector('#login-title')?.textContent]",
-                    move |site| {
-                        let _ = tx.send(site);
-                    },
-                )
-                .unwrap();
-        }
-        if let Ok(fields) = rx.try_recv() {
-            let title = if updating { "Update password?" } else { "Save password?" };
-            assert_eq!(serde_json::from_str::<serde_json::Value>(&fields).unwrap(), json!([source, title]));
-            let offer = shell.vault.prompt().unwrap();
-            assert_eq!(offer["user"], "alice");
-            assert_eq!(offer["save"], true);
-            assert!(!offer.to_string().contains("fixture-"));
-            shell
-                .password_action(passwords::Action::Save(
-                    offer["token"].as_str().unwrap().into(),
-                    "alice".into(),
-                ))
-                .unwrap();
-            let store = import::Store::for_profile(shell.model.current().profile).unwrap();
-            assert_eq!(store.accounts(None).unwrap(), [(source.clone(), "alice".into())]);
-            assert!(store.accounts(Some(&callback)).unwrap().is_empty());
-            if !updating {
-                updating = true;
-                submitted = false;
-                checking = false;
-                loaded = None;
-                shell.command(Command::Go(format!("{source}/login"))).unwrap();
-                return;
-            }
-            passed = true;
-            *flow = ControlFlow::Exit;
-        }
+        // This fixture is deliberately HTTP. Even an eligible loopback
+        // document must never receive a vault offer or a password.
+        assert!(!shell.vault.has_offer() && !shell.locker.floating());
+        passed = submitted;
+        *flow = ControlFlow::Exit;
     });
-    assert!(
-        passed,
-        "no actionable save offer after redirect (submitted={submitted}, checking={checking}, updating={updating})"
-    );
-    println!("PASS WKWebView login, two redirects, save and update on the submitting origin only");
+    assert!(passed, "the loopback redirects did not complete");
+    println!("PASS WKWebView rejected HTTP login after two redirects");
 }
 
 /// Sign-ins that ask for the name first and for the password later, driven by
 /// tests/sign_in_steps.py in a disposable home with a mock keyring.
 pub fn sign_in_steps() {
     const NAME: &str = "fixture-ada@yahoo.test";
-    const OTHER: &str = "fixture-bob@yahoo.test";
     const SECRET: &str = "fixture-secret";
     keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
     let args: Vec<String> = std::env::args().skip(2).collect();
@@ -247,20 +204,13 @@ pub fn sign_in_steps() {
         press(tour, next);
         titled(tour, "Password");
     };
-    let card = |tour: &mut Tour, seconds: f64| {
-        tour.run(seconds, |shell| {
-            shell.vault.has_offer() && shell.palette.as_ref().is_some_and(|p| p.ready && p.shown)
-        });
-        tour.shell.vault.prompt().unwrap_or_default()
-    };
     let password_step = |tour: &mut Tour| {
         tour.shell.hide_palette().unwrap();
         fill(tour, "[type=password]", SECRET);
         press(tour, next);
         titled(tour, "Complete");
-        let card = card(tour, 5.);
-        assert!(!card.to_string().contains(SECRET));
-        card
+        tour.run(0.3, |_| false);
+        !tour.shell.vault.has_offer() && !tour.shell.locker.floating()
     };
     for path in ["yahoo", "google"] {
         for keeps in ["field", "nothing"] {
@@ -275,122 +225,27 @@ pub fn sign_in_steps() {
                     json!(false),
                 );
             }
-            let card = password_step(&mut tour);
+            let denied = password_step(&mut tour);
             say(
                 &mut tour,
-                &format!("{path}: typed in step one, step two keeps {keeps}"),
-                json!([card["save"], card["user"]]),
-                json!([true, NAME]),
+                &format!("{path} HTTP {keeps} cannot offer a login"),
+                json!(denied),
+                json!(true),
             );
         }
     }
-    let text = format!("{site}/yahoo/password?keeps=text");
-    let nothing = format!("{site}/yahoo/password?keeps=nothing");
-    let elsewhere = format!("{other}/elsewhere");
-    go(&mut tour, text.clone(), "Password");
-    let shown = password_step(&mut tour);
-    say(
+    go(&mut tour, format!("{other}/elsewhere"), "Elsewhere");
+    go(
         &mut tour,
-        "yahoo: nothing typed, the account is only text",
-        json!([shown["save"], shown["user"]]),
-        json!([true, NAME]),
+        format!("{site}/yahoo/password?keeps=text"),
+        "Password",
     );
-    name_step(&mut tour, "/yahoo?keeps=nothing", NAME);
-    go(&mut tour, elsewhere.clone(), "Elsewhere");
-    go(&mut tour, nothing.clone(), "Password");
-    let shown = password_step(&mut tour);
+    let denied = password_step(&mut tour);
     say(
         &mut tour,
-        "forgotten after another site",
-        json!([shown["save"], shown["user"]]),
-        json!([true, ""]),
-    );
-    name_step(&mut tour, "/yahoo?keeps=nothing", NAME);
-    let old = tour.shell.model.current().active;
-    tour.shell.command(Command::New).unwrap();
-    tour.shell.command(Command::Close(old)).unwrap();
-    go(&mut tour, nothing, "Password");
-    let shown = password_step(&mut tour);
-    say(
-        &mut tour,
-        "forgotten with its tab",
-        json!([shown["save"], shown["user"]]),
-        json!([true, ""]),
-    );
-    // Two accounts, one of them after a correction in the card.
-    for (typed, saved) in [(NAME, NAME), ("fixture-typo", OTHER)] {
-        name_step(&mut tour, "/yahoo?keeps=nothing", typed);
-        let shown = password_step(&mut tour);
-        say(
-            &mut tour,
-            "an account to save",
-            shown["user"].clone(),
-            json!(typed),
-        );
-        if let Some(token) = shown["token"].as_str() {
-            tour.shell
-                .password_action(passwords::Action::Save(token.into(), saved.into()))
-                .unwrap();
-        }
-    }
-    let store = import::Store::for_profile(tour.shell.model.current().profile).unwrap();
-    let both = json!([[site, NAME], [site, OTHER]]);
-    say(
-        &mut tour,
-        "both are saved, one with its name corrected",
-        json!(store.accounts(None).unwrap()),
-        both,
-    );
-    go(&mut tour, elsewhere, "Elsewhere");
-    go(&mut tour, format!("{site}/yahoo?keeps=nothing"), "Name");
-    tour.shell.hide_palette().unwrap();
-    press(&mut tour, step_one);
-    let shown = card(&mut tour, 3.);
-    say(
-        &mut tour,
-        "later: the first step offers both names",
-        shown["users"].clone(),
-        json!([NAME, OTHER]),
-    );
-    if let Some(token) = shown["token"].as_str() {
-        tour.shell
-            .password_action(passwords::Action::Fill(token.into(), 1))
-            .unwrap();
-    }
-    let value = format!("document.querySelector('{step_one}').value");
-    let mut filled = String::new();
-    for _ in 0..5 {
-        filled = tour.script(&value);
-        if filled.len() > 2 {
-            break;
-        }
-        tour.run(0.2, |_| false);
-    }
-    say(
-        &mut tour,
-        "later: the chosen name is filled in",
-        serde_json::from_str(&filled).unwrap(),
-        json!(OTHER),
-    );
-    press(&mut tour, next);
-    titled(&mut tour, "Password");
-    press(&mut tour, "[type=password]");
-    let shown = card(&mut tour, 3.);
-    say(
-        &mut tour,
-        "later: the second step offers the login for that name",
-        shown["users"].clone(),
-        json!([OTHER]),
-    );
-    go(&mut tour, text, "Password");
-    tour.shell.hide_palette().unwrap();
-    press(&mut tour, "[type=password]");
-    let shown = card(&mut tour, 3.);
-    say(
-        &mut tour,
-        "later: a typed name goes before one in the page",
-        shown["users"].clone(),
-        json!([OTHER]),
+        "HTTP after a site change",
+        json!(denied),
+        json!(true),
     );
     println!("{passed} passed, {} failed", tour.failed);
     std::process::exit((tour.failed > 0).into());

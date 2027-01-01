@@ -6,7 +6,11 @@ mod data;
 mod detection;
 mod fill;
 mod pending;
+mod protection;
+mod transfer;
 pub use fill::{FillCompletion, FillPermit, Preparation};
+pub use protection::PromptFor;
+pub use transfer::ImportedLogin;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
@@ -70,6 +74,7 @@ pub struct Vault {
 pub struct Gesture {
     vault: Arc<Vault>,
     cancellation: Cancellation,
+    prompt: Option<protection::PromptFn>,
     #[cfg(windows)]
     hwnd: isize,
     epoch: u64,
@@ -78,11 +83,25 @@ pub struct Gesture {
 
 /// Keep this handle in chrome to revoke a single in-flight request.
 #[derive(Clone, Default)]
-pub struct Cancellation(Arc<AtomicBool>);
+pub struct Cancellation {
+    canceled: Arc<AtomicBool>,
+    owner: Option<(std::sync::Weak<Vault>, u64, Instant)>,
+}
 
 impl Cancellation {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.canceled.store(true, Ordering::Release);
+    }
+
+    /// Check again before consuming a worker result on the UI thread.
+    pub fn expired(&self) -> bool {
+        self.canceled.load(Ordering::Acquire)
+            || self.owner.as_ref().is_some_and(|(vault, epoch, start)| {
+                start.elapsed() >= AUTH_WINDOW
+                    || vault
+                        .upgrade()
+                        .is_none_or(|v| v.epoch.load(Ordering::Acquire) != *epoch)
+            })
     }
 }
 
@@ -148,6 +167,7 @@ impl Vault {
         Gesture {
             vault: self.clone(),
             cancellation: Cancellation::default(),
+            prompt: None,
             #[cfg(windows)]
             hwnd,
             epoch: self.epoch.load(Ordering::Acquire),
@@ -175,7 +195,7 @@ impl Vault {
     }
 
     fn read(&self) -> Result<Option<Vec<u8>>> {
-        match storage::read(&self.path, LIMIT) {
+        match storage::read(&self.path, LIMIT + protection::HEADER as u64) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(_) => Err(Error::Storage),
@@ -196,15 +216,23 @@ static PUBLISH: Mutex<()> = Mutex::new(());
 
 impl Gesture {
     pub fn cancellation(&self) -> Cancellation {
-        self.cancellation.clone()
+        Cancellation {
+            canceled: self.cancellation.canceled.clone(),
+            owner: Some((Arc::downgrade(&self.vault), self.epoch, self.started)),
+        }
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     fn wait_for_auth(&self, rx: std::sync::mpsc::Receiver<bool>) -> Result<()> {
+        self.wait_for_reply(rx)?.then_some(()).ok_or(Error::Denied)
+    }
+
+    fn wait_for_reply<T>(&self, rx: std::sync::mpsc::Receiver<T>) -> Result<T> {
         use std::sync::mpsc::RecvTimeoutError;
         loop {
             self.check(AUTH_WINDOW)?;
             match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(true) => return self.check(AUTH_WINDOW),
+                Ok(value) => return self.check(AUTH_WINDOW).map(|_| value),
                 Err(RecvTimeoutError::Timeout) => continue,
                 _ => return Err(Error::Denied),
             }
@@ -212,7 +240,7 @@ impl Gesture {
     }
 
     fn check(&self, timeout: Duration) -> Result<()> {
-        if self.cancellation.0.load(Ordering::Acquire)
+        if self.cancellation.canceled.load(Ordering::Acquire)
             || self.epoch != self.vault.epoch.load(Ordering::Acquire)
             || self.started.elapsed() >= timeout
         {
@@ -221,37 +249,95 @@ impl Gesture {
         Ok(())
     }
 
+    pub fn with_prompt(
+        mut self,
+        prompt: impl Fn(PromptFor) -> Result<zeroize::Zeroizing<String>> + Send + 'static,
+    ) -> Self {
+        self.prompt = Some(Box::new(prompt));
+        self
+    }
+
+    fn ask(&self, purpose: PromptFor) -> Result<zeroize::Zeroizing<String>> {
+        self.check(AUTH_WINDOW)?;
+        let answer = self.prompt.as_ref().ok_or(Error::Denied)?(purpose)?;
+        self.check(AUTH_WINDOW)?;
+        if answer.is_empty() || answer.len() > 4096 {
+            return Err(Error::Invalid);
+        }
+        Ok(answer)
+    }
+
     fn open(&self, reason: &str) -> Result<(Vec<u8>, Store)> {
+        self.open_with_device(reason)
+            .map(|(bytes, store, _)| (bytes, store))
+    }
+
+    fn open_with_device(&self, reason: &str) -> Result<(Vec<u8>, Store, Key)> {
         self.check(GESTURE_WINDOW)?;
         let bytes = self.vault.read()?.ok_or(Error::Unavailable)?;
-        let id = Store::key_id(&bytes)?;
+        let (header, payload) = protection::local(&bytes)?;
+        let id = Store::key_id(payload)?;
         self.check(GESTURE_WINDOW)?;
         let key = self
             .vault
             .keys
             .load(&self.vault.key_name(id), reason, self)?;
         self.check(AUTH_WINDOW)?;
-        let store = Store::open(&bytes, self.vault.scope, key)?;
+        let master = if header.is_empty() {
+            key.clone()
+        } else {
+            protection::derive(header, &self.ask(PromptFor::Unlock)?, Some(&key))?
+        };
+        let store = Store::open(payload, self.vault.scope, master)?;
         if self.vault.read()?.as_ref() != Some(&bytes) {
             return Err(Error::Stale);
         }
         self.check(AUTH_WINDOW)?;
-        Ok((bytes, store))
+        Ok((bytes, store, key))
     }
 
     fn publish(&self, before: Option<Vec<u8>>, store: Store) -> Result<()> {
-        let bytes = store.seal(self.vault.scope)?;
+        let header = protection::local(before.as_deref().unwrap_or_default())?
+            .0
+            .to_vec();
+        self.publish_with_header(before, store, header)
+    }
+
+    fn publish_with_header(
+        &self,
+        before: Option<Vec<u8>>,
+        store: Store,
+        mut bytes: Vec<u8>,
+    ) -> Result<()> {
+        bytes.extend(store.seal(self.vault.scope)?);
         drop(store);
         let _writer = PUBLISH.lock().map_err(|_| Error::Unavailable)?;
         if self.vault.read()? != before {
             return Err(Error::Stale);
         }
         self.check(AUTH_WINDOW)?;
-        storage::write_atomic(&self.vault.path, &bytes).map_err(|_| Error::Storage)
+        storage::write_atomic(&self.vault.path, &bytes).map_err(|_| Error::Storage)?;
+        if self.vault.read()?.as_ref() != Some(&bytes) {
+            return Err(Error::Storage);
+        }
+        Ok(())
     }
 
     /// Explicit opt-in only. A missing key never triggers provisioning.
     pub fn create(self) -> Result<()> {
+        self.initialize(None)
+    }
+
+    pub fn create_with_login(self, origin: &Origin, username: &str, password: &str) -> Result<()> {
+        let value = Entry::Login { username, password };
+        value.validate()?;
+        if !origin.eligible() {
+            return Err(Error::UnsafeSite);
+        }
+        self.initialize(Some((origin, value)))
+    }
+
+    fn initialize(self, first: Option<(&Origin, Entry<'_>)>) -> Result<()> {
         self.check(GESTURE_WINDOW)?;
         if self.vault.read()?.is_some() {
             return Err(Error::Conflict);
@@ -259,14 +345,17 @@ impl Gesture {
         let id = crypto::random()?;
         let name = self.vault.key_name(id);
         let key = self.vault.keys.create(&name, &self)?;
-        let result = self.publish(
-            None,
-            Store {
-                id,
-                rows: Vec::new(),
-                key,
-            },
-        );
+        let mut store = Store {
+            id,
+            rows: Vec::new(),
+            key,
+        };
+        let result = (|| {
+            if let Some((origin, value)) = first {
+                store.put(None, origin, value)?;
+            }
+            self.publish(None, store)
+        })();
         // Only discard if no write was even attempted. A sync failure
         // after atomic replacement must never strand the new vault.
         if matches!(

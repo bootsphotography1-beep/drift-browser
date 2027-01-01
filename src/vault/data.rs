@@ -58,7 +58,7 @@ impl Mask {
 pub(super) fn valid_name(name: &str) -> bool {
     use icu_properties::{props::DefaultIgnorableCodePoint, CodePointSetData};
     let invisible = CodePointSetData::new::<DefaultIgnorableCodePoint>();
-    name.len() <= 512
+    name.len() <= 1024
         && !name.trim().is_empty()
         && !name.chars().any(|c| {
             c.is_control() || invisible.contains(c) || matches!(c, '\u{2028}' | '\u{2029}')

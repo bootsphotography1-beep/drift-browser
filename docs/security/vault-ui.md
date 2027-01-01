@@ -9,8 +9,9 @@ How the sealed chrome and the host talk about the vault of
 | Data | Where it may be | For how long |
 | --- | --- | --- |
 | Site, username, card brand and last four digits | State of the surface that shows it | Until it is dismissed or locks |
-| A saved password or card number | One `vaultSecret` call into text nodes of the open detail panel, after a check | 30 seconds at most |
-| A value somebody types into an editor | That input, then one command | Until it is sent or the editor closes |
+| A saved password or card number | A native reveal dialog after a fresh check | 30 seconds at most |
+| Password or passphrase entered in Settings | Native masked dialog | For the operation |
+| Other editor input | That input, then one command | Until it is sent or the editor closes |
 | The password a page just submitted | Never. A fixed mask of eight dots stands for it | |
 | A card's security code | The one input that asks for it, then one command. Never stored | Until it is sent |
 
@@ -113,34 +114,31 @@ The menu under a field (`menu.js`):
 
     window.vaultScreen({phase: "none" | "locked" | "checking" | "open" | "failed", token,
       error, rows: [{index, site, name, user, eligible} | {index, site, name, brand, last4, eligible}]})
-    window.vaultSecret(token, index, {user, password} | {name, number, month, year})
-    window.vaultDone(token, "copied" | "saved" | "deleted" | "failed" | "canceled", error)
+    window.vaultDone(token, "shown" | "copied" | "saved" | "deleted" | "failed" | "canceled", error)
 
 Commands: `"open"` (the page is on screen and wants its phase), `"create"`,
-`"unlock"`, `"lock"`, `"stop"` (cancel the check that is on screen),
+`"passphrase"`, `"backup"`, `"restore"`, `"migrate"`, `"unlock"`, `"lock"`, `"stop"` (cancel the check that is on screen),
 `{stay: token}`, `{reveal: [token, index]}`, `{copy: [token, index, field]}`
 with `password`, `user`, `number` or `holder`, `{delete: [token, index]}`,
-`{addLogin: [token, site, user, password]}`,
+`{addLogin: [token, site, user]}`,
 `{addCard: [token, site, name, number, month, year]}`,
-`{editLogin: [token, index, user, password]}`,
+`{editLogin: [token, index, user]}`,
 `{editCard: [token, index, name, number, month, year]}`.
 
 An edit replaces the whole entry, because the vault never hands a stored value
 to an editor. After every change the host sends `vaultScreen` again with a new
-token, and then `vaultDone` with that one. A revealed value is only shown while the
-window has the keyboard. `stay` says that somebody is still using the list, at most every ten
+token, and then `vaultDone` with that one. A native reveal closes after 30 seconds at most. `stay` says that somebody is still using the list, at most every ten
 seconds. Thirty seconds without it lock the list, and five minutes always do.
 
 Errors are one of `denied`, `unavailable`, `invalid`, `unsafe`, `stale`,
 `conflict`, `corrupt`, `full` and `storage`, all from the core. The host adds
-`clipboard`, if the system did not take a copy, and `legacy`, if a login is added
-for a site whose logins are in the older store. No other detail reaches the chrome.
+`clipboard` if the system did not take a copy. Other details stay native.
 
 ## The host
 
-- It only acts where a vault exists, and somebody makes one in Settings. Until
-  then every site works with the older store as before. A site has one place for
-  its logins: one that has some in the older store goes on with that.
+- Setup or the first confirmed HTTPS save creates the vault. Earlier indexed
+  accounts move through [verified migration](vault-recovery.md). A form cannot
+  trigger authentication, read the index or authorize a move.
 - The page is told nothing about what is saved, and what detect.js reports about a
   form can only make the core refuse. The page never supplies the address that
   counts. It can forge every report, so none of them does more than bring up or
@@ -150,7 +148,7 @@ for a site whose logins are in the older store. No other detail reaches the chro
   another one for two seconds.
 - An answer is dropped if the tab, the space or the container is not the one that
   asked any more.
-- A submitted password is held in the core and wiped there. The question comes
+- With an existing vault a submitted password is held in the core and wiped there. The question comes
   only after the engine has seen the sign-in succeed: a 2xx answer, no password
   field on the page, and a changed session cookie that scripts cannot read, or for
   a changed password the words that say so. The cookies are compared through a
@@ -170,18 +168,19 @@ for a site whose logins are in the older store. No other detail reaches the chro
 - Review and accept are two checks, and so are the look at the matches and the
   fill itself. The core ties one check to one act.
 - It cannot be known before a check whether a login exists. So "Unlock to fill"
-  shows on every sign-in form, until a look has found nothing for that site, and
+  can appear again after an empty result, and
   a login that was typed by hand is asked about even if it is saved.
 - A sign-in that ends on another host, that sets no such cookie, or that never
   leaves its page on macOS brings no question.
 - A page can guess some things from the outside. It can tell that a menu lies over
   it, from the pointer that leaves or the focus that goes after a real press of the
-  down arrow. A menu that no longer comes up means that a look found nothing. It
+  down arrow. It
   can also see that floe looks for a password field after a sign-in, because that
   script shares its world. It learns no name, no number and no secret.
-- A secret copied within the last 60 seconds stays on the clipboard if floe quits.
+- Normal exit attempts to clear the copy. A crash or a busy clipboard can prevent cleanup.
 - Card fields inside a frame of a payment provider are not filled.
 - Cards have no name of their own in the core. They show the brand and four digits.
-- Values that are revealed or typed in Settings pass through the chrome process.
-  Its strings cannot be wiped, only dropped.
+- Login passwords and passphrases stay out of Settings scripts. Encrypted form
+  messages reduce exposure across IPC. The renderer, page and authorized
+  extensions can still see an intentional fill. JS strings cannot be wiped.
 - A deleted container leaves its key in the system's store. It opens nothing.

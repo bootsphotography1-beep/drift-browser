@@ -64,13 +64,16 @@ fn only_known_actions_are_understood() {
         read(r#"{"spot":["t",[1,2,3,4,5]]}"#),
         Ok(Action::Spot(..))
     ));
-    match read(r#"{"addLogin":["t","https://a.example","u","p"]}"#) {
-        Ok(Action::AddLogin(_, _, user, password)) => {
-            assert_eq!((user.as_str(), password.as_str()), ("u", "p"));
-        }
-        _ => panic!("a login to add"),
+    assert!(matches!(
+        read(r#"{"addLogin":["t","https://a.example","u"]}"#),
+        Ok(Action::AddLogin(..))
+    ));
+    for what in ["passphrase", "backup", "restore", "migrate"] {
+        assert!(read(&format!("\"{what}\"")).is_ok());
     }
     for wrong in [
+        r#"{"addLogin":["t","https://a.example","u","p"]}"#,
+        r#"{"editLogin":["t",0,"u","p"]}"#,
         r#""reveal""#,
         r#"{"fill":["t",-1]}"#,
         r#"{"fill":["t","0"]}"#,
@@ -92,9 +95,8 @@ fn a_call_can_only_reach_its_own_document() {
             r#"window===top && location.origin==="{SITE}" ? (window["{KEY}"]?.look() ?? null) : null"#
         )
     );
-    let script = call(SITE, KEY, "", &quoted("</script>\"\u{2028}'"));
-    assert!(script.contains(r#"?.("</script>\""#));
-    assert!(script.contains("?.(")); // the function itself, without a name to look up
+    let script = call(SITE, KEY, "", "'bm9uY2U=','Ym94'");
+    assert!(script.contains("?.('bm9uY2U=','Ym94')"));
     assert_eq!(document(KEY), document(KEY));
     assert_ne!(
         document(KEY),
@@ -168,11 +170,11 @@ fn a_picture_of_the_page_stays_in_place_while_the_menu_grows() {
 }
 
 #[test]
-fn a_secret_script_quotes_whatever_is_in_it() {
-    for text in ["a\"b", "\\", "\n", "</script>", "é", "'); alert(1); ('"] {
-        let quoted = quoted(text);
-        assert_eq!(serde_json::from_str::<String>(&quoted).unwrap(), text);
-    }
+fn a_username_step_never_sends_a_password_to_the_renderer() {
+    let marker = "synthetic-form-secret";
+    let args = login_fields(true, "alice", marker, 7);
+    assert_eq!(json!(args), json!(["alice", null, 7]));
+    assert!(login_fields(false, "alice", marker, 7).1 == Some(marker));
 }
 
 fn submitted(vault: &Vault, scope: Scope, current: Option<&str>, new: Option<&str>) -> Watch {

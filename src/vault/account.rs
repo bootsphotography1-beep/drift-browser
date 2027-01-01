@@ -16,7 +16,7 @@ pub(super) fn needs_password(status: Consent) -> bool {
     // Never override a cancellation, policy restriction or unexpected error.
     matches!(
         status,
-        Consent::DeviceNotPresent | Consent::NotConfiguredForUser | Consent::RetriesExhausted
+        Consent::DeviceNotPresent | Consent::NotConfiguredForUser
     )
 }
 
@@ -118,15 +118,12 @@ fn same_user(token: HANDLE) -> bool {
 }
 
 #[test]
-fn fallback_requires_unavailable_or_exhausted_hello() {
-    for status in [
-        Consent::DeviceNotPresent,
-        Consent::NotConfiguredForUser,
-        Consent::RetriesExhausted,
-    ] {
+fn fallback_requires_missing_hello() {
+    for status in [Consent::DeviceNotPresent, Consent::NotConfiguredForUser] {
         assert!(needs_password(status));
     }
     for status in [
+        Consent::RetriesExhausted,
         Consent::Canceled,
         Consent::DisabledByPolicy,
         Consent::DeviceBusy,

@@ -8,7 +8,7 @@
     encode = JSON.stringify, set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set,
     key = "_floe_" + crypto.randomUUID(),
     send = (kind, username = "", password = "", hint = "", more) =>
-      post("__FLOE_FORM__:" + encode([site, key, kind, username, password, ...(hint || more ? [hint] : []), ...(more ? [more] : [])]));
+      post("__FLOE_FORM__:" + wire.seal(encode([site, key, kind, username, password, ...(hint || more ? [hint] : []), ...(more ? [more] : [])])));
   const edited = new WeakSet();
   let target, last, filled, typed, told;
   const token = n => n.autocomplete.toLowerCase().split(/\s+/),
@@ -242,8 +242,8 @@
     const node = target, group = fields(node);
     target = null;
     // A first step gets a name, and a password never goes without its field.
-    if (password === undefined || !group) {
-      if (password !== undefined && form === undefined || group || !first(node)) return false;
+    if (password == null || !group) {
+      if (password != null || group || !first(node)) return false;
       write(node, username);
       return node.value === username;
     }
@@ -287,9 +287,7 @@
   }
   // Nothing here says what is in a field. The host asks it right before a fill.
   const look = () => target?.isConnected ? about(target) : null;
-  Object.defineProperty(fill, "pay", { value: pay });
-  Object.defineProperty(fill, "look", { value: look });
-  Object.defineProperty(window, key, { value: fill });
+  Object.defineProperty(window, key, { value: wire.receiver(fill, pay, look, site, key) });
   addEventListener("pagehide", () => { target = null; });
   addEventListener("pointerdown", e => {
     if (e.isTrusted && e.target !== typed) note();

@@ -18,6 +18,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+type CsvRows = Vec<(Login, Zeroizing<String>)>;
+
 pub(in crate::desktop) struct Store {
     pub(super) path: PathBuf,
     vault: Box<dyn Vault>,
@@ -121,6 +123,7 @@ impl Store {
         Ok(links)
     }
 
+    #[cfg(test)]
     pub fn accounts(&self, origin: Option<&str>) -> Result<Vec<(String, String)>> {
         let _guard = self.lock.lock().unwrap();
         if !database::logins(&self.path).try_exists()? {
@@ -149,6 +152,7 @@ impl Store {
             )?)
     }
 
+    #[cfg(test)]
     pub fn read_login(
         &self,
         proof: &Verified,
@@ -158,10 +162,12 @@ impl Store {
         self.journal()?.read(proof, origin, user)
     }
 
+    #[cfg(test)]
     pub fn save_login(&self, origin: &str, user: &str, password: &str) -> Result<()> {
         self.journal()?.save(origin, user, password)
     }
 
+    #[cfg(test)]
     pub fn edit_login(
         &self,
         proof: &Verified,
@@ -173,15 +179,59 @@ impl Store {
         self.journal()?.edit(proof, origin, user, name, password)
     }
 
+    #[cfg(test)]
     pub fn delete_login(&self, _: &Verified, origin: &str, user: &str) -> Result<()> {
         self.journal()?.delete(origin, user)
     }
 
+    #[cfg(test)]
     pub fn recover_logins(&self, proof: &Verified) -> Result<()> {
         self.journal()?.recover(proof)
     }
 
+    pub fn migration_batch(&self, proof: &Verified) -> Result<Vec<floe::vault::ImportedLogin>> {
+        self.journal()?.batch(proof)
+    }
+
+    pub fn retire_migrated(
+        &self,
+        proof: &Verified,
+        logins: &[floe::vault::ImportedLogin],
+    ) -> Result<()> {
+        self.journal()?.retire_batch(proof, logins)
+    }
+
+    // Reproduce the earlier journal's behavior in isolated recovery fixtures.
+    #[cfg(test)]
     pub(super) fn passwords(&self, proof: &Verified, path: &Path) -> Result<(usize, bool)> {
+        let (mut entries, skipped) = Self::parse_csv(path)?;
+        let mut index = self.journal()?;
+        index.recover(proof)?;
+        let mut batch = Vec::new();
+        for (login, password) in entries.drain(..) {
+            if !index.contains(proof, &login.origin, &login.user)? {
+                batch.push((login, password));
+            }
+        }
+        let saved = index.write_batch(&batch)?;
+        Ok((saved, skipped || saved != batch.len()))
+    }
+
+    pub fn csv(path: &Path) -> Result<(Vec<floe::vault::ImportedLogin>, bool)> {
+        let (rows, skipped) = Self::parse_csv(path)?;
+        Ok((
+            rows.into_iter()
+                .map(|(login, password)| floe::vault::ImportedLogin {
+                    site: login.origin,
+                    user: Zeroizing::new(login.user),
+                    password,
+                })
+                .collect(),
+            skipped,
+        ))
+    }
+
+    fn parse_csv(path: &Path) -> Result<(CsvRows, bool)> {
         let bytes = zeroize::Zeroizing::new(read_bounded(path, MAX_CSV_BYTES)?);
         let mut csv = csv::Reader::from_reader(io::Cursor::new(bytes.as_slice()));
         let headers = csv.headers()?;
@@ -192,8 +242,6 @@ impl Store {
                 .ok_or("Missing column")
         };
         let (site, user, secret) = (column("url")?, column("username")?, column("password")?);
-        let mut index = self.journal()?;
-        index.recover(proof)?;
         let mut batch = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut skipped = false;
@@ -232,9 +280,8 @@ impl Store {
                 skipped = true;
                 continue;
             }
-            if !seen.insert((origin.clone(), username.to_owned()))
-                || index.contains(proof, &origin, username)?
-            {
+            if !seen.insert((origin.clone(), username.to_owned())) {
+                skipped = true;
                 continue;
             }
             batch.push((
@@ -242,8 +289,7 @@ impl Store {
                 Zeroizing::new(password.to_owned()),
             ));
         }
-        let saved = index.write_batch(&batch)?;
-        Ok((saved, skipped || saved != batch.len()))
+        Ok((batch, skipped))
     }
 
     pub fn has_logins(&self) -> Result<bool> {

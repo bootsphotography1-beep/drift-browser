@@ -1,4 +1,6 @@
 use super::*;
+#[path = "transfer_tests.rs"]
+mod transfer_tests;
 use std::{
     fs,
     sync::atomic::{AtomicBool, AtomicUsize},

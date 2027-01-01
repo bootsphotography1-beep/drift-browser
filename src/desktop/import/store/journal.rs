@@ -34,7 +34,10 @@ impl Login {
 }
 
 pub(super) trait Vault: Send + Sync {
-    fn write(&self, login: &Login, password: &str) -> Result<()>;
+    #[cfg(test)]
+    fn write(&self, _login: &Login, _password: &str) -> Result<()> {
+        Err("Test fixture must supply an isolated credential store".into())
+    }
     fn read(&self, proof: &Verified, login: &Login) -> Result<Option<Zeroizing<String>>>;
     fn delete(&self, login: &Login) -> Result<()>;
 }
@@ -53,14 +56,15 @@ impl Native {
 }
 
 impl Vault for Native {
-    fn write(&self, login: &Login, password: &str) -> Result<()> {
-        floe::profile::vault::store_password(&self.entry(login)?, password)?;
-        Ok(())
-    }
     fn read(&self, _: &Verified, login: &Login) -> Result<Option<Zeroizing<String>>> {
         match self.entry(login)?.get_password() {
             Ok(secret) => Ok(Some(Zeroizing::new(secret))),
             Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring::Error::BadEncoding(mut bytes)) => {
+                // Keep this source indexed. Never propagate an error holding its bytes.
+                zeroize::Zeroize::zeroize(&mut bytes);
+                Ok(None)
+            }
             Err(e) => Err(e.into()),
         }
     }
@@ -193,6 +197,7 @@ impl Journal<'_> {
         self.finish(self.operations("retire")?)
     }
 
+    #[cfg(test)]
     pub fn contains(&self, proof: &Verified, origin: &str, user: &str) -> Result<bool> {
         let Some(current) = self.current(origin, user)? else {
             return Ok(false);
@@ -200,6 +205,7 @@ impl Journal<'_> {
         Ok(self.store.vault.read(proof, &current)?.is_some())
     }
 
+    #[cfg(test)]
     pub fn read(
         &mut self,
         proof: &Verified,
@@ -220,6 +226,7 @@ impl Journal<'_> {
         Ok(password)
     }
 
+    #[cfg(test)]
     pub fn save(&mut self, origin: &str, user: &str, password: &str) -> Result<()> {
         if self.write_batch(&[(
             Login::fresh(origin, user),
@@ -231,6 +238,7 @@ impl Journal<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn edit(
         &mut self,
         proof: &Verified,
@@ -275,6 +283,7 @@ impl Journal<'_> {
         self.finish(vec![old])
     }
 
+    #[cfg(test)]
     pub fn stage(&mut self, entries: &[(Login, Zeroizing<String>)]) -> Result<()> {
         for (login, _) in entries {
             // Never overwrite an unfinished intent for the same account.
@@ -286,6 +295,7 @@ impl Journal<'_> {
         self.publish()
     }
 
+    #[cfg(test)]
     pub fn write_batch(&mut self, entries: &[(Login, Zeroizing<String>)]) -> Result<usize> {
         if entries.is_empty() {
             return Ok(0);
@@ -306,6 +316,7 @@ impl Journal<'_> {
         Ok(saved)
     }
 
+    #[cfg(test)]
     pub fn delete(&mut self, origin: &str, user: &str) -> Result<()> {
         if let Some(current) = self.current(origin, user)? {
             self.retire(&current)?;
@@ -313,6 +324,60 @@ impl Journal<'_> {
             self.finish(vec![current])?;
         }
         Ok(())
+    }
+
+    pub fn batch(&mut self, proof: &Verified) -> Result<Vec<floe::vault::ImportedLogin>> {
+        self.recover(proof)?;
+        let mut query = self
+            .db
+            .prepare("SELECT origin,username,credential FROM accounts ORDER BY origin,username")?;
+        let rows = query.query_map([], Login::row)?;
+        let mut batch = Vec::new();
+        for row in rows {
+            let login = row?;
+            let Some(password) = self.store.vault.read(proof, &login)? else {
+                continue;
+            };
+            batch.push(floe::vault::ImportedLogin {
+                site: login.origin,
+                user: Zeroizing::new(login.user),
+                password,
+            });
+        }
+        Ok(batch)
+    }
+
+    pub fn retire_batch(
+        &mut self,
+        proof: &Verified,
+        expected: &[floe::vault::ImportedLogin],
+    ) -> Result<()> {
+        let current = self.batch(proof)?;
+        let by_name: std::collections::HashMap<_, _> = current
+            .iter()
+            .map(|row| {
+                (
+                    (row.site.as_str(), row.user.as_str()),
+                    row.password.as_str(),
+                )
+            })
+            .collect();
+        for row in expected {
+            if by_name
+                .get(&(row.site.as_str(), row.user.as_str()))
+                .copied()
+                != Some(row.password.as_str())
+            {
+                return Err("Earlier logins changed".into());
+            }
+            let login = self
+                .current(&row.site, &row.user)?
+                .ok_or("Missing earlier login")?;
+            self.retire(&login)?;
+        }
+        // Only verified matches enter the existing durable deletion journal.
+        self.publish()?;
+        self.finish(self.operations("retire")?)
     }
 
     pub fn delete_all(&mut self, proof: &Verified) -> Result<()> {

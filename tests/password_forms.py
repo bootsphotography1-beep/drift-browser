@@ -6,7 +6,8 @@ import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-DETECT = Path("src/desktop/passwords/detect.js").read_text(encoding="utf8")
+# Form-behavior unit harness. Production transport is exercised separately.
+DETECT = """const wire = {seal:s=>s,receiver:(fill,pay,look)=>Object.assign(fill,{pay,look})};""" + Path("src/desktop/passwords/detect.js").read_text(encoding="utf8")
 FORM = """<form onsubmit="event.preventDefault()"><input autocomplete=username>
 <input type=password autocomplete=current-password><button>Log in</button></form>"""
 SITE = "https://example.test/"
@@ -228,31 +229,22 @@ def chrome(browser):
     page.set_content(html.replace("<body>", "<body class=palette>"))
     assert not errors, errors
     assert page.evaluate("calls.includes('showPalette')")
-    for save in (False, True):
-        page.evaluate("""save => window.render({active:1,current:1, prefs:{theme:"gunjo"},
-            login:{save,site:"https://example.test",token:"nonce",user:"alice",users:["alice"]}})""", save)
-        control = page.locator(".verify" if save else ".login-choices button")
-        if save:
-            assert control.inner_text() == "Update password"
-            assert page.get_by_label("Username", exact=True).input_value() == "alice"
-            assert page.get_by_role("img", name="Masked password").inner_text() == "\u2022" * 8
-            page.evaluate("window.dispatchEvent(new Event('blur'))")
-            page.wait_for_timeout(350)
-            assert not page.evaluate("calls.includes('dismiss')")
-            assert page.locator(".login-offer").evaluate("n => n.scrollHeight <= n.clientHeight")
-            assert page.locator("#login-title").inner_text() == "Update password?"
-        if save:
-            # A name that floe found is a suggestion, and can be corrected.
-            field = page.get_by_label("Username", exact=True)
-            field.fill("bob")
-            assert control.inner_text() == "Save password"
-            field.fill("alice")
-            assert control.inner_text() == "Update password"
-        control.click()
-        page.wait_for_function("calls.some(c => c.password)")
-        assert page.evaluate("calls.find(c => c.password).password") == (
-            {"save": ["nonce", "alice"]} if save else {"fill": ["nonce", 0]})
-        page.evaluate("calls.length = 0")
+    page.evaluate("""window.render({active:1,current:1, prefs:{theme:"gunjo"},
+        login:{save:true,site:"https://example.test",token:"nonce",user:"alice"}})""")
+    control = page.locator(".verify")
+    assert control.inner_text() == "Save password"
+    assert page.get_by_label("Username", exact=True).input_value() == "alice"
+    assert page.get_by_role("img", name="Masked password").inner_text() == "\u2022" * 8
+    page.evaluate("window.dispatchEvent(new Event('blur'))")
+    page.wait_for_timeout(350)
+    assert not page.evaluate("calls.includes('dismiss')")
+    assert page.locator(".login-offer").evaluate("n => n.scrollHeight <= n.clientHeight")
+    assert not page.locator(".login-choices").count()
+    page.get_by_label("Username", exact=True).fill("bob")
+    control.click()
+    page.wait_for_function("calls.some(c => c.password)")
+    assert page.evaluate("calls.find(c => c.password).password") == {"save": ["nonce", "bob"]}
+    page.evaluate("calls.length = 0")
     page.evaluate("""window.render({active:1,current:1,prefs:{theme:"gunjo"},
         login:{save:true,site:"https://example.test",token:"nonce",user:"",users:[]}})""")
     assert page.locator(".verify").is_disabled()
@@ -261,62 +253,16 @@ def chrome(browser):
     page.locator(".verify").click()
     page.wait_for_function("calls.some(c => c.password)")
     assert page.evaluate("calls.find(c => c.password).password") == {"save": ["nonce", "alice@example.test"]}
-    page.evaluate("""calls.length = 0; window.render({active:1,current:1,prefs:{theme:"gunjo"},
-        login:{save:false,name:true,site:"https://example.test",token:"nonce",user:"",users:["alice"]}})""")
-    assert page.locator("#login-title").inner_text() == "Choose an account"
-    page.locator(".login-choices button").click()
-    page.wait_for_function("calls.some(c => c.password)")
-    assert page.evaluate("calls.find(c => c.password).password") == {"fill": ["nonce", 0]}
     page.set_viewport_size({"width": 900, "height": 700})
     page.evaluate("""() => {
         document.body.className = "";
         document.body.replaceChildren(settings);
         settingsPart("passwords");
     }""")
-    page.locator(".login-manager button").first.click()
-    assert page.evaluate("calls.some(c => c.password === 'unlock')")
-    page.evaluate("""savedLogins(1,1,'session',[['https://example.test','<b>alice</b>']])""")
-    assert page.locator(".login-list b").count() == 0
-    assert page.locator(".login-list output").inner_text() != "visible"
-    page.locator(".login-tools button").first.click()
-    assert page.evaluate("calls.some(c => c.password?.reveal?.[0] === 'session')")
-    page.evaluate("revealLogin('session',0,'visible')")
-    assert page.locator(".login-list output").inner_text() == "visible"
-    page.evaluate("window.dispatchEvent(new Event('blur'))")
-    assert page.locator(".login-list output").inner_text() != "visible"
-    page.evaluate("revealLogin('session',0,'visible')")
-    page.get_by_role("button", name="Edit", exact=True).click()
-    assert page.locator(".login-list output").inner_text() != "visible"
-    replacement = page.get_by_label("New password", exact=True)
-    assert replacement.input_value() == "" and replacement.get_attribute("type") == "password"
-    save = page.get_by_role("button", name="Save changes")
-    assert save.is_disabled()
-    page.get_by_label("Username", exact=True).fill("renamed")
-    replacement.fill("fixture-new")
-    save.click()
-    assert page.evaluate("calls.at(-1).password.edit") == ["session", 0, "renamed", "fixture-new"]
-    assert not replacement.count()
-    page.get_by_role("button", name="Edit", exact=True).click()
-    replacement.fill("fixture-abandoned")
-    page.get_by_role("button", name="Cancel", exact=True).click()
-    assert not replacement.count()
-    page.get_by_role("button", name="Delete", exact=True).click()
-    assert not page.evaluate("calls.some(c => c.password?.delete)")
-    # Clicking Edit must cancel a pending deletion without moving the
-    # button out from under the pointer between mouse down and mouse up.
-    page.get_by_role("button", name="Edit", exact=True).click()
-    replacement.fill("fixture-abandoned")
-    page.evaluate("window.dispatchEvent(new Event('blur'))")
-    assert not replacement.count()
-    page.get_by_role("button", name="Delete", exact=True).click()
-    page.get_by_role("button", name="Confirm delete", exact=True).click()
-    assert page.evaluate("calls.at(-1).password.delete") == ["session", 0]
-    page.locator(".login-manager input").fill("none")
-    assert page.locator(".login-list output").count() == 0
-    page.evaluate("lockPasswords()")
-    page.evaluate("revealLogin('session',0,'stale')")
-    assert not page.locator(".login-list output").count()
-    assert not page.locator(".login-manager input").is_visible()
+    assert not page.locator(".login-manager").count()
+    assert page.evaluate("typeof window.revealLogin") == "undefined"
+    assert page.evaluate("typeof window.savedLogins") == "undefined"
+    assert page.locator(".vault-screen").count() == 1
     assert not errors, errors
     page.close()
 

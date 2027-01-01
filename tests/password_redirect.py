@@ -86,32 +86,19 @@ def windows(root):
         palette = floating(app)
         login(app, source)
         with palette:
-            app.check("!!document.querySelector('.login-offer') && !document.hidden")
-            app.check("!document.querySelector('.login-offer').getAnimations().length")
-            assert app.js("document.querySelector('#login-title').innerText") == "Save password?"
-            assert app.js("document.querySelector('.login-offer bdi').textContent") == source
-            assert app.js("document.querySelector('.login-fields input').value") == "alice"
-            assert app.js("!JSON.stringify(state.login).includes('fixture-password')")
-            Hand(app).click("document.querySelector('.login-offer footer button')")
-        # Never must have been applied to the submitting site. The hidden
-        # palette keeps its old DOM, so check for a fresh offer by its token.
-        with palette:
-            token = app.js("state.login.token")
-        wait_for(lambda: any((root / "floe").glob("*.logins")))
-        login(app, source)
-        with palette:
-            assert app.js("state.login?.token") == token
-        login(app, callback)
-        with palette:
-            app.check("state.login?.token !== " + json.dumps(token))
-            assert app.js("document.querySelector('.login-offer bdi').textContent") == callback
+            assert app.js("!(typeof state === 'object' && (state?.login || state?.vault))")
+        view = Beside(app, lambda p: p["url"].startswith(callback + "/done"))
+        with view as page:
+            assert page.js("document.querySelector('[type=password]').value === ''")
+        view.close()
+        assert not list((root / "floe").glob("vault-*.bin"))
         palette.close()
         app.close()
         assert not any("fixture-password" in s or "fixture-callback" in s for s in app.lines)
     finally:
         app.cleanup()
         cleanup_key(root)
-    print("PASS WebView2 login, two redirects, save prompt origin, Never and diagnostics")
+    print("PASS WebView2 HTTP login and two redirects, no vault offer, fill or secret in diagnostics")
 
 
 def mac(root):

@@ -111,15 +111,13 @@ encrypted copies under their original names so they remain recoverable
 without replacing newer settings or tabs. This cannot erase earlier disk
 blocks, snapshots or backups.
 
-Saved **passwords themselves** and your current Canvas token are not in
-those files. They live in separate entries in the system credential store.
-Confirming a new or updated login grants no read capability; each import,
-password fill, manager unlock, reveal, copy and deletion asks your device to
-verify you again. Filling in only a saved username, on a page that asks for it
-before the password, does not. floe remembers a username you type on such a
-page in memory for up to five minutes, for that tab and site only. It never
-writes it down unless you save the login.
-<!-- Sources: docs/architecture.md:264-268; crypto-proof.md security statement. -->
+**Saved passwords** live in a separate encrypted vault for each container.
+The OS credential store holds its random device key. Your Canvas token
+remains separate. Device verification is required for each use. Set a vault
+passphrase to require a second factor even if another program can read the
+Windows device key. A typed name can be remembered in memory for up to five
+minutes for that tab and site. See [migration, encrypted backups and
+recovery](security/vault-recovery.md).
 
 What stays visible even with the files sealed: filenames, file sizes,
 timestamps, the profile lookup UUID, and opaque container identifiers.
@@ -189,12 +187,10 @@ profile:
   other browsers' data, old Drift preferences, the clipboard, OS snapshots
   and backups.
   <!-- Sources: docs/architecture.md:32; README.md:19,72. -->
-- **Site and username labels on older saved logins.** New vault entries use
-  random identifiers, but older entries can still show the site and
-  username in the system credential store until that login is used or
-  updated, when floe moves it to an opaque identifier.
-  <!-- Sources: README.md:72; docs/architecture.md:266;
-       crypto-proof.md security statement. -->
+- **Earlier logins.** Old system entries can still expose names and passwords
+  until you choose **Move earlier logins**. A verified encrypted copy precedes
+  retirement. Missing, conflicting or incompatible entries stay indexed for
+  recovery. Earlier backups or roaming copies cannot be recalled.
 - **Credentials with no login index.** A saved password from before the
   encrypted index existed, with no index or operation record, cannot be
   safely attributed to a profile. floe does not enumerate, adopt or delete

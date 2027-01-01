@@ -83,7 +83,18 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn stage(parent: &Path, bytes: &[u8]) -> io::Result<tempfile::NamedTempFile> {
+/// Backups must never replace another backup, a profile file or a link.
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    stage(parent, bytes)?
+        .persist_noclobber(path)
+        .map_err(|e| e.error)?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+pub(crate) fn stage(parent: &Path, bytes: &[u8]) -> io::Result<tempfile::NamedTempFile> {
     directory(parent)?;
     let mut tmp = tempfile::Builder::new()
         .prefix(".floe-")

@@ -6298,3 +6298,11 @@ freely, subject to the following restrictions:
 ~~~~
 
 </details>
+
+## TweetNaCl.js
+
+The browser form transport includes the unmodified public domain
+[nacl-fast.min.js](https://www.npmjs.com/package/tweetnacl/v/1.0.3) from
+tweetnacl 1.0.3. The npm archive SHA-512 integrity value is
+`6rt+RN7aOi1nGMyC4Xa5DdYiukl2UWCbcJft7YhxReBGQD7OAM8Pbxw6YMo4r2diNEA8FEmu32YOn9rhaiE5yw==`.
+See the [Unlicense](https://unlicense.org/).
