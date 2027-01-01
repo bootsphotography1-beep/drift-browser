@@ -15,18 +15,20 @@ function glyph(name) {
 }
 const mediaNight = matchMedia("(prefers-color-scheme: dark)");
 const isNight = () => prefs.appearance === "dark" || (prefs.appearance !== "light" && mediaNight.matches);
-let edge;
-function appearance() {
-  root.style.colorScheme = isNight() ? "dark" : "light";
-  root.toggleAttribute("data-night",isNight());
+let edge, lastNight;
+function appearance(skipTint = false) {
+  const night = isNight();
+  root.style.colorScheme = night ? "dark" : "light";
+  root.toggleAttribute("data-night", night);
   tour.light();
-  if (floating) return;
-  sky.tint();
-  const paper = THEMES[prefs.theme][isNight() ? "dark" : "light"].canvas;
+  if (floating) { lastNight = night; return; }
+  if (!skipTint || lastNight !== night) sky.tint();
+  lastNight = night;
+  const paper = THEMES[prefs.theme][night ? "dark" : "light"].canvas;
   if (paper !== edge) send({ edge: parseInt((edge = paper).slice(1), 16) });
   if (state && !floating && started) drawLater();
 }
-mediaNight.addEventListener("change",appearance);
+mediaNight.addEventListener("change", () => appearance());
 function text(tag, value) {
   const node = document.createElement(tag);
   node.textContent = value;
@@ -808,7 +810,8 @@ window.render = (next) => {
   if (state.setup) prefs.onboarded = false;
   root.dataset.theme = prefs.theme;
   root.dataset.font = prefs.font;
-  appearance();
+  const themeChanged = !prev || prev.prefs.theme !== prefs.theme || prev.prefs.appearance !== prefs.appearance;
+  appearance(!themeChanged && !floating);
   document.body.classList.toggle("mac", state.mac);
   if (floating) {
     commandIndex = null;
