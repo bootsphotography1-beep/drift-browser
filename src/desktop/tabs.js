@@ -370,10 +370,11 @@ function makeCell(id) {
   c.sk = el('<i class="sk line" aria-hidden="true"></i>');
   c.sk.style.width = 34 + ((id * 37) % 32) + "%";
   c.select.append(c.mark, c.label, c.sk, c.zz);
-  c.remove = button("", () => send({ removeSaved: id }));
+  c.remove = button("", () => send({ removePin: id }));
   c.remove.append(glyph("trash-2"));
   c.remove.className = "act remove";
-  c.close = button("", () => send({ close: id }));
+  // A pin that is closed here is gone from the list, too. Undo brings it back.
+  c.close = button("", () => send(c.pinned ? { removePin: id } : { close: id }));
   // Closing a background pin mustn't take the cursor out of New Tab search.
   c.close.onmousedown = e => {
     if (e.button === 0 && id !== state.active && document.activeElement.matches(".start input")) e.preventDefault();
@@ -381,7 +382,8 @@ function makeCell(id) {
   c.close.append(glyph("close"));
   c.close.className = "act close";
   c.select.onauxclick = (e) => {
-    if (e.button === 1 && !c.close.hidden) c.close.click();
+    // The middle button only unloads a pin, like the shortcut.
+    if (e.button === 1 && !c.close.hidden) send({ close: id });
   };
   n.append(c.select, c.remove, c.close);
   return c;
@@ -434,7 +436,7 @@ function fillCell(c, tab, active = state.active, ws = state) {
   c.n.classList.toggle("persistent", !!kept);
   c.n.classList.toggle("unloaded", !!tab.asleep);
   say(c.remove, tab.saved ? "Remove from Saved" : "Remove from pinned folder");
-  say(c.close, tab.pinned ? "Close tab and keep " + (tab.saved ? "saved" : "pinned") : "Close " + title);
+  say(c.close, tab.pinned ? "Close tab and remove from " + (tab.saved ? "Saved" : folder ? "pinned folder" : "pinned tabs") : "Close " + title);
   if (c.label.textContent !== title) c.label.textContent = title;
   if (named) sharpen(c.label, 1);
 }

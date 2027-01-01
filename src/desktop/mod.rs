@@ -290,7 +290,8 @@ enum Command {
     Dismiss,
     New,
     Close(TabId),
-    RemoveSaved(TabId),
+    /// Close a pin of any kind and take it off the list.
+    RemovePin(TabId),
     UndoRemoval(TabId),
     CloseActive,
     Select(TabId),
@@ -2920,9 +2921,10 @@ impl Shell {
                     self.sync()?;
                 }
             }
-            Command::RemoveSaved(id) => {
+            Command::RemovePin(id) => {
                 self.refresh_url(id);
-                if let Some((index, mut tab)) = self.model.remove_saved(id) {
+                self.let_go(id);
+                if let Some((index, mut tab)) = self.model.remove_pin(id) {
                     session::retire(&mut tab);
                     self.closed = Some((self.model.current().id, tab, index));
                     self.sync()?;
@@ -4206,7 +4208,7 @@ mod tests {
             r#"{"tile":[[1,2],"top"]}"#,
             r#"{"arrange":[[1,2],1,[],"saved"]}"#,
             r#"{"shelve":[1,{"folder":3}]}"#,
-            r#"{"removeSaved":1}"#,
+            r#"{"removePin":1}"#,
             r#"{"undoRemoval":1}"#,
             r#"{"seedContainers":[["Work","rust"]]}"#,
             r#"{"containerMenu":{"x":4,"y":9,"width":44,"height":18,"about":{"pane":1}}}"#,

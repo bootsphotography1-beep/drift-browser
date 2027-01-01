@@ -356,8 +356,7 @@ def saved_rows_unload_remove_and_restart(exe, base):
                 hand.drop()
                 app.check("active().saved && " + STILL)
             hand.send("mouseMoved", *hand.center(row + ".select"))
-            app.check(f"getComputedStyle({row}.close).opacity==='1'")
-            hand.click(row + ".close")
+            app.js(f"send({{close:{row}.id}})")
             app.check(f"{row}.tab.asleep && !!{row}.tab.{section} && " + STILL)
             before = len(HEARD)
             hand.click(row + ".select")
@@ -368,6 +367,14 @@ def saved_rows_unload_remove_and_restart(exe, base):
         hand.click(row + ".remove")
         app.check(f"!{row} && !!state.removed && !!$('message').firstElementChild && " + STILL)
         hand.click("$('message').firstElementChild")
+        app.check(f"active().saved && active().url==='{url}' && !active().loading")
+        # The × removes it as well, and the shortcut for a closed tab is its undo.
+        row = f"cells.get({app.js('state.active')})"
+        hand.send("mouseMoved", *hand.center(row + ".select"))
+        app.check(f"getComputedStyle({row}.close).opacity==='1' && " + STILL)
+        hand.click(row + ".close")
+        app.check(f"!{row} && !!state.removed && state.canRestore && " + STILL)
+        app.js("send('restore')")
         app.check(f"active().saved && active().url==='{url}' && !active().loading")
         app.close()
         for name in ["session.json", "pins.json"]:
@@ -400,13 +407,9 @@ def a_pin_comes_home(exe, base):
             app.js(f"send({{go:'{broken}'}})")
             app.check(f"active().url==='{broken}' && active().title==='Server error' && !active().loading")
 
-        for way in ["button", "shortcut", "behind"]:
+        for way in ["shortcut", "behind"]:
             leave()
-            if way == "button":
-                hand.send("mouseMoved", *hand.center(row + ".select"))
-                app.check(f"getComputedStyle({row}.close).opacity==='1' && " + STILL)
-                hand.click(row + ".close")
-            elif way == "shortcut":
+            if way == "shortcut":
                 app.js("send('closeActive')")
             else:
                 # A new tab is opened from the pin and goes somewhere else.
@@ -429,6 +432,15 @@ def a_pin_comes_home(exe, base):
         app.check(f"{row}.tab.pinned && {row}.tab.asleep && {row}.tab.url==='{broken}'")
         app.js(f"send({{close:{pin}}})")
         app.check(rests)
+        # The × takes it off the list for good.
+        hand = Hand(app)
+        hand.send("mouseMoved", *hand.center(row + ".select"))
+        app.check(f"getComputedStyle({row}.close).opacity==='1' && " + STILL)
+        hand.click(row + ".close")
+        app.check(f"!{row} && state.removed==={pin} && " + STILL)
+        app.close()
+        app = place.start()
+        app.check("state.tabs.length > 0 && !state.tabs.some(t => t.pinned)")
         app.close()
 
 

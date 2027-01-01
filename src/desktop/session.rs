@@ -495,6 +495,55 @@ fn folders_and_splits_survive_a_restart_in_their_own_container() {
 }
 
 #[test]
+fn a_removed_pin_does_not_come_back_after_a_restart() {
+    let dir = TestDir::new("removed-pins");
+    let session_path = dir.0.join("session.json");
+    let pins_path = dir.0.join("pins.json");
+
+    let mut model = Browser::default();
+    let [grid, saved, tucked, kept] = ["grid", "saved", "tucked", "kept"]
+        .map(|name| model.new_tab(format!("https://{name}.example/")));
+    model.toggle_pin(grid);
+    assert!(model.shelve(saved, floe::model::TabHome::Saved));
+    model.add_folder(true, Some(tucked));
+    model.toggle_pin(kept);
+    save_to(&session_path, &pins_path, &model).unwrap();
+
+    let no_prompt = |_: &floe::profile::Recovery, _: &Path| -> bool { panic!("unexpected prompt") };
+    // From the session, and from the pins alone.
+    let pins = || {
+        [
+            (&session_path, true),
+            (&session_path, false),
+            (&dir.0.join("missing.json"), true),
+        ]
+        .map(|(path, restore)| {
+            let next = load_from(path, &pins_path, restore, no_prompt).unwrap().0;
+            assert!(next.valid());
+            assert_eq!(next.current().folders().len(), 1);
+            let pins = next.current().tabs.iter().filter(|t| t.pinned);
+            pins.map(|t| t.url.clone()).collect::<Vec<_>>()
+        })
+    };
+    assert!(pins().iter().all(|found| found.len() == 4));
+    let mut undo = None;
+    for id in [grid, saved, tucked] {
+        undo = model.remove_pin(id);
+        assert!(undo.is_some());
+    }
+    save_to(&session_path, &pins_path, &model).unwrap();
+    assert!(pins()
+        .iter()
+        .all(|found| *found == ["https://kept.example/"]));
+
+    // One that was brought back is there again, in its place.
+    let (index, tab) = undo.unwrap();
+    model.reopen_at(tab, index);
+    save_to(&session_path, &pins_path, &model).unwrap();
+    assert!((pins().iter()).all(|f| *f == ["https://tucked.example/", "https://kept.example/"]));
+}
+
+#[test]
 fn pins_recover_when_session_is_missing_or_corrupt_and_reject_bad_urls() {
     let dir = TestDir::new("corrupt-session");
     let session_path = dir.0.join("session.json");

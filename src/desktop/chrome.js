@@ -243,7 +243,7 @@ function commandRows(query) {
           .map((t) => ["Split with " + t.title, { dropTab: t.id }])
       : []),
     ...menuFor({ tab: state.active })
-      .filter(({ act }) => act.pin || act.shelve || act.removeSaved)
+      .filter(({ act }) => act.pin || act.shelve || act.removePin)
       .map(({ say, act }) => [say, act]),
     ...(state.tabs.some((t) => !t.pinned) ? [["Close all unpinned tabs", "closeAll"]] : []),
     ["Create Folder", { addFolder: [false, null] }],
@@ -491,7 +491,7 @@ function option(row, i) {
       ? { new: "plus", split: "split", sidebar: "sidebar", settings: "settings", downloads: "download", restore:"undo-2" }[action]
       : action.passkeys ? "key-round" : action.dropTab || action.unsplit || action.tile ? "split" : action.addFolder ? "folder-plus" : action.go ? "external-link" : action.select ? "history" : action.workspace
         ? "layers"
-        : action.removeSaved ? "trash-2" : action.shelve ? "folder" : action.pin
+        : action.removePin ? "trash-2" : action.shelve ? "folder" : action.pin
           ? "pin"
           : "search";
   b.append(markFor(row, icon), text("span", label));
@@ -882,7 +882,7 @@ window.render = (next) => {
   if (prev?.current === state.current && prev.removed !== state.removed) {
     if (state.removed != null) {
       const old = prev.tabs.find(t => t.id === state.removed);
-      notice(old?.saved ? "Removed from Saved" : "Removed from pinned folder", 6000, state.removed);
+      notice(old?.saved ? "Removed from Saved" : old?.folder != null ? "Removed from pinned folder" : "Removed from pinned tabs", 6000, state.removed);
     } else if ($("message").firstElementChild) notice("");
   } else if (switched && prev?.current !== state.current && $("message").firstElementChild) notice("");
   showContainers(!prev);
