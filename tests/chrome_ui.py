@@ -265,17 +265,34 @@ def saved_rows_drag_close_remove_and_undo(browser, html):
     assert app.js("!geometry.rule")
     move(2, "saved", "geometry.savedY + 10")
     page.locator("[data-tab='2']").hover()
-    page.locator(".saved .act.close").click()
-    assert app.js("calls.some(c=>c.close===2)")
+    app.js("calls.length=0")
+    page.locator("[data-tab='2']").dispatch_event("auxclick", {"button": 1})
+    assert app.js("calls.some(c=>c.close===2) && !calls.some(c=>c.removePin)")
     next(t for t in tabs if t["id"] == 2)["asleep"] = True
     app.render(state(tabs, folders, active=4))
     assert app.js("cells.get(2).n.classList.contains('unloaded')")
     page.locator(".saved .act.remove").click()
-    assert app.js("calls.some(c=>c.removeSaved===2)")
+    assert app.js("calls.some(c=>c.removePin===2)")
     app.render(state([t for t in tabs if t["id"] != 2], folders, active=4, removed=2))
     page.locator("#message button").click()
     assert app.js("calls.some(c=>c.undoRemoval===2)")
     app.close()
+
+    # The × takes every kind of pin off the list, and closes any other tab.
+    tabs = [tab(1, pinned=True), tab(2, pinned=True) | {"saved": True}, tab(3, folder=9001, pinned=True), tab(4)]
+    for i, place in ((1, "pinned tabs"), (2, "Saved"), (3, "pinned folder"), (4, None)):
+        app = Chrome(browser, html, state(tabs, folders, active=4))
+        page = app.page
+        page.locator(f"[data-tab='{i}']").hover()
+        app.js("calls.length=0")
+        close = page.locator(f".tab:has([data-tab='{i}']) .act.close")
+        assert close.get_attribute("aria-label") == (f"Close tab and remove from {place}" if place else "Close Tab 4")
+        close.click()
+        assert app.js("calls.filter(c=>c.close||c.removePin)") == [{"removePin" if place else "close": i}]
+        if place:
+            app.render(state([t for t in tabs if t["id"] != i], folders, active=4, removed=i))
+            assert app.js("$('message').firstChild.textContent").endswith("Removed from " + place)
+        app.close()
 
 
 def deleting_a_folder_keeps_its_rows_and_offers_undo(browser, html):

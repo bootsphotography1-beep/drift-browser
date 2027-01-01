@@ -61,7 +61,7 @@ function menuFor(about) {
     ...(closes ? [{ say: "Close tab", icon: "x", act: { close: id }, apart: true,
       note: savedRow(tab) ? "Keep the row and unload the page" : undefined }] : []),
     ...(savedRow(tab) ? [{ say: tab.saved ? "Remove from Saved" : "Remove from pinned folder",
-      icon: "trash-2", act: { removeSaved: id } }] : []),
+      icon: "trash-2", act: { removePin: id } }] : []),
   ];
 }
 const menus = (() => {

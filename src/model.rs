@@ -678,14 +678,12 @@ impl Browser {
         self.refill(wi);
     }
 
-    /// Explicit removal is separate from ending a live session.
-    pub fn remove_saved(&mut self, id: TabId) -> Option<(usize, Tab)> {
+    /// Take a pin of any kind off the list, with the place it had for
+    /// [`Self::reopen_at`]. Explicit removal is separate from ending a live session.
+    pub fn remove_pin(&mut self, id: TabId) -> Option<(usize, Tab)> {
         let wi = self.workspaces.iter().position(|w| w.id == self.current)?;
         let ws = &mut self.workspaces[wi];
-        let index = ws
-            .tabs
-            .iter()
-            .position(|t| t.id == id && t.pinned && !t.is_grid_pin())?;
+        let index = ws.tabs.iter().position(|t| t.id == id && t.pinned)?;
         let tab = ws.remove(id);
         self.refill(wi);
         Some((index, tab))
@@ -1756,6 +1754,34 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_pin_stays_away_and_undo_puts_it_back_in_its_place() {
+        for home in [TabHome::Grid, TabHome::Saved, TabHome::Folder(0)] {
+            for in_front in [true, false] {
+                let (mut b, pin, other) = pinned_at_home(home);
+                let before = b.tab(pin).unwrap().clone();
+                b.select(if in_front { pin } else { other });
+                let (index, tab) = b.remove_pin(pin).unwrap();
+                assert_eq!(tab_ids(b.current()), [1, other]);
+                assert_eq!(b.current().active, other, "{home:?} in front: {in_front}");
+                assert!(b.saved_pins().iter().all(|c| c.pins.is_empty()));
+                assert_invariants(&b);
+                let back = b.reopen_at(tab, index);
+                assert_eq!(tab_ids(b.current()), [1, back, other]);
+                let after = b.tab(back).unwrap();
+                assert_eq!(after, &Tab { id: back, ..before }, "{home:?}");
+                assert_invariants(&b);
+            }
+        }
+        // Only a pin is removed this way, and a split loses just that pane.
+        let (mut b, pin, other) = pinned_at_home(TabHome::Grid);
+        assert!(b.remove_pin(other).is_none());
+        assert!(b.split_tab(pin));
+        assert!(b.remove_pin(pin).is_some());
+        assert_eq!(b.panes(), [other]);
+        assert_invariants(&b);
+    }
+
+    #[test]
     fn a_pin_in_a_split_goes_home_when_its_pane_is_closed() {
         let (mut b, pin, other) = pinned_at_home(TabHome::Grid);
         assert!(b.split_tab(pin));
@@ -1976,7 +2002,7 @@ mod tests {
     fn a_pin_takes_its_home_along_to_another_container_and_through_undo() {
         let (mut b, pin, _) = pinned_at_home(TabHome::Saved);
         go(&mut b, pin, "https://else.example/", "Else");
-        let (index, tab) = b.remove_saved(pin).unwrap();
+        let (index, tab) = b.remove_pin(pin).unwrap();
         let pin = b.reopen_at(tab, index);
         assert_eq!(b.tab(pin).unwrap().url, "https://else.example/");
         assert_eq!(b.saved_pins()[0].pins[0].url, HOME);
@@ -2023,7 +2049,7 @@ mod tests {
         b.close(t);
         assert_eq!(b.tab(t), Some(&gone));
         assert_ne!(b.current().active, t);
-        assert!(b.remove_saved(t).is_some());
+        assert!(b.remove_pin(t).is_some());
         assert!(b.tab(t).is_none());
         assert_eq!(b.current().folders.len(), 1);
         assert_eq!(b.current().tabs[0].url, "about:blank");
@@ -2048,7 +2074,7 @@ mod tests {
         let order = [t, 1, other];
         assert!(b.arrange(&order, t, &[], TabHome::Saved));
         assert!(b.tab(t).unwrap().saved);
-        assert!(b.remove_saved(other).is_none());
+        assert!(b.remove_pin(other).is_none());
         for home in [TabHome::Saved, TabHome::Folder(folder)] {
             assert!(b.arrange(&order, t, &[], home));
             let kept = b.tab(t).unwrap().clone();
@@ -2067,8 +2093,8 @@ mod tests {
         assert!(b.arrange(&order, t, &[], TabHome::Regular));
         assert!(!b.tab(t).unwrap().pinned && b.tab(t).unwrap().folder.is_none());
         assert!(b.shelve(t, TabHome::Saved));
-        let (index, removed) = b.remove_saved(t).unwrap();
-        assert!(b.tab(t).is_none() && b.remove_saved(t).is_none());
+        let (index, removed) = b.remove_pin(t).unwrap();
+        assert!(b.tab(t).is_none() && b.remove_pin(t).is_none());
         let back = b.reopen_at(removed, index);
         assert_eq!(tab_ids(b.current()), [back, 1, other]);
         assert!(b.tab(back).unwrap().saved);
