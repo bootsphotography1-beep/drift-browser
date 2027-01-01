@@ -40,7 +40,7 @@ def menu(browser, html, width=360, card=False, reduced=False, mac=False, appeara
     }""")
     data = MENU | {"for": "card" if card else "login"} | changes
     app.js("s => window.render(s)", state([tab(1)], vault=data, mac=mac, prefs={"appearance": appearance}))
-    app.until("floeCurve.resting && document.querySelector('.vault-menu')?.offsetHeight > 0")
+    app.until("floeCurve.resting && floeMotion.resting && document.querySelector('.vault-menu')?.offsetHeight > 0")
     calm(app)
     return app
 
@@ -57,7 +57,7 @@ def still(app, on=True):
 
 def move(app, **changes):
     app.js("c => vaultUpdate('t1', c)", changes)
-    app.until("floeCurve.resting && !document.querySelector('.vault-menu .departing')")
+    app.until("floeCurve.resting && floeMotion.resting && !document.querySelector('.vault-menu .departing')")
     if "phase" in changes:
         calm(app)
 
@@ -253,10 +253,10 @@ def height_appearance_and_exit(browser, html):
         assert app.js(HEIGHT) == ["t1", box["height"] + 16]
         app.js("rows => vaultUpdate('t1', {phase:'open', rows})", LOGINS)
         assert app.js(HEIGHT) == ["t1", 308]
-        app.until("floeCurve.resting")
+        app.until("floeCurve.resting && floeMotion.resting")
         app.js("vaultUpdate('t1', {filter:'ren'})")
         assert app.js(HEIGHT) == ["t1", 308]
-        app.until("floeCurve.resting")
+        app.until("floeCurve.resting && floeMotion.resting")
         assert app.js(HEIGHT) == ["t1", 84]
         assert app.js("calls.filter(c => c.slab).at(-1).slab") == [8, 414 if up else 8, width, 68, 18, 1]
         app.js("vaultFloat.leave()")

@@ -62,6 +62,7 @@ const vaultUI = (() => {
       if (!words) return;
       if (tone === "wait") n.append(el('<span class="wait" aria-hidden="true"><i></i><i></i><i></i></span>'));
       if (tone === "good") n.append(check());
+      if (tone === "bad") n.append(glyph("triangle-alert"));
       n.append(text("span", words));
     };
     return n;
@@ -89,7 +90,78 @@ const vaultUI = (() => {
   const cardName = (row) => BRANDS[row.brand] || BRANDS.other;
   const ends = (row) => "\u2022\u2022\u2022\u2022 " + row.last4;
 
-  return { mac, verifier, symbol, MASK, OUT, act, press, steady, part, host, mark, status, check, failed, cardName, ends };
+  /* Light as an ordered dither: a dot is there or it is not, and how many there are
+     makes the tone. `much` answers 0 to 1 for a place. A dot is 1.5px, on whole pixels
+     of the screen. */
+  const ORDER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  const DOT = Math.max(1, Math.round(1.5 * devicePixelRatio)) / devicePixelRatio;
+  function dots(name, wide, high, color, much) {
+    const n = document.createElement("canvas"), c = n.getContext("2d");
+    n.className = "dots " + name;
+    n.width = Math.ceil(wide / DOT);
+    n.height = Math.ceil(high / DOT);
+    n.style.width = n.width * DOT + "px";
+    n.style.height = n.height * DOT + "px";
+    c.fillStyle = color;
+    for (let y = 0; y < n.height; y++)
+      for (let x = 0; x < n.width; x++)
+        if (much(x * DOT, y * DOT) > (ORDER[(y % 4) * 4 + (x % 4)] + .5) / 16) c.fillRect(x, y, 1, 1);
+    return n;
+  }
+  /* The one glass of the vault. Each surface only says how clear its own is, in CSS.
+     In the floating view on Windows nothing can blur what is behind it. So the host
+     sends pictures of what it covers, chrome first and then the pages. They are drawn
+     at `scale` of their size, blurred and dimmed, and are gone with the glass. `up` is
+     for a view that grows upwards: its places count from its lower edge. */
+  const MARGIN = 8; // room for the shade around a slab in the floating view
+  const SPILL = 32, TALL = 480; // what the frost takes in from outside of the slab, and its longest
+  function glass(scale, up) {
+    const node = part("slab-dark"), canvas = document.createElement("canvas");
+    node.append(part("behind", canvas));
+    let views = new Map(), lit = [], wide = 0;
+    const pane = {
+      node,
+      // Dense at the edge, most of all at `tip`, and gone 14px in, where the words start.
+      light(w, tip) {
+        if (!w || w === wide) return;
+        wide = w;
+        const side = (x) => Math.min(x, w - x), near = (x) => (tip == null ? 1 : 1.2 - Math.abs(x - tip) / 420);
+        const R = 22, edge = (x, y) => (x < R && y < R ? R - Math.hypot(R - x, R - y) : Math.min(x, y));
+        for (const n of lit) n.remove();
+        node.append(...(lit = [
+          dots("near", w, 150, "#ffffff30", (x, y) => (1 - edge(side(x), y) / 14) * near(x) * (1 - y / 150)),
+          dots("far", w, 90, "#ffffff30", (x, y) => (1 - edge(side(x), 90 - y) / 14) * .9 * (y / 90)),
+        ]));
+      },
+      // `seen` is called once there is something to see.
+      look(i, of, [x, y, w, h], jpeg) {
+        const all = views, img = new Image();
+        img.onload = () => {
+          if (!all || views !== all) return;
+          all.set(i, [img, x, y, w, h]);
+          if (all.size < of) return;
+          const off = SPILL - MARGIN, high = TALL + 2 * SPILL;
+          canvas.width = Math.ceil((node.offsetWidth + 2 * SPILL) * scale);
+          canvas.height = high * scale;
+          const g = canvas.getContext("2d");
+          g.imageSmoothingQuality = "high";
+          g.setTransform(scale, 0, 0, scale, off * scale, (up ? high - off : off) * scale);
+          for (const [, view] of [...all].sort((a, b) => a[0] - b[0])) g.drawImage(...view);
+          node.classList.add("frosted");
+          pane.seen?.();
+        };
+        img.src = "data:image/jpeg;base64," + jpeg;
+      },
+      drop() {
+        views = null;
+        canvas.width = canvas.height = 0;
+        node.classList.remove("frosted");
+      },
+    };
+    return pane;
+  }
+
+  return { dots, glass, MARGIN, mac, verifier, symbol, MASK, OUT, act, press, steady, part, host, mark, status, check, failed, cardName, ends };
 })();
 
 /* The vault's part of the floating view: the prompt, or the menu under a field.
@@ -115,6 +187,9 @@ const vaultFloat = (() => {
     if (!at || data?.token !== token) return;
     Object.assign(data, changes);
     at.kind.update(data);
+  };
+  window.vaultBehind = (token, ...view) => {
+    if (data?.token === token && document.body.classList.contains("glass")) at.kind.pane?.look(...view);
   };
   // finish() waits for this, but never longer than its own limit.
   const leave = () => at?.kind.leave?.() || Promise.resolve();

@@ -10,13 +10,17 @@
   const left = part("vault-left", part("vault-search", glyph("search"), search), tabs, list, part("vault-tools", add, lock));
   const panel = part("vault-panel"), message = status();
   const right = part("vault-right", panel, message);
-  const slab = part("slab-dark vault-book", left, right);
+  const pane = vaultUI.glass(0), slab = part("vault-slab vault-book", pane.node, left, right);
   const screen = part("vault vault-screen", vaultUnlock.tile, slab);
   section.querySelector("h2").after(screen, text("h3", "Earlier saved logins"));
   settings.querySelector("[data-to=passwords]").addEventListener("click", e => {
     if (!e.isTrusted) e.stopPropagation();
   });
   if (softens) screen.classList.add("softens");
+  // The glass is on the spring of the other surfaces. Its words only fade.
+  const bloom = floeMotion.sample("bloom").filter((_, i) => i < 490 && i % 12 === 0).map((v) => v.toFixed(3));
+  const spring = `linear(${bloom}, 1)`;
+  if (CSS.supports("transition-timing-function", spring)) screen.style.setProperty("--bloom", spring);
 
   let here = false, session = null, cards = false, narrow = false, selected = -1, visible = [];
   let idle, hold, lastUse, maskTimer, feedback, secret, shown, copying, conceal, asked = false, editing = false;
@@ -97,6 +101,7 @@
   }, true);
   new ResizeObserver(() => {
     if (!screen.offsetWidth) return;
+    for (const { node, light } of [pane, vaultUnlock.pane]) light(node.offsetWidth);
     if (!settings.inert && !section.hidden) window.vaultPage(true);
     const small = screen.offsetWidth < 620;
     if (small === narrow) return;

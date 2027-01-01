@@ -340,8 +340,8 @@ struct Float {
     behind: (Option<Instant>, bool),
 }
 
-/// One of the views that the prompt covers: of which prompt, which one of how many,
-/// and where it lies, seen from the prompt.
+/// One of the views that floe's own covers: of which question, which one of how many,
+/// and where it lies, seen from there.
 #[cfg(windows)]
 #[derive(Debug)]
 pub(super) struct Behind {
@@ -458,6 +458,20 @@ fn sane(n: f64) -> f64 {
     } else {
         0.
     }
+}
+
+/// If floe's own view lies over another one, now or once it has grown to its longest.
+#[cfg(any(windows, test))]
+fn covers([x, y, w, h]: [i32; 4], up: bool, [left, top, wide, high]: [i32; 4]) -> bool {
+    let from = if up { y + h - 480 } else { y };
+    left < x + w && left + wide > x && top < from + 480 && top + high > from
+}
+
+/// Where another view lies, seen from floe's own. A view that opens upwards grows at
+/// its top, so there it is the lower edge that stays and that places count from.
+#[cfg(any(windows, test))]
+fn seen_from([x, y, _, h]: [i32; 4], up: bool, [left, top, wide, high]: [i32; 4]) -> [i32; 4] {
+    [left - x, top - if up { y + h } else { y }, wide, high]
 }
 
 /// Under the address field, below the key in it. The sidebar has a narrow field,
@@ -648,7 +662,7 @@ impl Shell {
 
     /// Tell the floating view what is new, and keep it for when it opens.
     /// Every view is a window of its own on Windows, and none can blur what is under
-    /// it. So the prompt gets pictures of the views that it covers. The page cannot
+    /// it. So the prompt and the menu get pictures of the views that they cover. The page cannot
     /// tell, and they go to nobody but floe's own view. A page that scrolls is asked
     /// again, and one that has just opened may still be painting.
     #[cfg(windows)]
@@ -658,7 +672,7 @@ impl Shell {
             return;
         };
         let shown = self.palette.as_ref().is_some_and(|p| p.shown && p.ready);
-        if !shown || !self.prefs.glass || !matches!(float.what, What::Prompt { .. }) {
+        if !shown || !self.prefs.glass {
             return;
         }
         if !all && (float.behind.0).is_some_and(|at| at.elapsed() < Duration::from_millis(125)) {
@@ -668,25 +682,27 @@ impl Shell {
         float.behind = (Some(Instant::now()), false);
         let at = own.position.to_logical::<i32>(1.);
         let size = (self.window.inner_size()).to_logical::<i32>(self.window.scale_factor());
-        let (right, bottom) = (at.x + WIDE as i32, at.y + 480);
+        let high = own.size.to_logical::<i32>(1.);
+        let own = [at.x, at.y, high.width, high.height];
+        let up = float.data["up"] == true;
         let mut views: Vec<(&wry::WebView, _)> =
             vec![(&self.chrome, [0, 0, size.width, size.height])];
         for p in &self.placed {
             let b = p.bounds;
             let (w, h) = (b.width as i32, b.height as i32);
-            let covered = b.x < right && b.x + w > at.x && b.y < bottom && b.y + h > at.y;
-            if let Some(page) = self.pages.get(&p.id).filter(|_| covered) {
-                views.push((&page.view, [b.x, b.y, w, h]));
+            let at = [b.x, b.y, w, h];
+            if let Some(page) = (self.pages.get(&p.id)).filter(|_| covers(own, up, at)) {
+                views.push((&page.view, at));
             }
         }
         let of = views.len();
         // floe's own view behind it stays as it is.
-        for (index, (view, [x, y, w, h])) in views.into_iter().enumerate().skip(usize::from(!all)) {
+        for (index, (view, at)) in views.into_iter().enumerate().skip(usize::from(!all)) {
             let behind = Behind {
                 token: float.token.clone(),
                 index,
                 of,
-                at: [x - at.x, y - at.y, w, h],
+                at: seen_from(own, up, at),
             };
             let _ = super::platform::sample(view, self.proxy.clone(), move |jpeg| {
                 Event::Behind(behind, jpeg)

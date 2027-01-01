@@ -1,38 +1,46 @@
-/* The menu belongs to one field. Only the host can hand it the keyboard. */
+/* The menu belongs to one field. Only the host can hand it the keyboard. Its glass
+   is on a spring, like that of the prompt, and its words are not. */
 (() => {
-  const { act, press, steady, part, mark, status, verifier, symbol: checks, cardName, ends } = vaultUI;
+  const { act, press, steady, part, mark, status, verifier, symbol: checks, cardName, ends, MARGIN } = vaultUI;
+  const TIP = 28; // it grows out of the start of its field
   const ease = { duration: 180, easing: floeCurve.CSS };
   let menu;
 
   function open(d) {
     const root = el('<section class="vault vault-menu" role="dialog" aria-label="Autofill"></section>'),
-      slab = part("slab-dark"), card = d.for === "card", site = vaultUI.host(d.site),
+      slab = part("slab"), pane = vaultUI.glass(.5, d.up), clip = part("clip"), card = d.for === "card", site = vaultUI.host(d.site),
       what = card ? "cards" : "logins", token = d.token;
     root.classList.toggle("above", d.up);
+    slab.append(pane.node, clip);
     root.append(slab);
     let body, phase, keys, chosen, input, list, sheet, options = [], current, confirm, closing;
-    let room = 0, pointer, rows, query, warned;
+    let room = 0, pointer, rows, query, warned, late;
 
-    // The words keep their full width and height as the rim passes over them.
+    // The words keep their size and place, but are never seen outside of the glass.
     function draw() {
       if (!root.isConnected) return;
-      const h = tall.value, a = light.value;
-      slab.style.height = h + "px";
-      slab.style.opacity = a;
-      if (state?.mac) underlay(8, d.up ? innerHeight - 8 - h : 8, slab.offsetWidth, h, 18, a);
+      const h = tall.value, at = grow.value, size = mix(.9, 1, at), seen = clamp(at * 1.8), w = slab.offsetWidth;
+      const cut = Math.max(0, 1 - size), px = n => (n * cut).toFixed(2) + "px";
+      put(slab, { height: h.toFixed(1) + "px" });
+      put(pane.node, { opacity: seen, transform: at === 1 ? "none" : `scale(${size.toFixed(4)})` });
+      put(clip, { clipPath: cut ? `inset(${px(d.up ? h : 0)} ${px(w - TIP)} ${px(d.up ? 0 : h)} ${px(TIP)} round 18px)` : "none" });
+      if (state?.mac) underlay(MARGIN + TIP * (1 - size), d.up ? innerHeight - MARGIN - h * size : MARGIN, w * size, h * size, 18 * size, seen);
     }
-    const tall = floeCurve.make(0, draw), light = floeCurve.make(reduced() ? 1 : 0, draw);
+    const tall = S(0, draw), grow = S(0, draw, "ratio"),
+      ink = S(0, v => put(clip, { opacity: clamp(v), transform: v === 1 ? "none" : `translateY(${((v - 1) * 4).toFixed(2)}px)` }), "ratio");
     function fit() {
       if (closing || !root.isConnected) return;
       const h = body.offsetHeight;
       if (h === tall.target) return;
       const report = () => act({ height: [token, room = h + 16] });
       if (h + 16 > room) report();
-      tall.to(h, 180).then(done => {
+      // The glass is there at its full size from the first frame.
+      if (!tall.target) { tall.set(h); return report(); }
+      tall.to(h, "stretch").then(done => {
         if (done && root.isConnected && !closing && h === tall.target && room !== h + 16) report();
       });
     }
-    const resize = new ResizeObserver(() => { fit(); draw(); });
+    const resize = new ResizeObserver(() => { fit(); draw(); pane.light(slab.offsetWidth, TIP); });
     function clearCode() {
       if (!input) return;
       input.value = "";
@@ -44,7 +52,8 @@
       removed.disconnect();
       resize.disconnect();
       clearCode();
-      slab.replaceChildren();
+      clip.replaceChildren();
+      pane.drop();
       d.rows = [];
       d.filter = "";
       d.site = "";
@@ -121,7 +130,7 @@
       confirm = option;
       if (option) {
         option.ready = performance.now() + 500;
-        option.line.textContent = "Press again to fill on " + site;
+        option.line.replaceChildren(glyph("triangle-alert"), text("span", "Press again to fill on " + site));
         option.line.classList.add("again");
         option.line.animate({ opacity: [0, 1] }, FADE);
       }
@@ -199,7 +208,8 @@
       if (!reduced()) for (const o of options) {
         if (!positions.has(o)) continue;
         const by = positions.get(o) - top - o.button.offsetTop;
-        if (by) o.button.animate({ transform: [at2(0, by), "none"] }, ease);
+        // A row on its way still counts as something to scroll to.
+        if (by) o.button.animate({ transform: [at2(0, by), "none"] }, ease).finished.catch(() => {}).then(() => { if (list) edges(); });
       }
       fit();
     }
@@ -208,7 +218,7 @@
       clearCode();
       if (body) {
         resize.unobserve(body);
-        if (next === "locked" || next === "failed") slab.replaceChildren();
+        if (next === "locked" || next === "failed") clip.replaceChildren();
         else if (input) body.remove();
         else fade(body);
       }
@@ -219,11 +229,10 @@
       options = [];
       list = input = current = confirm = null;
       body = part("menu-body");
-      slab.append(body);
+      clip.append(body);
       if (phase === "open") {
         if (d.lookalike) {
           const warning = notice("Looks like a site you saved, but is another one: " + site, "bad");
-          warning.prepend(glyph("shield"));
           body.append(warning);
         }
         const rows = matches();
@@ -282,20 +291,34 @@
       window.addEventListener("blur", clearCode);
       document.addEventListener("visibilitychange", hide);
       update();
-      if (reduced()) slab.animate({ opacity: [0, 1] }, ease);
-      else light.to(1, 180);
+      pane.light(slab.offsetWidth, TIP);
+      ink.set(0);
+      // On Windows the pictures of what is behind it come a moment later. The glass
+      // waits for them, but not for long, so that it does not open dark and then clear.
+      const enter = () => {
+        clearTimeout(late);
+        pane.seen = null;
+        if (closing || !root.isConnected) return;
+        if (reduced()) slab.animate({ opacity: [0, 1] }, { ...ease, duration: 120 });
+        grow.to(1, "bloom");
+        ink.to(1, "snap");
+      };
+      pane.seen = enter;
+      if (state?.mac || !document.body.classList.contains("glass")) enter();
+      else late = setTimeout(enter, 120);
     }
     function leave() {
       if (closing) return closing;
       clearCode();
       root.inert = true;
       resize.disconnect();
-      const fadeOut = reduced() ? slab.animate({ opacity: [1, 0] }, { ...ease, duration: 120 }).finished.catch(() => {}) : light.to(0, 120);
-      if (!reduced()) { tall.set(tall.value); tall.to(0, 120); }
-      return closing = fadeOut.then(() => { light.set(0); dispose(); });
+      clearTimeout(late);
+      ink.to(0, "press");
+      const fadeOut = reduced() ? slab.animate({ opacity: [1, 0] }, { ...ease, duration: 120, fill: "forwards" }).finished.catch(() => {}) : grow.to(0, "press");
+      return closing = fadeOut.then(() => { grow.set(0); dispose(); });
     }
-    menu = { root, shown, update, leave };
+    menu = { root, pane, shown, update, leave };
     return root;
   }
-  vaultFloat.kinds.menu = { open, shown: () => menu.shown(), update: () => menu?.update(), leave: () => menu?.leave() };
+  vaultFloat.kinds.menu = { open, shown: () => menu.shown(), update: () => menu?.update(), leave: () => menu?.leave(), get pane() { return menu?.pane; } };
 })();

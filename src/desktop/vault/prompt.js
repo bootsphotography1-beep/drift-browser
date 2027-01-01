@@ -2,29 +2,9 @@
    grows out of the key in the address field. The glass and the words move apart:
    the glass is on a spring that goes a little too far, the words never do. */
 (() => {
-  const { act, press, part, host, mark, status, steady, MASK, verifier } = vaultUI;
-  const MARGIN = 8, DEPTH = 24; // room for the shade around the slab, and under it
-  const SPILL = 32, TALL = 480; // what the frost takes in from outside of the slab, and its longest
+  const { act, press, part, host, mark, status, steady, dots, MARGIN, MASK, verifier } = vaultUI;
+  const DEPTH = 24; // room for the shade under the slab
   let ui = null;
-
-  /* Light as an ordered dither: a dot is there or it is not, and how many there are
-     makes the tone. `much` answers 0 to 1 for a place. A dot is 1.5px, on whole pixels
-     of the screen. */
-  const ORDER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-  const DOT = Math.max(1, Math.round(1.5 * devicePixelRatio)) / devicePixelRatio;
-  function dots(name, wide, high, color, much) {
-    const n = document.createElement("canvas"), c = n.getContext("2d");
-    n.className = "dots " + name;
-    n.width = Math.ceil(wide / DOT);
-    n.height = Math.ceil(high / DOT);
-    n.style.width = n.width * DOT + "px";
-    n.style.height = n.height * DOT + "px";
-    c.fillStyle = color;
-    for (let y = 0; y < n.height; y++)
-      for (let x = 0; x < n.width; x++)
-        if (much(x * DOT, y * DOT) > (ORDER[(y % 4) * 4 + (x % 4)] + .5) / 16) c.fillRect(x, y, 1, 1);
-    return n;
-  }
 
   const busy = (d) => d.phase === "checking" || d.phase === "saving";
   const over = (d) => d.phase === "saved" || d.phase === "same";
@@ -86,11 +66,10 @@
 
   function open(d) {
     const root = el('<section class="vault vault-prompt" role="dialog" aria-labelledby="vault-title"></section>');
-    const slab = part("slab"), glass = part("slab-dark"), body = part("body"), behind = document.createElement("canvas");
-    glass.append(part("behind", behind));
+    const slab = part("slab"), pane = vaultUI.glass(.25), glass = pane.node, body = part("body");
     const heading = text("h2", title(d));
     heading.id = "vault-title";
-    const k = (ui = { d, root, slab, glass, behind, body, title: heading, status: status(), secret: secret(d) });
+    const k = (ui = { d, root, slab, pane, glass, body, title: heading, status: status(), secret: secret(d) });
     k.go = press(verb(d), () => act(d.known ? { accept: d.token } : { review: d.token }), "primary");
     k.stop = press("Cancel", () => act({ cancel: d.token }));
     k.later = press("Not now", () => finish({ vault: { later: d.token } }));
@@ -170,28 +149,6 @@
     put(k.clip, { clipPath: cut && k.wide ? `inset(0 ${px(k.wide - k.tip)} ${px(k.tall.value)} ${px(k.tip)} round 18px)` : "none" });
     if (state?.mac && k.wide) underlay(MARGIN + k.tip * (1 - size), MARGIN, k.wide * size, k.tall.value * size, 18 * size, seen);
   }
-  /* On Windows nothing can blur what is behind this view. The host sends pictures of
-     what the prompt covers, chrome first and then the pages. They are drawn small,
-     blurred and dimmed, and are gone with the prompt. */
-  window.vaultBehind = (token, i, of, [x, y, w, h], jpeg) => {
-    const k = ui;
-    if (k?.d.token !== token) return;
-    const img = new Image();
-    img.onload = () => {
-      if (ui !== k) return;
-      (k.views ??= new Map()).set(i, [img, x, y, w, h]);
-      if (k.views.size < of) return;
-      const n = k.behind, off = SPILL - MARGIN;
-      n.width = Math.ceil((k.wide + 2 * SPILL) / 4);
-      n.height = (TALL + 2 * SPILL) / 4;
-      const g = n.getContext("2d");
-      g.imageSmoothingQuality = "high";
-      g.setTransform(.25, 0, 0, .25, off / 4, off / 4);
-      for (const [, view] of [...k.views].sort((a, b) => a[0] - b[0])) g.drawImage(...view);
-      k.glass.classList.add("frosted");
-    };
-    img.src = "data:image/jpeg;base64," + jpeg;
-  };
   const fade = (k, opacity, duration, more) => k.slab.animate({ opacity }, { duration, easing: floeCurve.CSS, ...more }).finished.catch(() => {});
   function shown(d) {
     const k = ui;
@@ -199,11 +156,7 @@
     k.root.style.setProperty("--tip", k.tip + "px");
     k.wide = k.slab.offsetWidth;
     const w = k.wide, side = (x) => Math.min(x, w - x);
-    // Dense at the edge, most of all where the key is, and gone 14px in, where the words start.
-    const R = 22, edge = (x, y) => (x < R && y < R ? R - Math.hypot(R - x, R - y) : Math.min(x, y));
-    k.glass.append(
-      dots("near", w, 150, "#ffffff30", (x, y) => (1 - edge(side(x), y) / 14) * (1.2 - Math.abs(x - k.tip) / 420) * (1 - y / 150)),
-      dots("far", w, 90, "#ffffff30", (x, y) => (1 - edge(side(x), 90 - y) / 14) * .9 * (y / 90)));
+    k.pane.light(w, k.tip);
     k.slab.prepend((k.shade = dots("shade", w, DEPTH, "#00000047", (x, y) => (1 - y / DEPTH) * .8 * clamp(side(x) / 40))));
     k.fit(true);
     if (reduced()) fade(k, [0, 1], 120);
@@ -226,5 +179,5 @@
   window.addEventListener("blur", () => ui?.secret.hide());
 
   window.vaultFocus = () => ui && [ui.go, ui.stop, ui.later].find((b) => !b.hidden)?.focus();
-  vaultFloat.kinds.prompt = { open, shown, leave, update: (d) => ui && paint(d, ui) };
+  vaultFloat.kinds.prompt = { open, shown, leave, get pane() { return ui?.pane; }, update: (d) => ui && paint(d, ui) };
 })();

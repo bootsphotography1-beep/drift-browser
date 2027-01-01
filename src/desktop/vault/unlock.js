@@ -10,7 +10,8 @@ const vaultUnlock = (() => {
     act("unlock");
   });
   const stop = press("Cancel", () => act("stop"));
-  const tile = part("slab-dark vault-unlock", emblem, heading, message, go, other, stop, hint);
+  const pane = vaultUI.glass(0);
+  const tile = part("vault-slab vault-unlock", pane.node, emblem, heading, message, go, other, stop, hint);
   function set(phase, error) {
     const checking = phase === "checking", done = phase === "success", failed = phase === "failed" || (phase === "none" && error);
     const held = tile.contains(document.activeElement);
@@ -33,5 +34,5 @@ const vaultUnlock = (() => {
     stop.hidden = !checking;
     if (held) (checking ? stop : go).focus({ preventScroll: true });
   }
-  return { tile, set, done: () => set("success") };
+  return { tile, pane, set, done: () => set("success") };
 })();

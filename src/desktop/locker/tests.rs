@@ -147,6 +147,27 @@ fn the_prompt_hangs_under_the_key_and_stays_in_the_window() {
 }
 
 #[test]
+fn a_picture_of_the_page_stays_in_place_while_the_menu_grows() {
+    let page = [250, 48, 900, 700];
+    // Downwards the upper edge stays, and upwards the lower one.
+    for (up, small, tall) in [
+        (false, [392, 236, 316, 84], [392, 236, 316, 308]),
+        (true, [392, 620, 316, 84], [392, 396, 316, 308]),
+    ] {
+        assert!(covers(small, up, page));
+        assert_eq!(seen_from(small, up, page), seen_from(tall, up, page));
+    }
+    assert_eq!(
+        seen_from([392, 236, 316, 84], false, page),
+        [-142, -188, 900, 700]
+    );
+    // Beside it, or under where it can ever get to.
+    assert!(!covers([0, 100, 250, 84], false, page));
+    assert!(!covers([300, 100, 300, 84], false, [250, 580, 900, 100]));
+    assert!(covers([300, 500, 300, 84], true, [250, 105, 900, 100]));
+}
+
+#[test]
 fn a_secret_script_quotes_whatever_is_in_it() {
     for text in ["a\"b", "\\", "\n", "</script>", "é", "'); alert(1); ('"] {
         let quoted = quoted(text);
