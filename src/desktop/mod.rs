@@ -1809,6 +1809,7 @@ impl Shell {
             "folder": t.folder, "saved": t.saved,
             "icon": self.icons.key(t.id, &t.url),
             "loading": coming || page.is_some_and(|p| p.loading || p.going),
+            "coming": coming,
             "going": coming || page.is_some_and(|p| p.going),
             "fresh": coming || page.is_some_and(|p| !p.settled),
             "asleep": page.is_none() && web && !coming

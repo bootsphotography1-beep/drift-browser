@@ -54,7 +54,8 @@ const panes = $("panes"),
   vertical = $("vertical"),
   horizontal = $("horizontal");
 const active = () => state.tabs.find((t) => t.id === state.active);
-const locationText = () => (active().url.startsWith("about:blank") ? "" : active().url);
+/* While the host makes the page of a tab (`coming`), the one of another tab is still on screen. */
+const locationText = () => (active().coming || active().url.startsWith("about:blank") ? "" : active().url);
 
 /* A page on its way has no address yet, and the one before it is still there. */
 function rest() {
@@ -68,6 +69,13 @@ function rest() {
 function insecure() {
   const { url } = active();
   $("insecure").hidden = !url.startsWith("http://") || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(url);
+}
+/* What is said of a page stays until that page is gone. */
+function indicators() {
+  if (active().coming) return;
+  passkeyUI.update();
+  insecure();
+  security.update(state.shield);
 }
 $("insecure").onclick = () => notice("This site has no secure connection. Others on the network can read and change what you see and type here.", 8000);
 
@@ -771,13 +779,11 @@ window.pageChanged = (workspace, tab, shield) => {
   }
   state.tabs[i] = tab;
   state.shield = shield;
-  security.update(shield);
   if (tab.id === state.active) {
     if (!mode && !editor) rest();
-    passkeyUI.update();
-    insecure();
     if ("early" in root.dataset && !tab.fresh) appear();
   }
+  indicators();
   const cell = cells.get(tab.id);
   if (cell && !drag?.moved) fillCell(cell, tab);
   const view = views.find(v => v.id === tab.id && !v.leaving);
@@ -838,9 +844,7 @@ window.render = (next) => {
     }
     return;
   }
-  passkeyUI.update();
-  insecure();
-  security.update(state.shield);
+  indicators();
   state.slots = placesIn(state.shape, state.panes.length);
   maximized(state.maximized);
   if (prev?.setup !== state.setup) setup(state.setup);
@@ -848,6 +852,11 @@ window.render = (next) => {
   if (switched && prev) window.lockPasswords(true);
   if (switched) dismiss();
   else if (!mode && !editor) rest();
+  else if (mode === "url" && !address.value && prev.tabs.find((t) => t.id === prev.active)?.coming && !active().coming) {
+    // Somebody was in the field before the page was there.
+    address.value = locationText();
+    address.select();
+  }
   // A split keeps its dividers for as long as it lives, also out of sight.
   const kin = prev?.current === state.current && prev.panes.some((id) => state.panes.includes(id));
   if (!kin || prev.panes.length !== state.panes.length) {
