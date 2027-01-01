@@ -22,7 +22,7 @@ fn main() {
         include_str!("src/desktop/chrome.css"),
         include_str!("src/desktop/quiet.css"),
         include_str!("src/desktop/glass.css"),
-        include_str!("src/desktop/widgets.css"),
+        "/*WIDGETS_STYLE*/",
         include_str!("src/desktop/settings.css"),
         include_str!("src/desktop/passwords/ui.css"),
         include_str!("src/desktop/security.css"),
@@ -34,7 +34,7 @@ fn main() {
         include_str!("src/desktop/tiles.css")
     );
     let scripts = concat!(
-        "const THEMES=",
+        "const WIDGETS=/*WIDGETS*/;const THEMES=",
         include_str!("src/desktop/tokens.json"),
         ";const COLORS=",
         include_str!("src/desktop/containers.json"),
@@ -53,9 +53,7 @@ fn main() {
         "\n",
         include_str!("src/desktop/screens.js"),
         "\n",
-        include_str!("src/desktop/widgets.js"),
-        "\n",
-        include_str!("src/desktop/canvas.js"),
+        "/*WIDGETS_SCRIPT*/",
         "\n",
         include_str!("src/desktop/glass.js"),
         "\n",
@@ -96,9 +94,27 @@ fn main() {
         "\n",
         include_str!("src/desktop/tiles.js")
     );
+    // Without the feature their code isn't in the document at all, so there is
+    // nothing to parse at startup.
+    let (widgets, widget_styles, widget_scripts) = if cfg!(feature = "widgets") {
+        (
+            "true",
+            include_str!("src/desktop/widgets.css"),
+            concat!(
+                include_str!("src/desktop/widgets.js"),
+                "\n",
+                include_str!("src/desktop/canvas.js")
+            ),
+        )
+    } else {
+        ("false", "", "")
+    };
     html = html
         .replace("/*STYLE*/", styles)
-        .replace("/*SCRIPT*/", scripts);
+        .replace("/*SCRIPT*/", scripts)
+        .replace("/*WIDGETS*/", widgets)
+        .replace("/*WIDGETS_STYLE*/", widget_styles)
+        .replace("/*WIDGETS_SCRIPT*/", widget_scripts);
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("chrome.html"), html).unwrap();
 

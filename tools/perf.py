@@ -3540,7 +3540,22 @@ def widgets(exe, url):
         j = app.js
         try:
             app.attach()
-            app.check("scenic && floeCurve.resting && !!document.querySelector('.customize')")
+            app.check("scenic && floeCurve.resting")
+            if not j("WIDGETS"):
+                assert not j("document.querySelector('.customize,.widget-picker,.home-widget')")
+                j("choose('widgets',{canvas:[120,300]})")
+                app.check("String(state.prefs.widgets.canvas)==='120,300'")
+                j("choose('search','bing')")
+                app.check("state.prefs.search==='bing' && document.querySelector('.start form input').placeholder==='Bing or address'")
+                assert j("state.prefs.widgets.canvas") == [120, 300]
+                # The host leaves the request unanswered as well.
+                j("window.receiveCanvas=()=>window.answered=true;send({canvas:'refresh'});0")
+                time.sleep(2)
+                assert not j("window.answered || document.querySelector('.home-widget')")
+                assert not app.errors, app.errors[:1]
+                print("PASS no widgets, no Canvas request, kept layout. Build with --features widgets for the rest")
+                return
+            app.check("!!document.querySelector('.customize')")
             assert j("document.querySelector('.start form input').placeholder") == "Google or address"
             assert not j("document.querySelector('.home-widget') || /take me to/i.test(document.querySelector('.start').outerHTML)")
             click(app, ".customize")

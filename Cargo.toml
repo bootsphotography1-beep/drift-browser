@@ -5,6 +5,11 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+# Off by default. `widgets` puts the New Tab widgets, and Canvas To-Do with
+# them, back into the chrome document and lets the host answer them again.
+[features]
+widgets = []
+
 [build-dependencies]
 base64 = "0.23"
 
