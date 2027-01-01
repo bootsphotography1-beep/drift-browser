@@ -1761,16 +1761,18 @@ impl Shell {
             .filter(|id| cleared && !self.pages.contains_key(id))
             .filter(|id| (self.model.tab(*id)).is_some_and(|t| t.url != BLANK && t.url != SETTINGS))
             .collect();
-        // Making a page keeps this thread busy, but not the chrome. It draws the
-        // tab that was chosen meanwhile, and answers with the rectangles for this
-        // state. That answer waits in the queue until the pages are there.
-        let drawn = self.render();
-        let coming = std::mem::take(&mut self.coming);
-        let made = drawn.and_then(|()| self.make(&coming));
-        if made.is_err() && !coming.is_empty() {
-            // Nothing is on its way after all.
-            self.render()?;
+        let mut made = Ok(());
+        if !self.coming.is_empty() {
+            // Making a page keeps this thread busy, but not the chrome. It draws the
+            // tab that was chosen meanwhile. The page before is still on screen, so
+            // no address is shown until the new one is there. Without this the tabs
+            // only answer later, which is no reason not to make the page.
+            let _ = self.render();
+            let coming = std::mem::take(&mut self.coming);
+            made = self.make(&coming);
         }
+        // The chrome answers with the rectangles for this state.
+        self.render()?;
         made
     }
 
@@ -1794,7 +1796,6 @@ impl Shell {
 
     fn tab_state(&self, t: &floe::model::Tab) -> serde_json::Value {
         let page = self.pages.get(&t.id);
-        // What a page that was just made says of itself (`Page::new`).
         let coming = self.coming.contains(&t.id);
         let web = t.url != BLANK && t.url != SETTINGS;
         // A page that was opened without an address is no start page.
@@ -1808,7 +1809,7 @@ impl Shell {
             "folder": t.folder, "saved": t.saved,
             "icon": self.icons.key(t.id, &t.url),
             "loading": coming || page.is_some_and(|p| p.loading || p.going),
-            "going": page.is_some_and(|p| p.going),
+            "going": coming || page.is_some_and(|p| p.going),
             "fresh": coming || page.is_some_and(|p| !p.settled),
             "asleep": page.is_none() && web && !coming
         });

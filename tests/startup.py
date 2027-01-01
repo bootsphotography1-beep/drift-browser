@@ -476,7 +476,29 @@ def malformed_history_requires_consent(exe, base):
         assert path.read_bytes().startswith(b"FLOE\x00\x01")
 
 
-TESTS = [engine_forgets_visit_urls, legacy_temp_files_are_sealed, malformed_history_requires_consent,
+def no_address_is_shown_before_its_page(exe, base):
+    """While a tab wakes, the page before it is still on screen. It must not be
+    seen under the address of the one that is on its way."""
+    with Place(exe, base) as place:
+        app = place.start()
+        for name in "abcde":
+            if name != "a":
+                app.js("send('new')")
+                app.check("active().url==='about:blank'")
+            app.js(f"send({{go:'{base}/{name}'}})")
+            app.check(f"active().url.endsWith('/{name}') && active().title==='Local fixture' && !active().loading")
+        app.check(f"{REST} && state.tabs.some(t=>t.asleep && t.url.startsWith({json.dumps(base)}))")
+        app.js(f"""(()=>{{window.told=[];const was=window.render;window.render=s=>{{const r=was(s),t=active();
+            told.push([t.id,t.going,t.loading,t.asleep,address.value,address.placeholder]);return r}};
+            window.woken=state.tabs.find(t=>t.asleep && t.url.startsWith({json.dumps(base)}));send({{select:woken.id}})}})()""")
+        app.check("active().id===woken.id && !active().loading && !active().asleep")
+        first, *later = [t for t in app.js("told") if t[0] == app.js("woken.id")]
+        assert first[1:] == [True, True, False, "", "Opening\u2026"], first
+        assert later and later[-1][1] is False and later[-1][4] == app.js("woken.url"), later
+        app.close()
+
+
+TESTS = [no_address_is_shown_before_its_page, engine_forgets_visit_urls, legacy_temp_files_are_sealed, malformed_history_requires_consent,
          download_records_are_sealed,
          saved_rows_unload_remove_and_restart, a_damaged_session_starts_clean, damaged_settings_start_clean,
          a_second_start_hands_its_link_over, personal_can_be_cleared]
