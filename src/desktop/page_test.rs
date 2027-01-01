@@ -1402,11 +1402,14 @@ pub fn site_icons() {
     );
     tour.shell.model.close(next);
 
+    // Another tab came forward when that one closed.
+    tour.shell.command(Command::Select(first)).unwrap();
     tour.go(&format!("{bare}/plain"));
     tour.run(5., |_| false);
+    let there = tour.shell.model.tab(first).unwrap().url.starts_with(bare);
     check(
         "another site never borrows it",
-        icon(&tour.shell, first).is_none(),
+        there && icon(&tour.shell, first).is_none(),
     );
 
     // More tabs than there are places to search, all at once.
