@@ -1850,7 +1850,7 @@ impl Shell {
         let mut tab = json!({
             "id": t.id, "title": t.title, "url": url, "pinned": t.pinned,
             "folder": t.folder, "saved": t.saved,
-            "icon": self.icons.key(t.id, &t.url, |id| self.owner(id)),
+            "icon": self.icons.key(t.id, &t.url, |id| self.tab_owner(id)),
             "loading": coming || page.is_some_and(|p| p.loading || p.going),
             "coming": waits,
             "going": waits || page.is_some_and(|p| p.going),
@@ -1907,7 +1907,7 @@ impl Shell {
             Some(json!({
                 "id": now.id, "playing": now.playing, "muted": now.muted,
                 "title": tab.title, "url": tab.url,
-                "icon": self.icons.key(now.id, &tab.url, |id| self.owner(id)),
+                "icon": self.icons.key(now.id, &tab.url, |id| self.tab_owner(id)),
             }))
         });
         #[cfg_attr(windows, allow(unused_mut))]
@@ -1946,7 +1946,7 @@ impl Shell {
         let heard = self.sound.now().and_then(|now| self.model.tab(now.id));
         let tabs = tabs.chain(heard);
         let tabs = tabs.map(|t| (t.id, t.url.as_str()));
-        let icons = self.icons.deliver(tabs, |id| self.owner(id));
+        let icons = self.icons.deliver(tabs, |id| self.tab_owner(id));
         self.chrome
             .evaluate_script(&format!("{icons}window.render({state})"))?;
         Ok(())
@@ -1964,7 +1964,7 @@ impl Shell {
     }
 
     /// The container of a tab, if the tab is still there.
-    fn owner(&self, id: TabId) -> Option<icons::Owner> {
+    fn tab_owner(&self, id: TabId) -> Option<icons::Owner> {
         (self.model.workspaces.iter())
             .find(|w| w.tabs.iter().any(|t| t.id == id))
             .map(|w| w.profile)
@@ -3204,7 +3204,7 @@ impl Shell {
             Event::Icon(id, url, bytes) => {
                 // The site, and not the whole address, which may have changed since.
                 let here = (self.model.tab(id)).is_some_and(|t| icons::same_site(&t.url, &url));
-                let owner = self.owner(id).filter(|_| here);
+                let owner = self.tab_owner(id).filter(|_| here);
                 let home = self
                     .model
                     .tab(id)
