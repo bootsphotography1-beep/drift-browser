@@ -105,7 +105,7 @@ fn stored<T>(
     path: &Path,
     decode: fn(&[u8]) -> Option<T>,
 ) -> io::Result<Option<T>> {
-    match profile.read(path, 128 * 1024 * 1024) {
+    match profile.read(path, LIMIT) {
         Ok(bytes) => decode(&bytes)
             .map(Some)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Corrupt session store")),
@@ -188,9 +188,11 @@ fn load_from(
     Ok((model, true))
 }
 
-/// What the last write of a file left behind: a hash of what is in it, and how
-/// the file looked right after.
-type Saved = Option<([u8; 32], (std::time::SystemTime, u64))>;
+const LIMIT: u64 = 128 * 1024 * 1024;
+
+/// The last write of a file: a hash of what was to be saved, and one of the
+/// sealed bytes that came on the disk.
+type Saved = Option<([u8; 32], [u8; 32])>;
 
 #[derive(Default)]
 pub(super) struct SaveCache {
@@ -199,11 +201,9 @@ pub(super) struct SaveCache {
 }
 
 /// Nothing for a file that is gone, or is no plain file any more.
-fn look(path: &Path) -> Option<(std::time::SystemTime, u64)> {
-    let file = std::fs::symlink_metadata(path)
-        .ok()
-        .filter(|f| f.is_file())?;
-    Some((file.modified().ok()?, file.len()))
+fn on_disk(path: &Path) -> Option<[u8; 32]> {
+    let bytes = floe::storage::read(path, LIMIT).ok()?;
+    Some(digest(&bytes))
 }
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
@@ -213,13 +213,13 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 
 fn write_if_changed(path: &Path, bytes: &[u8], last: &mut Saved) -> io::Result<bool> {
     let hash = digest(bytes);
-    if last.is_some_and(|(was, seen)| was == hash && look(path) == Some(seen)) {
+    if last.is_some_and(|(was, seen)| was == hash && on_disk(path) == Some(seen)) {
         return Ok(false);
     }
     // A write can fail after it has replaced the file. Then nobody knows what is there.
     *last = None;
     write_atomic(path, bytes)?;
-    *last = look(path).map(|seen| (hash, seen));
+    *last = on_disk(path).map(|seen| (hash, seen));
     Ok(true)
 }
 
@@ -717,6 +717,20 @@ fn unchanged_session_and_pins_are_not_rewritten() {
     assert_eq!(
         save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
         (true, false)
+    );
+    // Also when it looks the same from outside, as after a restored backup.
+    let (when, mut bytes) = (
+        fs::metadata(&pins).unwrap().modified().unwrap(),
+        fs::read(&pins).unwrap(),
+    );
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&pins, &bytes).unwrap();
+    (fs::File::options().write(true).open(&pins).unwrap())
+        .set_modified(when)
+        .unwrap();
+    assert_eq!(
+        save_to_cached(&session, &pins, &model, &mut cache).unwrap(),
+        (false, true)
     );
 }
 
