@@ -1965,18 +1965,21 @@ fn a_session_goes_from_one_store_to_another(events: &EventLoop<Message>) {
     std::thread::spawn(move || {
         for stream in server.incoming() {
             let Ok(mut stream) = stream else { return };
-            let mut buffer = [0; 8192];
-            let size = stream.read(&mut buffer).unwrap_or(0);
-            let text = String::from_utf8_lossy(&buffer[..size]).to_string();
-            let sent = (text.lines())
-                .find_map(|l| l.strip_prefix("Cookie: "))
-                .unwrap_or("nobody");
-            let set = if text.starts_with("GET /in ") {
-                "Set-Cookie: sid=fixture; HttpOnly; SameSite=Lax; Max-Age=9999\r\nSet-Cookie: brief=1\r\n"
-            } else {
-                ""
-            };
-            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n{set}\r\n<title>{sent}</title>");
+            // WebKit may open a connection and ask nothing on it. The next one must not wait.
+            std::thread::spawn(move || {
+                let mut buffer = [0; 8192];
+                let size = stream.read(&mut buffer).unwrap_or(0);
+                let text = String::from_utf8_lossy(&buffer[..size]).to_string();
+                let sent = (text.lines())
+                    .find_map(|l| l.strip_prefix("Cookie: "))
+                    .unwrap_or("nobody");
+                let set = if text.starts_with("GET /in ") {
+                    "Set-Cookie: sid=fixture; HttpOnly; SameSite=Lax; Max-Age=9999\r\nSet-Cookie: brief=1\r\n"
+                } else {
+                    ""
+                };
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n{set}\r\n<title>{sent}</title>");
+            });
         }
     });
     let ids = [(); 3].map(|()| uuid::Uuid::new_v4());

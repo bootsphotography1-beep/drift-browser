@@ -15,7 +15,7 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSEventModifierFlags as Flags, NSMenu, NSMenuItem, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSObject, NSString};
+use objc2_foundation::{ns_string, NSObject, NSString, NSUserDefaults};
 use objc2_web_kit::WKWebView;
 use std::cell::{Cell, RefCell};
 use wry::{WebView, WebViewExtMacOS};
@@ -237,7 +237,7 @@ pub fn inspect(view: &WebView) -> Result<()> {
     };
     let tool: Option<Retained<AnyObject>> = unsafe { msg_send![&*view, _inspector] };
     let tool = tool.ok_or("This page has no inspector")?;
-    for name in [sel!(show), sel!(close), sel!(detach), sel!(isVisible)] {
+    for name in [sel!(show), sel!(close), sel!(isVisible)] {
         let known: bool = unsafe { msg_send![&*tool, respondsToSelector: name] };
         if !known {
             return Err("This WebKit has another inspector".into());
@@ -249,9 +249,13 @@ pub fn inspect(view: &WebView) -> Result<()> {
         allow(false);
     } else {
         allow(true);
-        // A window of its own. Inside this one it would move the page, which floe places.
+        // A window of its own. Inside this one, which WebKit picks when there is room,
+        // it would move the page, which floe places. `detach` only works once it is up.
+        NSUserDefaults::standardUserDefaults().setBool_forKey(
+            false,
+            ns_string!("__WebInspectorPageGroupLevel1__.WebKit2InspectorStartsAttached"),
+        );
         let _: () = unsafe { msg_send![&*tool, show] };
-        let _: () = unsafe { msg_send![&*tool, detach] };
     }
     Ok(())
 }
