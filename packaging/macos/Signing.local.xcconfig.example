@@ -1,0 +1,3 @@
+// Fill in the team from Xcode > Settings > Accounts in the local copy.
+DEVELOPMENT_TEAM =
+CODE_SIGN_IDENTITY = Apple Development

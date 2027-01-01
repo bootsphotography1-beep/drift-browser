@@ -25,27 +25,53 @@ impl Drop for Presence {
 }
 
 impl Presence {
-    fn verify(reason: &str, auth: &Gesture) -> Result<Self> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        let reply = block2::RcBlock::new(move |ok: objc2::runtime::Bool, _: *mut NSError| {
-            let _ = tx.send(ok.as_bool());
+    fn evaluate(ctx: &LAContext, reason: &str, tx: mpsc::SyncSender<bool>) {
+        let reply = block2::RcBlock::new(move |ok: objc2::runtime::Bool, error: *mut NSError| {
+            let _ = tx.send(ok.as_bool() && error.is_null());
         });
-        // SAFETY: LocalAuthentication copies the block. Its channel carries
-        // only a boolean and lives through cancellation on a worker thread.
-        let context = unsafe {
-            let ctx = LAContext::new();
-            ctx.setTouchIDAuthenticationAllowableReuseDuration(0.0);
+        // SAFETY: LocalAuthentication copies the block and only the boolean
+        // decision crosses the worker boundary.
+        unsafe {
             ctx.evaluatePolicy_localizedReason_reply(
                 LAPolicy::DeviceOwnerAuthentication,
                 &NSString::from_str(reason),
                 &reply,
             );
-            Self(ctx)
+        }
+    }
+
+    // A successful Keychain lookup alone does not prove fresh presence.
+    // Bind one explicit policy reply to one operation, then invalidate even
+    // on denial, timeout, or cancellation during the Security call.
+    fn verify(
+        auth: &Gesture,
+        evaluate: impl FnOnce(&LAContext, mpsc::SyncSender<bool>),
+    ) -> Result<Self> {
+        auth.check(AUTH_WINDOW)?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        // SAFETY: a new context is owned exclusively by this operation.
+        let context = Self(unsafe { LAContext::new() });
+        unsafe {
+            context
+                .0
+                .setTouchIDAuthenticationAllowableReuseDuration(0.0)
         };
+        evaluate(&context.0, tx);
         auth.wait_for_auth(rx)?;
-        // SAFETY: subsequent Keychain access must reuse this proof or fail.
+        // SAFETY: Keychain may use only this approval, with no further UI.
         unsafe { context.0.setInteractionNotAllowed(true) };
         Ok(context)
+    }
+
+    fn authorized_read(
+        auth: &Gesture,
+        evaluate: impl FnOnce(&LAContext, mpsc::SyncSender<bool>),
+        read: impl FnOnce(&Presence) -> Result<Key>,
+    ) -> Result<Key> {
+        let context = Self::verify(auth, evaluate)?;
+        let key = read(&context)?;
+        auth.check(AUTH_WINDOW)?;
+        Ok(key)
     }
 
     fn query(&self, name: &str) -> CFRetained<CFMutableDictionary<CFString, CFType>> {
@@ -86,7 +112,9 @@ impl Keystore for Native {
     }
 
     fn create(&self, name: &str, auth: &Gesture) -> Result<Key> {
-        let context = Presence::verify("Create a local floe vault", auth)?;
+        let context = Presence::verify(auth, |ctx, tx| {
+            Presence::evaluate(ctx, "Create a local floe vault", tx)
+        })?;
         let key = new_key()?;
         let q = context.query(name);
         // SAFETY: the accessibility constant is the required protection
@@ -120,8 +148,17 @@ impl Keystore for Native {
     }
 
     fn load(&self, name: &str, reason: &str, auth: &Gesture) -> Result<Key> {
-        let context = Presence::verify(reason, auth)?;
-        let q = context.query(name);
+        Presence::authorized_read(
+            auth,
+            |ctx, tx| Presence::evaluate(ctx, reason, tx),
+            |context| context.read(name, auth),
+        )
+    }
+}
+
+impl Presence {
+    fn read(&self, name: &str, auth: &Gesture) -> Result<Key> {
+        let q = self.query(name);
         let mut raw = ptr::null();
         // SAFETY: request exactly one data object. The Copy rule transfers
         // ownership of the result. Check its runtime type and size before use.
@@ -146,4 +183,49 @@ impl Keystore for Native {
             Ok(key)
         }
     }
+}
+
+#[cfg(test)]
+fn test_vault() -> std::sync::Arc<super::Vault> {
+    std::sync::Arc::new(super::Vault {
+        scope: None,
+        path: Default::default(),
+        keys: Box::new(Native),
+        epoch: Default::default(),
+        pending: Default::default(),
+    })
+}
+
+#[test]
+fn fresh_approval_is_required_even_when_keychain_would_return_cached_bytes() {
+    use objc2::Message;
+    let vault = test_vault();
+    let approved = |_: &LAContext, tx: mpsc::SyncSender<bool>| tx.send(true).unwrap();
+    let cached = |_: &Presence| Ok(Key::default());
+    let mut first = None;
+    Presence::authorized_read(
+        &vault.user_gesture(),
+        |ctx, tx| {
+            first = Some(ctx.retain());
+            approved(ctx, tx);
+        },
+        cached,
+    )
+    .unwrap();
+    let denied = Presence::authorized_read(
+        &vault.user_gesture(),
+        |ctx, tx| {
+            assert!(!std::ptr::eq(ctx, &**first.as_ref().unwrap()));
+            tx.send(false).unwrap();
+        },
+        |_| panic!("must not query Keychain after cancellation"),
+    );
+    assert!(matches!(denied, Err(Error::Denied)));
+
+    let gesture = vault.user_gesture();
+    let late = Presence::authorized_read(&gesture, approved, |ctx| {
+        gesture.cancellation().cancel();
+        cached(ctx)
+    });
+    assert!(matches!(late, Err(Error::Stale)));
 }
