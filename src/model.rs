@@ -319,9 +319,17 @@ impl Workspace {
     /// is down to one tab is none.
     fn settle(&mut self) {
         let tabs = &self.tabs;
-        for split in &mut self.splits {
-            split.panes.retain(|id| tabs.iter().any(|t| t.id == *id));
-            split.shape = split.shape.of(split.panes.len());
+        if self.splits.len() > 2 {
+            let live: HashSet<TabId> = tabs.iter().map(|t| t.id).collect();
+            for split in &mut self.splits {
+                split.panes.retain(|id| live.contains(id));
+                split.shape = split.shape.of(split.panes.len());
+            }
+        } else {
+            for split in &mut self.splits {
+                split.panes.retain(|id| tabs.iter().any(|t| t.id == *id));
+                split.shape = split.shape.of(split.panes.len());
+            }
         }
         self.splits.retain(|s| s.panes.len() > 1);
         self.panes = self.seen();
@@ -1002,8 +1010,9 @@ impl Browser {
         } else if let Some(i) = at {
             ws.splits[i].panes = split.to_vec();
         }
-        ws.tabs
-            .sort_by_key(|t| tabs.iter().position(|&id| id == t.id));
+        let order: std::collections::HashMap<TabId, usize> =
+            tabs.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        ws.tabs.sort_by_key(|t| order.get(&t.id).copied());
         ws.put(id, home);
         ws.settle();
         true
@@ -1282,6 +1291,24 @@ mod tests {
             }
         }
         assert!(b.valid(), "valid() must agree with the invariants");
+    }
+
+    #[test]
+    fn settle_and_arrange_preserve_order_with_many_tabs() {
+        let mut b = Browser::default();
+        let mut ids = vec![1];
+        for i in 0..999 {
+            ids.push(b.new_tab(format!("https://tab-{i}.example/")));
+        }
+        for pair in ids.chunks(2).take(100) {
+            b.select(pair[0]);
+            assert!(b.split_tab(pair[1]));
+        }
+        let mut reversed = ids.clone();
+        reversed.reverse();
+        assert!(b.arrange(&reversed, reversed[0], &[], None));
+        assert_eq!(tab_ids(b.current()), reversed);
+        assert_invariants(&b);
     }
 
     #[test]

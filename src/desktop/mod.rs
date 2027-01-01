@@ -955,6 +955,7 @@ struct Shell {
     asked: Vec<Placement>,
     setup: bool,
     prefs: Preferences,
+    backdrop_stamp: Option<u64>,
     chosen: u32,
     menu: Option<Menu>,
     #[cfg(target_os = "macos")]
@@ -1590,15 +1591,6 @@ impl Shell {
         self.sync()
     }
 
-    /// Whether a window or tab that this one opened may still answer it.
-    fn awaited(&self, id: TabId) -> bool {
-        self.popups.answers(id)
-            || self
-                .pages
-                .values()
-                .any(|p| !p.detached && p.opener == Some(id))
-    }
-
     /// Give each page that asked for a window a popup, or a tab beside it.
     #[cfg(windows)]
     fn answer(&mut self, target: &EventLoopWindowTarget<Message>) -> Result<()> {
@@ -1703,6 +1695,14 @@ impl Shell {
     fn sleep_hidden(&mut self) -> bool {
         let mut visible = self.visible().to_vec();
         visible.extend(self.placed.iter().map(|p| p.id));
+        let mut awaited = self.popups.answering();
+        for page in self.pages.values() {
+            if !page.detached {
+                if let Some(opener) = page.opener {
+                    awaited.insert(opener);
+                }
+            }
+        }
         let live: Vec<_> = self.pages.keys().copied().collect();
         let protected: Vec<_> = self
             .pages
@@ -1720,7 +1720,7 @@ impl Shell {
                     || self.model.tab(**id).is_some_and(|tab| {
                         Url::parse(&tab.url).is_ok_and(|url| address::sensitive(&url))
                     })
-                    || self.awaited(**id)
+                    || awaited.contains(*id)
                     || self.popups.asks(**id)
                     || self.sound.needs(**id)
                     || self.desk.holds(**id)
@@ -1767,26 +1767,26 @@ impl Shell {
     fn sync(&mut self) -> Result<()> {
         self.expire_passwords(None);
         self.persist();
+        let open: HashSet<TabId> = (self.model.workspaces.iter())
+            .flat_map(|w| w.tabs.iter().map(|t| t.id))
+            .collect();
         let placed = &self.placed;
         let gone: Vec<TabId> = (self.pages.keys().copied())
-            .filter(|id| self.model.tab(*id).is_none() && !placed.iter().any(|p| p.id == *id))
+            .filter(|id| !open.contains(id) && !placed.iter().any(|p| p.id == *id))
             .collect();
         for id in gone {
             self.drop_page(id)?;
         }
         // The others still glide away, and nobody wants to hear them do it.
         for (id, page) in &mut self.pages {
-            if page.closed.is_none() && self.model.tab(*id).is_none() {
+            if page.closed.is_none() && !open.contains(id) {
                 page.closed = Some(Instant::now());
                 platform::silence(&page.view);
                 self.proxy.plain.forget(*id);
             }
         }
-        self.snapshots.retain(|id, _| self.model.tab(*id).is_some());
-        self.popups.retain(|id| self.model.tab(id).is_some());
-        let open: HashSet<TabId> = (self.model.workspaces.iter())
-            .flat_map(|w| w.tabs.iter().map(|t| t.id))
-            .collect();
+        self.snapshots.retain(|id, _| open.contains(id));
+        self.popups.retain(|id| open.contains(&id));
         self.icons.keep(|id| open.contains(&id));
         self.save_icons(false);
         self.sleep_hidden();
@@ -1919,7 +1919,7 @@ impl Shell {
             "current": ws.id, "active": ws.active, "panes": self.visible(),
             "shape": ws.shape(), "splits": splits(ws), "folders": ws.folders(),
             "setup": self.setup, "prefs":self.prefs, "chosen": self.chosen,
-            "backdrop": backdrop_folder().and_then(|folder| backdrop::stamp(&folder)),
+            "backdrop": self.backdrop_stamp,
             "material":self.material.is_some(),"containers":supported,
             "menu":menu, "near": near.collect::<Vec<_>>(),
             "mac": cfg!(target_os="macos"),
@@ -2304,7 +2304,9 @@ impl Shell {
                 }
                 Backdrop::Save(data) => {
                     let saved = backdrop::save(&folder, &data);
-                    if saved.is_err() {
+                    if saved.is_ok() {
+                        self.backdrop_stamp = backdrop::stamp(&folder);
+                    } else {
                         eprintln!("floe: the background was not saved");
                     }
                     self.render()?;
@@ -2312,6 +2314,7 @@ impl Shell {
                 }
                 Backdrop::Remove => {
                     backdrop::remove(&folder)?;
+                    self.backdrop_stamp = None;
                     return self.render();
                 }
             };
@@ -2491,7 +2494,10 @@ impl Shell {
                 } else {
                     self.sync()?;
                 }
-                self.show_downloads()?;
+                self.chrome.evaluate_script(&format!(
+                    "window.receiveDownloads({})",
+                    self.desk.initial_state()
+                ))?;
                 #[cfg(target_os = "macos")]
                 if std::env::var_os("FLOE_DIAGNOSTICS").is_some() {
                     // Use the tab's computed family in the running WKWebView.
@@ -3539,14 +3545,42 @@ enum Face {
 // of this view. Never install the capability as a navigation-wide user script.
 fn chrome_document(face: Face) -> (String, String) {
     let channel = uuid::Uuid::new_v4().simple().to_string();
-    let source = include_str!(concat!(env!("OUT_DIR"), "/chrome.html"))
-        .replace("__FLOE_NONCE__", &uuid::Uuid::new_v4().simple().to_string())
-        .replace("__FLOE_CHANNEL__", &channel);
-    let html = match face {
-        Face::Window => source,
-        Face::Early => source.replacen("<html ", "<html data-early inert ", 1),
-        Face::Palette => source.replacen("<body>", "<body class=palette>", 1),
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let template = include_str!(concat!(env!("OUT_DIR"), "/chrome.html"));
+    let mut patch = match face {
+        Face::Window => None,
+        Face::Early => Some(("<html ", "<html data-early inert ")),
+        Face::Palette => Some(("<body>", "<body class=palette>")),
     };
+    let mut html = String::with_capacity(template.len() + 96);
+    let mut push = |html: &mut String, segment: &str| {
+        if let Some((needle, with)) = patch {
+            if let Some((a, b)) = segment.split_once(needle) {
+                html.push_str(a);
+                html.push_str(with);
+                html.push_str(b);
+                patch = None;
+                return;
+            }
+        }
+        html.push_str(segment);
+    };
+    let mut rest = template;
+    while let Some(pos) = rest.find("__FLOE_") {
+        push(&mut html, &rest[..pos]);
+        let tail = &rest[pos..];
+        if let Some(after) = tail.strip_prefix("__FLOE_NONCE__") {
+            html.push_str(&nonce);
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("__FLOE_CHANNEL__") {
+            html.push_str(&channel);
+            rest = after;
+        } else {
+            html.push_str("__FLOE_");
+            rest = &tail["__FLOE_".len()..];
+        }
+    }
+    push(&mut html, rest);
     (html, channel)
 }
 
@@ -3689,6 +3723,7 @@ fn new_shell(
         placed: Vec::new(),
         asked: Vec::new(),
         prefs,
+        backdrop_stamp: backdrop_folder().and_then(|folder| backdrop::stamp(&folder)),
         chosen: 0,
         material,
         #[cfg(target_os = "macos")]
@@ -3784,6 +3819,9 @@ pub fn run() -> Result<()> {
         prefs,
         startup,
     )?;
+    if let Some(p) = &profile {
+        p.clear_preflight();
+    }
     trace("shell prepared");
     let (sender, window) = (events.create_proxy(), first.window.id());
     let leaving = first.leaving.clone();

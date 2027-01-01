@@ -237,6 +237,7 @@ fn load_startup_with(
                 decision == Decision::SetAside
             });
             if retry {
+                profile.clear_preflight();
                 continue;
             }
             result?;

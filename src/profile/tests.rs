@@ -363,3 +363,39 @@ fn a_profile_that_is_open_elsewhere_is_told_apart_from_a_broken_one() {
     let error = Profile::unlock(root.path()).err().unwrap();
     assert_ne!(error.kind(), io::ErrorKind::WouldBlock);
 }
+
+#[test]
+fn preflight_cache_is_one_shot_and_evicted_on_write_or_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let p = Profile::ephemeral().unwrap();
+    let prefs = root.join("preferences.json");
+    let shield = root.join("shield.json");
+    p.write(&prefs, b"{\"v\":1}").unwrap();
+    p.write(&shield, b"{\"enabled\":true}").unwrap();
+    p.prepare_stores(root, false, &mut |_, _| panic!("unexpected recovery"))
+        .unwrap();
+    assert_eq!(p.preflight.lock().unwrap().len(), 2);
+
+    // Consumed once even if the backing file changes right after preflight.
+    fs::write(&prefs, b"mutated").unwrap();
+    assert_eq!(&*p.read(&prefs, 64).unwrap(), b"{\"v\":1}");
+    assert!(p.read(&prefs, 64).is_err());
+
+    // Clear drops any unused entries.
+    p.clear_preflight();
+    assert!(p.preflight.lock().unwrap().is_empty());
+
+    // Restore valid prefs, then verify write eviction and limit enforcement.
+    fs::remove_file(&prefs).unwrap();
+    p.write(&shield, b"{\"enabled\":true}").unwrap();
+    p.prepare_stores(root, false, &mut |_, _| panic!("unexpected recovery"))
+        .unwrap();
+    p.write(&shield, b"{\"enabled\":false}").unwrap();
+    assert_eq!(&*p.read(&shield, 64).unwrap(), b"{\"enabled\":false}");
+
+    p.prepare_stores(root, false, &mut |_, _| panic!("unexpected recovery"))
+        .unwrap();
+    assert!(p.read(&shield, 4).is_err());
+    assert!(p.failed.lock().unwrap().contains(&shield));
+}

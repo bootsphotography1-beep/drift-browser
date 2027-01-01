@@ -479,6 +479,7 @@ function goTo(i, speed) {
 // Follow the host. A switch that this window asked for is already on its way.
 let dockKey = "";
 function syncDock(first) {
+  if (!TOP()) return;
   const key = JSON.stringify([state.spaces.map((s) => s.slice(0, 3)), innerWidth < 640, prefs.font, document.fonts.size]);
   if (key !== dockKey) {
     dockKey = key;

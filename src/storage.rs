@@ -59,15 +59,17 @@ pub fn open_regular(path: &Path, limit: u64) -> io::Result<fs::File> {
     Ok(file)
 }
 
-pub fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub fn read_file(file: fs::File, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    open_regular(path, limit)?
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(io::Error::other("File too large"));
     }
     Ok(bytes)
+}
+
+pub fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    read_file(open_regular(path, limit)?, limit)
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
