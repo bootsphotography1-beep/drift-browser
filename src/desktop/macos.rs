@@ -457,6 +457,10 @@ pub fn shortcuts(chrome: &WebView, proxy: Proxy) -> Result<()> {
         if held(e) || strayed(e) {
             return std::ptr::null_mut();
         }
+        let window = proxy.target.get();
+        if e.keyCode() == DOWN && super::keyboard::chrome(window).is_some_and(|c| in_page(e, &c)) {
+            super::keyboard::down(window);
+        }
         let flags = e.modifierFlags();
         // Leave text and composition events entirely to the first responder.
         if !shortcut_modifiers(flags) {
@@ -579,6 +583,21 @@ fn strayed(e: &NSEvent) -> bool {
         }
         !first.is_null() && first.cast_mut() != view
     }
+}
+
+const DOWN: u16 = 125;
+
+/// Whether a page of the window with this chrome gets the key.
+fn in_page(e: &NSEvent, chrome: &WebView) -> bool {
+    let chrome = chrome.webview();
+    let view = chrome
+        .window()
+        .and_then(|w| w.firstResponder())
+        .and_then(|r| r.downcast::<objc2_web_kit::WKWebView>().ok());
+    let here = chrome
+        .window()
+        .is_some_and(|w| w.windowNumber() == e.windowNumber());
+    here && view.is_some_and(|v| Retained::as_ptr(&v).addr() != Retained::as_ptr(&chrome).addr())
 }
 
 /// Whether the Edit menu would take this Command key.
@@ -1675,13 +1694,27 @@ impl Material {
     }
     /// Glass under the command view, which is a web view of its own. The
     /// numbers are x, y, width, height, corner radius and opacity in that view.
-    pub fn slab(&self, over: &WebView, glass: bool, [x, y, w, h, radius, alpha]: [f64; 6]) {
+    pub fn slab(
+        &self,
+        over: &WebView,
+        glass: bool,
+        dark: bool,
+        [x, y, w, h, radius, alpha]: [f64; 6],
+    ) {
         let over = over.webview();
         let parent =
             unsafe { over.superview() }.filter(|_| glass && alpha > 0. && w > 1. && h > 1.);
         let Some(parent) = parent else {
             return self.slab.view.removeFromSuperview();
         };
+        let look = if dark {
+            NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua })
+        } else {
+            self.base.view.appearance()
+        };
+        if self.slab.view.appearance() != look {
+            self.slab.view.setAppearance(look.as_deref());
+        }
         let host = over.frame();
         let top = if parent.isFlipped() {
             host.origin.y + y

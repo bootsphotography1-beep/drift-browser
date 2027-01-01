@@ -146,7 +146,7 @@ const palette = S(
       opacity: o,
       transform: o < 1 ? `translateY(${((1 - o) * 6).toFixed(2)}px) scale(${mix(0.985, 1, o).toFixed(4)})` : "",
     });
-    if (!state || state.menu || state.login) return;
+    if (!state || state.menu || state.login || state.vault) return;
     const k = mix(0.985, 1, o),
       w = (innerWidth - 16) * k,
       h = (innerHeight - 16) * k;
@@ -176,9 +176,10 @@ function finish(action) {
   revision++;
   dropped().close();
   menus.close();
+  const vault = vaultFloat.leave();
   // A hidden view gets no frames. Never let that keep the command waiting.
   const late = new Promise((done) => setTimeout(done, 260));
-  const gone = document.body.classList.contains("popup") ? Promise.all([dropped().done, menus.done]) : palette.to(0, "palette");
+  const gone = document.body.classList.contains("popup") ? Promise.all([dropped().done, menus.done, vault]) : palette.to(0, "palette");
   Promise.race([gone, late]).then(() => send(action || "dismiss"));
 }
 function dismiss() {
@@ -630,7 +631,7 @@ document.addEventListener("pointerdown", (e) => {
 });
 window.addEventListener("blur", () => {
   // Sign-in redirects can move focus back to the page.
-  if (state && !state.login?.save && (mode || floating)) finish();
+  if (state && !state.login?.save && !state.vault && (mode || floating)) finish();
 });
 
 // The native title area and the navigation controls share a single row.
@@ -823,8 +824,14 @@ window.render = (next) => {
     downloads.reset();
     menus.reset();
     palette.set(0);
-    document.body.classList.toggle("popup", !!state.menu || !!state.login);
+    document.body.classList.toggle("popup", !!state.menu || !!state.login || !!state.vault);
     document.querySelector(".login-offer")?.remove();
+    vaultFloat.clear();
+    if (state.vault) {
+      palette.set(1);
+      vaultFloat.show(state.vault);
+      return;
+    }
     if (state.login) {
       palette.set(1);
       showLoginOffer(state.login);

@@ -45,7 +45,7 @@ def check(browser):
     assert page.evaluate("messages.length") == 1
     page.locator("[type=password]").fill("edited")
     page.locator("button").click()
-    assert page.evaluate("messages.at(-1).slice(2)") == ["save", "alice", "edited"]
+    assert page.evaluate("messages.at(-1).slice(2, 5)") == ["save", "alice", "edited"]
     page.goto(SITE)
     page.evaluate("document.forms[0].action = 'https://child.test/'")
     page.locator("[type=password]").fill("fake")
@@ -70,7 +70,7 @@ def check(browser):
     for n, value in enumerate(["abc@example.test", "old", "new", "new"]):
         page.locator("input").nth(n).fill(value)
     page.locator("button").click()
-    assert page.evaluate("messages.at(-1).slice(2)") == ["save", "abc@example.test", "new"]
+    assert page.evaluate("messages.at(-1).slice(2, 5)") == ["save", "abc@example.test", "new"]
     page.close()
 
 ADA = "ada@example.test"
@@ -140,7 +140,7 @@ def names(browser):
             print("FAIL", browser.browser_type.name, name, got, "instead of", want)
 
     def sent(kind):
-        return [m[3:] for m in page.evaluate("messages") if m[2] == kind]
+        return [m[3:5] + [h for h in m[5:6] if h] for m in page.evaluate("messages") if m[2] == kind]
 
     for name, (body, user, hint) in SAVES.items():
         page.goto(SITE)

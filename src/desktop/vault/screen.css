@@ -1,0 +1,97 @@
+.set:has([data-section=passwords]:not([hidden])) { padding-inline: max(28px, calc(50% - 480px)) }
+@container (width > 600px) {
+  .toc [data-to=passwords] { white-space: nowrap; padding-right: 4px }
+}
+.vault-screen {
+  display: grid; grid-template-columns: minmax(0, 1fr); height: clamp(456px, 62vh, 620px);
+  container: vault / inline-size;
+}
+.vault-screen > .vault-book { min-height: 0 }
+.vault-screen > .slab-dark {
+  grid-area: 1/1; transition: opacity .3s var(--s), transform .3s var(--s);
+}
+.vault-screen > [inert] { opacity: 0; transform: scale(.985); pointer-events: none }
+.vault-screen.softens > .slab-dark { transform: none; transition-property: opacity, filter }
+.vault-screen.softens > [inert] { filter: blur(8px) }
+.vault-screen .vault-book { display: grid; grid-template-columns: 270px minmax(0, 1fr); overflow: hidden }
+.vault-left { display: flex; flex-direction: column; gap: 12px; padding: 14px; min-height: 0; border-right: 1px solid var(--rim) }
+.vault-screen :is(.vault-search,.vault-input) {
+  display: flex; gap: 8px; align-items: center; padding: 0 10px; border-radius: 10px; background: var(--hover);
+  min-height: 36px; color: var(--quiet); box-shadow: inset 0 0 0 1px var(--rim-low); transition: background-color .16s var(--s);
+}
+.vault-screen :is(.vault-search,.vault-input):focus-within { outline: 2px solid var(--sunset-one); outline-offset: 1px }
+.vault-screen input { flex: 1; min-width: 0; width: 100%; padding: 0; height: 34px; border: 0; outline: none; background: none; color: var(--ink); font: inherit }
+.vault-screen input::placeholder { color: var(--quiet) }
+.vault-screen [role=tablist] {
+  position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 3px;
+  background: color-mix(in srgb, var(--sunken) 44%, transparent); border-radius: 11px;
+}
+.vault-screen [role=tablist]::before {
+  content: ""; position: absolute; inset: 3px 50% 3px 3px; border-radius: 8px;
+  background: var(--pressed); box-shadow: inset 0 0 0 1px var(--rim-low), 0 1px 3px var(--shadow);
+  transition: transform .26s var(--s);
+}
+.vault-screen [role=tablist]:has(:last-child[aria-selected=true])::before { transform: translateX(100%) }
+.vault-screen [role=tab] { position: relative; border-radius: 8px; height: 28px }
+.vault-screen [role=tab][aria-selected=true] { color: var(--ink) }
+.vault-list { position: relative; overflow: hidden auto; flex: 1; margin: 0 -6px; scrollbar-width: thin }
+.vault-list .selection { position: absolute; inset: 0 0 auto; background: var(--pressed); height: 56px; border-radius: 10px; transition: transform .24s var(--s) }
+.vault-screen .vault-item {
+  position: relative; display: flex; gap: 12px; align-items: center; height: 56px; width: 100%; padding: 0 10px;
+  text-align: left; color: var(--ink); font: 500 14px/20px var(--fu); border-radius: 10px;
+}
+.vault-screen .vault-item:focus-visible { outline-offset: -2px }
+.vault-words { min-width: 0 }
+.vault-words bdi { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.vault-words bdi + bdi, .vault-head bdi { font: var(--fw) 13px/18px var(--fu); color: var(--quiet) }
+.vault-tools, .vault-actions, .vault-screen .plain { display: flex; align-items: center; gap: 6px; justify-content: center }
+.vault-left > .vault-tools { justify-content: space-between; margin: 0 -4px }
+.vault-right { overflow: hidden auto; scrollbar-width: thin; padding: 32px 24px; overflow-wrap: anywhere }
+.vault-head { display: flex; gap: 14px; align-items: center; margin: 0 0 24px }
+.vault-head .site { width: 48px; height: 48px; border-radius: 14px; font-size: 22px }
+.vault-head .site :is(img, svg[data-i]) { width: 26px; height: 26px }
+.vault-panel strong { display: block; font: 600 19px/26px var(--fu); letter-spacing: -.015em }
+.vault-fields { border-radius: 12px; background: color-mix(in srgb, var(--ink) 6%, transparent) }
+.vault-field {
+  display: grid; position: relative; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 6px; align-items: center;
+  min-height: 50px; padding: 10px 8px 10px 14px; font-size: 13px;
+}
+.vault-field + .vault-field { border-top: 1px solid var(--rim-low) }
+.vault-field > span, .vault-editor :is(label, small), .vault-fixed span { color: var(--quiet); font-size: 13px }
+.vault-field bdi, .vault-fixed bdi { user-select: text; -webkit-user-select: text; white-space: pre-wrap }
+.vault-value { font: 13px/19px ui-monospace, Consolas, monospace }
+.vault-field .vault-tools { gap: 0 }
+.vault-drain { position: absolute; bottom: 0; inset-inline: 10px; height: 1px; background: var(--sunset-one); transform-origin: left; animation: vault-drain 30s linear forwards }
+@keyframes vault-drain { to { transform: scaleX(0) } }
+.vault-screen .vault-panel p:not(.status) { color: var(--quiet); margin: 14px 4px }
+.vault-screen .status { margin: 0; font-size: 12px }
+.vault-screen .status:empty { display: none }
+.vault-screen .vault-list .status { justify-content: center; padding: 24px 12px; overflow-wrap: anywhere }
+.vault-actions { margin: 16px 0 10px; justify-content: flex-start; flex-wrap: wrap }
+.vault-actions .danger { color: var(--danger) }
+.vault-panel .drawn { color: var(--good) }
+.vault-screen .vault-back { display: none; margin-bottom: 14px }
+.vault-back svg { transform: scaleX(-1) }
+.vault-editor { display: grid; gap: 12px; margin-top: 18px }
+.vault-editor label, .vault-fixed span { display: block; margin: 0 0 4px 2px }
+.vault-editor small { margin-top: -10px }
+.vault-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 12px }
+@media (hover: hover) and (pointer: fine) {
+  .vault-screen :is(.vault-item[aria-selected=false], .vault-search, .vault-input):hover { background: var(--pressed) }
+}
+@container vault (width < 620px) {
+  .vault-screen .vault-book { grid-template-columns: minmax(0, 1fr) }
+  .vault-left, .vault-right { grid-area: 1/1; min-width: 0; border: none }
+  .vault-book > [inert] { visibility: hidden }
+  .vault-screen .vault-back { display: grid }
+  .vault-right { padding: 16px }
+}
+@container vault (width < 370px) {
+  .vault-field { grid-template-columns: minmax(0, 1fr) auto }
+  .vault-field > span { grid-column: 1/-1 }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vault-screen > [inert], .vault-screen.softens > [inert] { transform: none; filter: none }
+  .vault-list .selection, .vault-screen [role=tablist]::before { transition: none }
+  .vault-drain { animation: none }
+}

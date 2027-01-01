@@ -31,7 +31,7 @@ const SECTIONS = [
   ["browsing", "Browsing", ["tabs", "side", "search"]],
   ["boxes", "Containers", []],
   ["setup", "Setup", ["heard"]],
-  ["passwords", "Passwords", []],
+  ["passwords", "Passwords &amp; Cards", []],
   ["security", "Security", []],
   ["commands", "Commands", []],
   ["import", "Import", []],
@@ -281,6 +281,7 @@ function settingsPart(id) {
   const turned = separate ? id : "";
   if (turned !== openPage) for (const section of settings.querySelectorAll("section:not([hidden])")) enter(section, 6, "unfold");
   openPage = turned;
+  window.vaultPage(turned === "passwords");
   settings.classList.toggle("separate", separate);
   here(id);
   chosenPart = performance.now();

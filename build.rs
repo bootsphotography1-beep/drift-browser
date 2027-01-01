@@ -25,6 +25,11 @@ fn main() {
         "/*WIDGETS_STYLE*/",
         include_str!("src/desktop/settings.css"),
         include_str!("src/desktop/passwords/ui.css"),
+        include_str!("src/desktop/vault/shared.css"),
+        include_str!("src/desktop/vault/prompt.css"),
+        include_str!("src/desktop/vault/menu.css"),
+        include_str!("src/desktop/vault/unlock.css"),
+        include_str!("src/desktop/vault/screen.css"),
         include_str!("src/desktop/security.css"),
         include_str!("src/desktop/passkeys.css"),
         include_str!("src/desktop/containers.css"),
@@ -86,6 +91,16 @@ fn main() {
         include_str!("src/desktop/import.js"),
         include_str!("src/desktop/passwords/ui.js"),
         "\n",
+        include_str!("src/desktop/vault/shared.js"),
+        "\n",
+        include_str!("src/desktop/vault/prompt.js"),
+        "\n",
+        include_str!("src/desktop/vault/menu.js"),
+        "\n",
+        include_str!("src/desktop/vault/unlock.js"),
+        "\n",
+        include_str!("src/desktop/vault/screen.js"),
+        "\n",
         include_str!("src/desktop/tabs.js"),
         "\n",
         include_str!("src/desktop/player.js"),
@@ -109,8 +124,11 @@ fn main() {
     } else {
         ("false", "", "")
     };
+    // The vault is dark in both appearances. The tokens are registered colors,
+    // which settle where they are declared, so it declares them once more.
+    let night = include_str!("src/desktop/tokens.css").replace("\"]{", "\"] .vault{");
     html = html
-        .replace("/*STYLE*/", styles)
+        .replace("/*STYLE*/", &format!("{night}{styles}"))
         .replace("/*SCRIPT*/", scripts)
         .replace("/*WIDGETS*/", widgets)
         .replace("/*WIDGETS_STYLE*/", widget_styles)

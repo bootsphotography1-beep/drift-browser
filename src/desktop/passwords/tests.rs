@@ -123,6 +123,7 @@ fn save_offer_has_a_bounded_review_window_and_no_secret_in_chrome() {
                 user: "alice".into(),
                 hint: String::new(),
                 secret: Secret::new("synthetic-password".into()),
+                place: About::default(),
             },
             users: vec![],
         }),

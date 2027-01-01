@@ -1,0 +1,78 @@
+/* The vault: dark glass in both appearances. `color-scheme` makes every
+   light-dark() token below it answer for the night, in the ink that is chosen.
+   Shared by the prompt, the menu under a field, the locked tile and the screen. */
+.vault {
+  color-scheme: dark;
+  /* Words would show through anything clearer. The prompt has glass of its own. */
+  --glass: var(--raised);
+  --rim: color-mix(in srgb, var(--ink) 17%, transparent);
+  --rim-low: color-mix(in srgb, var(--ink) 7%, transparent);
+  --quiet: color-mix(in srgb, var(--ink) 68%, var(--raised));
+  /* The last light of the evening. Only what somebody is meant to press wears it. */
+  --sunset: linear-gradient(102deg, #ffb27a, #ff8a68 54%, #f27590);
+  --sunset-ink: #2c0f14;
+  --sunset-one: #ff9a70;
+  --good: #7fd8a2;
+  --out: cubic-bezier(.23, 1, .32, 1);
+  color: var(--ink);
+  font: var(--fw) 14px/20px var(--fu);
+}
+/* A slab and its thin rim. Its corners are --r, and what stands --pad inside
+   it takes --r less --pad, so the curves share a center. */
+.vault .slab-dark, .vault.slab-dark {
+  --r: 18px; --pad: 6px;
+  position: relative; isolation: isolate; border-radius: var(--r); background: var(--glass);
+  box-shadow: 0 1px 2px var(--shadow), 0 6px 14px -6px #00000080;
+}
+.vault .slab-dark::before, .vault.slab-dark::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; z-index: 2;
+  background: linear-gradient(150deg, var(--rim), var(--rim-low) 34%, var(--rim-low) 70%, var(--rim));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+body.mac.native-glass .vault .slab-dark { --glass: color-mix(in srgb, var(--raised) 78%, transparent) }
+.vault bdi { direction: ltr; unicode-bidi: isolate }
+.vault svg[data-i] { width: 16px; height: 16px; flex: none; stroke-width: 1.75 }
+.vault button { transition: background-color .16s var(--s), color .16s var(--s), transform .16s var(--s), opacity .16s var(--s) }
+.vault button:active:not(:disabled) { transform: scale(.975) }
+.vault button:focus-visible { outline: 2px solid var(--sunset-one); outline-offset: 2px }
+.vault button:disabled { cursor: default }
+.vault .primary {
+  position: relative; height: 34px; padding: 0 14px; border-radius: 10px; overflow: hidden; white-space: nowrap;
+  color: var(--sunset-ink); background: var(--sunset); font: 600 13px/18px var(--fu);
+  box-shadow: inset 0 1px #ffffff66, inset 0 0 0 .75px #ffffff26;
+}
+.vault .primary:disabled { opacity: .5 }
+.vault .primary::after { content: ""; position: absolute; inset: 0; background: #fff; opacity: 0; transition: opacity .16s var(--s) }
+.vault .plain { height: 34px; padding: 0 10px; border-radius: 10px; white-space: nowrap; color: var(--quiet); font: 500 13px/18px var(--fu) }
+.vault .round { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--quiet) }
+/* The mark of a site: its own icon, or its first letter. A card shows a card. */
+.vault .site { left: auto; display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 9px; background: color-mix(in srgb, var(--ink) 9%, transparent); box-shadow: inset 0 0 0 .75px var(--rim-low); font: 600 14px/1 var(--fu); color: var(--ink) }
+.vault .site img { width: 18px; height: 18px; border-radius: 4px }
+.vault .bullets { letter-spacing: 2px }
+/* One line that says how the check is going. */
+.vault .status { display: flex; align-items: center; gap: 8px; min-height: 18px; margin: 0; color: var(--quiet); font: var(--fw) 12px/18px var(--fu) }
+.vault .status[data-tone=good] { color: var(--good) }
+.vault .status[data-tone=bad] { color: var(--danger) }
+/* The check is drawn from its short end, as everywhere else in floe. */
+.vault .drawn path { stroke-dasharray: 1; stroke-dashoffset: 0; animation: vault-draw .34s var(--s) }
+@keyframes vault-draw { from { stroke-dashoffset: 1 } }
+/* Three quiet dots while the device is asking. */
+.vault .wait { display: inline-flex; gap: 3px }
+.vault .wait i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: vault-wait 1.2s var(--s) infinite alternate }
+.vault .wait i:nth-child(2) { animation-delay: .2s }
+.vault .wait i:nth-child(3) { animation-delay: .4s }
+@keyframes vault-wait { from { opacity: .25 } to { opacity: 1 } }
+@media (hover: hover) and (pointer: fine) {
+  .vault .primary:not(:disabled):hover::after { opacity: .14 }
+  .vault :is(.plain, .round):not(:disabled):hover { background: var(--hover); color: var(--ink) }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vault button:active:not(:disabled) { transform: none }
+  .vault .wait i, .vault .drawn path { animation: none }
+}
+/* The floating view ends 8px from the slab, and so does its shade. */
+.vault-menu .slab-dark { box-shadow: 0 1px 2px var(--shadow), 0 3px 8px -3px #00000080 }
+/* In the floating view nothing else is there. */
+.palette:has(> .vault) :is(aside, #bar, #menu) { display: none }

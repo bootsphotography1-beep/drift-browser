@@ -1,0 +1,33 @@
+.vault-screen .vault-unlock {
+  align-self: center; justify-self: center; width: min(340px, 100%); min-height: 267px;
+  padding: 32px 22px; display: flex; flex-direction: column; align-items: center; text-align: center;
+}
+.vault-unlock .emblem {
+  display: grid; place-items: center; position: relative; width: 72px; height: 72px; margin-bottom: 22px;
+  background: var(--hover); border-radius: 21px; box-shadow: inset 0 0 0 1px var(--rim); color: var(--quiet);
+}
+.vault-unlock .emblem svg[data-i] { grid-area: 1/1; width: 38px; height: 38px; stroke-width: 1.4 }
+.vault-unlock strong { font: 600 17px/23px var(--fu); letter-spacing: -.015em; margin-bottom: 16px }
+.vault-unlock .primary { width: 100%; height: 38px; margin: 4px 0 }
+.vault-unlock .plain { font-size: 12px }
+.vault-screen .vault-unlock .status { justify-content: center; margin: -6px 0 10px; max-width: 260px }
+.vault-screen .vault-unlock .status:empty { display: none }
+.vault-screen .vault-unlock .status:last-child { margin: 4px 0 0 }
+.vault-screen .vault-unlock[data-phase=checking] .status:not(:last-child) { margin: 4px 0; height: 38px; font-size: 14px; color: var(--ink) }
+/* What was asked fades where it stands, and the check takes its place. */
+.vault-unlock[data-phase=success] strong { color: var(--good) }
+.vault-screen .vault-unlock[data-phase=success] :is(.status, .plain) { opacity: 0; transition: opacity .12s var(--s) }
+.vault-screen .vault-unlock[data-phase=success] .status:not(:last-child) { margin: 4px 0; height: 38px; font-size: 14px }
+.vault-unlock .emblem .drawn { color: var(--good) }
+.vault-unlock .emblem svg:nth-child(2), .vault-unlock .emblem i, .vault-unlock .emblem::after { opacity: 0; transition: opacity .2s var(--s) }
+.vault-unlock .emblem::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--sunset-one) }
+.vault-unlock .emblem i { position: absolute; top: 17px; width: 48px; height: 1px; background: var(--sunset-one); box-shadow: 0 0 6px var(--sunset-one) }
+.vault-unlock[data-phase=checking] svg:nth-child(2) { opacity: 1; color: var(--sunset-one) }
+@media (prefers-reduced-motion: no-preference) {
+  .vault-unlock[data-phase=checking] .emblem :where(i, svg:nth-child(2)), .vault-unlock[data-phase=checking] .emblem::after { animation: vault-scan 1.4s var(--s) infinite alternate }
+  .vault-unlock[data-phase=checking] .emblem i { opacity: 1; animation-name: vault-beam }
+  .vault-unlock[data-phase=checking] .emblem::after { animation-name: vault-breathe }
+}
+@keyframes vault-scan { from { clip-path: inset(0 0 100%) } to { clip-path: inset(0) } }
+@keyframes vault-beam { to { transform: translateY(38px) } }
+@keyframes vault-breathe { to { opacity: .45 } }

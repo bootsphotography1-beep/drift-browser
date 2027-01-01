@@ -466,6 +466,7 @@ mod native {
 
 #[cfg(target_os = "macos")]
 mod native {
+    use super::super::locker;
     use super::*;
     use block2::{DynBlock, RcBlock};
     use floe::address;
@@ -477,12 +478,13 @@ mod native {
     };
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{
-        ns_string, NSArray, NSData, NSDictionary, NSError, NSProgressReporting, NSString,
-        NSURLResponse, NSURL,
+        ns_string, NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSProgressReporting,
+        NSString, NSURLResponse, NSURL,
     };
     use objc2_web_kit::{
         WKDownload, WKDownloadDelegate, WKFrameInfo, WKNavigation, WKNavigationAction,
-        WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse, WKWebView,
+        WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+        WKNavigationResponsePolicy, WKWebView,
     };
     use std::{cell::Cell, rc::Weak};
     use wry::WebViewExtMacOS;
@@ -586,6 +588,28 @@ mod native {
                     self.ivars()
                         .rest
                         .webView_decidePolicyForNavigationAction_decisionHandler(view, action, answer)
+                };
+            }
+
+            // The vault wants to know how the answer to a sign-in began. It hears a
+            // number, and wry decides about the page as ever.
+            #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+            fn answered(
+                &self,
+                view: &WKWebView,
+                response: &WKNavigationResponse,
+                answer: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
+            ) {
+                let me = self.ivars();
+                if me.from.popup.is_none() && unsafe { response.isForMainFrame() } {
+                    let http = unsafe { response.response() }.downcast::<NSHTTPURLResponse>();
+                    let status = http.ok().and_then(|r| u16::try_from(r.statusCode()).ok());
+                    let news = locker::News::Answer(me.from.tab, status.unwrap_or(0), true);
+                    let _ = me.proxy.send_event(Event::Locker(news));
+                }
+                unsafe {
+                    me.rest
+                        .webView_decidePolicyForNavigationResponse_decisionHandler(view, response, answer)
                 };
             }
 

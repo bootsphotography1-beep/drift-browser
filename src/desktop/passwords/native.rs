@@ -80,10 +80,11 @@ pub fn copy(password: &str) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 pub fn copy(password: &str) -> Result<()> {
-    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+    use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardTypeString};
     use objc2_foundation::NSString;
     let board = NSPasteboard::generalPasteboard();
-    board.clearContents();
+    // Not for the clipboard that nearby devices share.
+    board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
     for marker in [
         "org.nspasteboard.ConcealedType",
         "org.nspasteboard.TransientType",

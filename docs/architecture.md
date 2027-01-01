@@ -398,3 +398,15 @@ Only the main document can propose a login. The detector checks secure context, 
 The floating view uses the bundled chrome channel. Account selections use a short-lived offer ID. A fresh LAContext permits Touch ID or the Mac account password. Desktop UserConsentVerifier asks Windows Hello for an enrolled method, including PIN. If Hello has no device or enrollment, or retries are exhausted, Windows Security prompts on the secure desktop. Native code briefly unpacks the credential into zeroizing buffers, validates it with Windows and compares the resulting SID to the process account. Failure or cancellation grants no access. The host checks the request ID, tab, container, expiry and destination again before using a credential. Fill also checks the destination inside the executing document and targets a per-document callback. Submitted passwords and authorized fills pass transiently through the engine in memory. A site can read the value filled into its own page.
 
 The manager masks revealed values after 15 seconds or on blur, and locks after one minute or on leaving the section. Copy uses Windows clipboard history and roaming exclusions or macOS concealed and transient pasteboard markers. Other clipboard readers can still retain a copy.
+
+### The vault for passwords and cards
+
+A second, stricter store beside the login index above. It holds logins and payment cards per container, and it only acts once somebody has set it up in **Settings > Passwords & Cards**. Where both know a site, the login index keeps the site until its login is saved in the vault.
+
+- `src/vault/` is the core: encryption, the system check, exact-origin rules and the detection of a finished sign-in. See [its API](security/vault-api.md) and [threat model](security/vault-threat-model.md).
+- `src/desktop/locker/` is the host. It alone holds the vault, ties each request to the tab, address and document it came from, and asks the system for the check.
+- `src/desktop/vault/` is what people see: the save prompt under the address field, the menu at a field, the locked screen and the list. [The vault's chrome](security/vault-ui.md) says what those views may know and for how long.
+- The save prompt is clear gray glass without a color of its own, in every ink. Its light and its shade end in an ordered dither, which stays at the edge and never runs under the words. The glass opens, grows and closes on springs from `floe-motion.js`. It may go a little too far, and the words never do. With reduced motion it only fades.
+- A page reaches none of this. `detect.js` reports that a field has the focus and where it is. It does not learn that anything is saved until somebody chooses to fill it.
+
+`tests/vault_prompt_ui.py`, `tests/vault_menu_ui.py`, `tests/vault_screen_ui.py` and `tests/vault_forms.py` run in Chromium and WebKit with made-up data and a made-up host.
