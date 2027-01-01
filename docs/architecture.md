@@ -206,9 +206,20 @@ WebView2 reports a page's icon through `FaviconChanged` and hands over the decod
 
 The outermost pixel of an undecorated Windows window belongs to DWM. `Material::edge` paints it in the canvas color of the current ink, because removing the border lets the gray backdrop through.
 
+## The menu bar on macOS
+
+tao starts without a menu bar. `menubar.rs` is the table of what is in floe's: each item runs a `Command` that the window has anyway, or an action of AppKit. `macos_menu.rs` builds the menus from it. The table has no AppKit in it, so its tests run on Windows as well. They compare it with `shortcut`, which both systems use for the plain ⌘/Ctrl keys, so a new shortcut without a menu item fails, and so does an item whose key does something else.
+
+- The key monitor in `macos.rs` takes a plain ⌘ key before the menu can. The menu acts for the pointer and for ⇧⌘T, ⌥⌘I and the keys of AppKit. No key acts twice.
+- `allowed` decides what can be picked, and AppKit asks it for the shortcut as well. In a popup, the inspector or About, only Close Tab is on, and it closes that window. During the tour only Open Location is on. Behind a dialog nothing is.
+- **Developer Tools** opens WebKit's own inspector for the page in front, in a window of its own. It is allowed for that page when somebody picks the item, and for no other. Picking it again closes it and ends that. If it is closed with its own button or ⌘W instead, the page keeps Inspect Element in its context menu until the menu bar closes the inspector or the tab goes. `isInspectable` stays off in a release, so Safari and other processes cannot attach. The views of floe itself are never offered, and `Command::Inspect` cannot be sent by a document. The switches are private to WebKit and are checked before use.
+- floe has one window. A second one would write the same session and history files, so there is no New Window. Imported bookmarks become a folder of tabs, so there is no Bookmarks menu either.
+
+`sh tools/macos-menu.sh` picks the items in the real app and presses their keys.
+
 ## Edit keys and passkeys on macOS
 
-tao starts without a menu bar, and WebKit only learns of ⌘C and the others from the actions of an Edit menu. `menu` in `macos.rs` adds one. A page sees an edit key first (`offer`), because editors with a history of their own handle ⌘Z themselves. When the page has no use for the key, WebKit gives it back and the menu acts. That takes a change to tao's content view, which swallows the question WebKit asks on the way (`answer`).
+WebKit only learns of ⌘C and the others from the actions of the Edit menu. A page sees an edit key first (`offer`), because editors with a history of their own handle ⌘Z themselves. When the page has no use for the key, WebKit gives it back and the menu acts. That takes a change to tao's content view, which swallows the question WebKit asks on the way (`answer`).
 
 WebKit handles WebAuthn in tabs, frames and sign-in popups. floe leaves `PublicKeyCredential` and `navigator.credentials.get/create` intact, including when the app is signed ad hoc. The presence of the API does not guarantee an available authenticator. Sites can query platform and conditional availability. WebKit enforces the secure context, frame policy, caller origin and relying party (RP) ID, and macOS presents the verification options (such as Touch ID or a system password) when available. The browser never receives the challenge, credential or assertion over IPC. The local password vault's device-owner check cannot sign a WebAuthn challenge.
 

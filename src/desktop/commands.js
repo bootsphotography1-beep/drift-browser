@@ -56,10 +56,11 @@ function commandReference(part) {
     ["Reload page", "Mod R", "refresh", "reload"],
     ["Zoom in", "Mod +", "plus =", "plus"], ["Zoom out", "Mod -", "minus", "minus"],
     ["Reset zoom", "Mod 0", "actual size", "rotate-ccw"],
+    ...(mod === "⌘" ? [["Developer Tools", "Mod Option I", "inspector inspect element", "settings"]] : []),
   ]);
   group("Tabs & folders", "folder", [
     ["New tab", "Mod T", "open", "plus"], ["Close tab or popup", "Mod W", "", "close"],
-    ["Reopen closed tab", "@Palette", "restore", "undo-2"],
+    ["Reopen closed tab", mod === "⌘" ? "Mod Shift T" : "@Palette", "restore", "undo-2"],
     ["Select an open tab", "@Palette", "", "history"], ["Pin or unpin tab", "@Palette", "pinned tabs", "pin"],
     ["Close all unpinned tabs", "@Palette", "", "close"],
     ["Create folder", "@Palette", "", "folder-plus"], ["Pin folder", "@Palette", "pinned", "pin"],

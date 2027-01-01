@@ -266,7 +266,7 @@ pub use native::Anchor;
 #[cfg(windows)]
 pub use native::{listen, open};
 #[cfg(target_os = "macos")]
-pub use native::{owner, Host};
+pub use native::{owner, popup_of, Host};
 
 #[cfg(target_os = "macos")]
 mod native {
@@ -740,7 +740,11 @@ mod native {
 
     /// The popup an event was sent to.
     pub fn owner(event: &NSEvent) -> Option<u32> {
-        let window = event.window(MainThreadMarker::new()?)?;
+        popup_of(&*event.window(MainThreadMarker::new()?)?)
+    }
+
+    /// The popup that a window belongs to.
+    pub fn popup_of(window: &NSWindow) -> Option<u32> {
         let host = window.delegate()?;
         let host: &AnyObject = (*host).as_ref();
         host.downcast_ref::<Host>()?.ivars().popup

@@ -1,4 +1,8 @@
-use super::{shield::Shield, Event, Proxy, Result, TabId, WindowId};
+use super::{
+    menubar::{Front, With, EDIT},
+    shield::Shield,
+    Event, Proxy, Result, TabId, WindowId,
+};
 use block2::RcBlock;
 use floe::filter::Policy;
 use objc2::{
@@ -442,7 +446,7 @@ pub fn raise(view: &WebView) -> Result<()> {
 }
 
 pub fn shortcuts(chrome: &WebView, proxy: Proxy) -> Result<()> {
-    menu()?;
+    super::menu::install(chrome, proxy.clone())?;
     host(chrome)?;
     trackpad(proxy.clone())?;
     rim(proxy.clone())?;
@@ -464,27 +468,23 @@ pub fn shortcuts(chrome: &WebView, proxy: Proxy) -> Result<()> {
             return std::ptr::null_mut();
         }
         if flags.contains(Flags::Command) && !flags.intersects(Flags::Option | Flags::Control) {
-            let popup = super::popup::owner(e);
             if let Some(action) = e
                 .charactersIgnoringModifiers()
                 .and_then(|s| s.to_string().chars().next())
                 .filter(|&c| !flags.contains(Flags::Shift) || c == '+')
                 .and_then(super::shortcut)
             {
-                // The other shortcuts belong to the main window.
-                let event = match (popup, action) {
-                    (Some(id), super::Command::CloseActive) => {
-                        Event::Popup(id, super::popup::News::Closed)
+                let window = MainThreadMarker::new().and_then(|main| e.window(main));
+                match (super::menu::meant_for(window.as_deref()), action) {
+                    (Front::Main, action) => issue(&proxy, action),
+                    (_, super::Command::Quit) => issue(&proxy, super::Command::Quit),
+                    (Front::Popup(id), super::Command::CloseActive) => {
+                        let _ = proxy.send_event(Event::Popup(id, super::popup::News::Closed));
                     }
-                    (Some(_), action) if !matches!(action, super::Command::Quit) => {
-                        return event.as_ptr()
-                    }
-                    (_, action) => {
-                        super::keyboard::claim(proxy.target.get(), &action);
-                        Event::Command(action)
-                    }
-                };
-                let _ = proxy.send_event(event);
+                    // The other shortcuts belong to the main window. The menu bar
+                    // closes the inspector and leaves the rest alone.
+                    _ => return event.as_ptr(),
+                }
                 return std::ptr::null_mut();
             }
         }
@@ -497,84 +497,10 @@ pub fn shortcuts(chrome: &WebView, proxy: Proxy) -> Result<()> {
     Ok(())
 }
 
-/// The Edit menu: title, key, whether Shift goes with it, and the action.
-/// AppKit sends each action to the view that has the keyboard, which is how
-/// text fields in WebKit learn of Command-C and the others.
-const EDIT: [Option<(&str, &str, bool, &std::ffi::CStr)>; 8] = [
-    Some(("Undo", "z", false, c"undo:")),
-    Some(("Redo", "z", true, c"redo:")),
-    None,
-    Some(("Cut", "x", false, c"cut:")),
-    Some(("Copy", "c", false, c"copy:")),
-    Some(("Paste", "v", false, c"paste:")),
-    Some(("Delete", "", false, c"delete:")),
-    Some(("Select All", "a", false, c"selectAll:")),
-];
-
-/// tao starts without a menu bar, and without one no edit shortcut works.
-fn menu() -> Result<()> {
-    use objc2::runtime::Sel;
-    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
-    let main = MainThreadMarker::new().ok_or("Expected main thread")?;
-    let text = NSString::from_str;
-    let item = |title: &str, key: &str, flags: Flags, action| {
-        // Every action is a standard one that AppKit validates by its sender.
-        let item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(main),
-                &text(title),
-                Some(action),
-                &text(key),
-            )
-        };
-        item.setKeyEquivalentModifierMask(flags);
-        item
-    };
-    let bar = NSMenu::new(main);
-    let add = |title: &str| {
-        let head = NSMenuItem::new(main);
-        let menu = NSMenu::initWithTitle(NSMenu::alloc(main), &text(title));
-        head.setSubmenu(Some(&menu));
-        bar.addItem(&head);
-        menu
-    };
-    let app = add("floe");
-    app.addItem(&item("Hide floe", "h", Flags::Command, objc2::sel!(hide:)));
-    app.addItem(&item(
-        "Hide Others",
-        "h",
-        Flags::Command | Flags::Option,
-        objc2::sel!(hideOtherApplications:),
-    ));
-    app.addItem(&item(
-        "Show All",
-        "",
-        Flags::empty(),
-        objc2::sel!(unhideAllApplications:),
-    ));
-    app.addItem(&NSMenuItem::separatorItem(main));
-    app.addItem(&item(
-        "Quit floe",
-        "q",
-        Flags::Command,
-        objc2::sel!(terminate:),
-    ));
-    let edit = add("Edit");
-    for entry in EDIT {
-        let Some((title, key, shift, action)) = entry else {
-            edit.addItem(&NSMenuItem::separatorItem(main));
-            continue;
-        };
-        let shift = if shift { Flags::Shift } else { Flags::empty() };
-        edit.addItem(&item(
-            title,
-            key,
-            Flags::Command | shift,
-            Sel::register(action),
-        ));
-    }
-    NSApplication::sharedApplication(main).setMainMenu(Some(&bar));
-    Ok(())
+/// Runs what a shortcut or the menu bar asked of the main window.
+pub fn issue(proxy: &Proxy, command: super::Command) {
+    super::keyboard::claim(proxy.target.get(), &command);
+    let _ = proxy.send_event(Event::Command(command));
 }
 
 fn shortcut_modifiers(flags: Flags) -> bool {
@@ -661,8 +587,10 @@ fn editing(e: &NSEvent) -> bool {
     let key = e
         .charactersIgnoringModifiers()
         .map(|s| s.to_string().to_lowercase());
-    EDIT.iter().flatten().any(|(_, k, shift, _)| {
-        !k.is_empty() && key.as_deref() == Some(*k) && *shift == flags.contains(Flags::Shift)
+    EDIT.iter().flatten().any(|item| {
+        !item.key.is_empty()
+            && key.as_deref() == Some(item.key)
+            && (item.with == With::Shift) == flags.contains(Flags::Shift)
     })
 }
 
