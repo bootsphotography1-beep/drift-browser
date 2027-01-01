@@ -1,42 +1,10 @@
 /* See prompt.js. The slab stands 8px inside the view, and 24px over its end, which
-   leaves its shade room. It has no color of its own, whatever ink is chosen: the
-   only color in it is that of the page behind. Its light and its shade end in dots.
-   The selector outweighs the inks that build.rs hands to the vault. */
-:root body .vault.vault-prompt {
-  position: fixed; inset: 8px 8px auto;
-  --ink: #fff; --raised: #131314; --hover: #ffffff1c; --sunset-one: #fff; --good: #fff;
-  /* Smoked just enough to read the words over a white page as well as a black one.
-     A clearer glass in Settings does not go under that. */
-  --tint: color-mix(in srgb, var(--raised) max(30%, 30% + var(--tint-shift)), transparent);
-  --rim: #ffffffa6; --rim-low: #ffffff2b;
-  --quiet: #ececec;
-}
+   leaves its shade room. */
+.vault-prompt { position: fixed; inset: 8px 8px auto }
 .vault-prompt .slab { position: relative }
+.vault-prompt .slab-dark { transform-origin: var(--tip, 90%) 0 }
 .vault-prompt .clip { position: absolute; inset: 0; overflow: hidden; border-radius: 18px }
-.vault-prompt .slab-dark {
-  position: absolute; inset: 0; overflow: hidden; background: var(--raised); transform-origin: var(--tip, 90%) 0;
-  /* All of it within the room there is: 8px at the sides, 24px below. */
-  box-shadow: 0 1px 2px #00000040, 0 4px 8px -4px #00000052, 0 12px 18px -12px #00000066;
-}
-.vault-prompt .behind { position: absolute; inset: 0; opacity: 0; transition: opacity .2s var(--s) }
-/* Without the glass of Settings, and for whoever asks for less of it, it is solid. */
-body.glass .vault-prompt .frosted .behind { opacity: 1 }
-.vault-prompt .behind canvas { position: absolute; left: -32px; top: -32px; width: calc(100% + 64px); height: 544px; filter: blur(14px) }
-.vault-prompt .behind::before, .vault-prompt .behind::after { content: ""; position: absolute; inset: 0; z-index: 1; background: var(--tint) }
-.vault-prompt .behind::before { mix-blend-mode: multiply; background: linear-gradient(200deg, #808080, #6e6e6e 55%, #787878) }
-/* Light caught inside the edge. */
-.vault-prompt .slab-dark::after {
-  content: ""; position: absolute; inset: 0; z-index: 2; border-radius: inherit;
-  box-shadow: inset 0 1px 0 #ffffff66, inset 0 -1px 0 #ffffff26, inset 0 0 0 3px #ffffff0a, inset 0 0 14px -4px #ffffff4d;
-}
-/* And let go of in dots, which are never under the words. */
-.vault-prompt .dots { position: absolute; left: 0; z-index: 1; image-rendering: pixelated; pointer-events: none }
-.vault-prompt .dots.near { top: 0 }
-.vault-prompt .dots.far { bottom: 0 }
 .vault-prompt .dots.shade { top: 100%; z-index: 0 }
-/* The system blurs what is behind it here. */
-:root body.mac.glass .vault.vault-prompt { --tint: color-mix(in srgb, var(--raised) max(42%, 42% + var(--tint-shift)), transparent) }
-body.mac.glass .vault-prompt .slab-dark { background: var(--tint) }
 .vault-prompt .body { position: absolute; inset: 0 0 auto; padding: 14px }
 .vault-prompt h2 { margin: 0; color: var(--ink); font: 600 15px/20px var(--fu); letter-spacing: -.005em }
 /* A long name may end early. An address never does: its end says whose it is. */
@@ -47,9 +15,8 @@ body.mac.glass .vault-prompt .slab-dark { background: var(--tint) }
 .vault-prompt .secret > span { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text }
 .vault-prompt .secret > span:not(.bullets) { font: 13px/18px ui-monospace, Consolas, monospace }
 .vault-prompt [hidden] { display: none }
-.vault-prompt .status { margin-top: 12px }
+.vault-prompt p.status { margin-top: 12px }
 .vault-prompt .status svg { stroke-width: 2.25 }
-.vault-prompt .status[data-tone=bad] { color: color-mix(in srgb, var(--danger) 55%, #fff) }
 .vault-prompt .tuck { display: grid; grid-template-rows: 0fr; opacity: 0; transition: opacity .22s var(--s) }
 .vault-prompt .tuck > div { min-height: 0; overflow: hidden }
 .vault-prompt .tuck.open { grid-template-rows: 1fr; opacity: 1 }
@@ -60,17 +27,15 @@ body.mac.glass .vault-prompt .slab-dark { background: var(--tint) }
 .vault-prompt .head { display: flex; align-items: center; gap: 12px }
 .vault-prompt .head > div:last-child { min-width: 0 }
 /* 18 px outside less 14 px of space would be a 4 px corner. The tray keeps to the rim instead, 8 px in, and is 10 px round. */
-.vault-prompt .fields { margin: 14px -6px 0; border-radius: 10px; background: color-mix(in srgb, var(--ink) 5%, transparent) }
+.vault-prompt .fields { margin: 14px -6px 0; border-radius: 10px; background: var(--wash) }
 .vault-prompt .fields .field { border-top: 1px solid var(--rim-low) }
 .vault-prompt .fields > .field:first-child { border-top: 0 }
 .vault-prompt .was { display: flex; align-items: center; gap: 8px; min-width: 0 }
 .vault-prompt .was svg { color: var(--quiet) }
 .vault-prompt .go { display: grid; margin: 12px -6px 0 }
 .vault-prompt .go > button { height: 38px }
-.vault-prompt .primary { color: #111112; background: linear-gradient(#fff, #ffffffe6); box-shadow: 0 1px 2px #0000003d }
-.vault-prompt .primary::after { background: #000 }
 .vault-prompt .quiet { display: flex; justify-content: space-between; margin: 4px -6px -8px }
-@media (prefers-reduced-motion: reduce) { .vault-prompt :is(.tuck, .behind) { transition: none } }
+@media (prefers-reduced-motion: reduce) { .vault-prompt .tuck { transition: none } }
 
 /* The key that the prompt hangs from, in the chrome itself. */
 #bar #vault-key { flex: none; width: 28px; height: 28px; border-radius: 6px; transition: background-color .16s var(--s), transform .16s var(--s) }

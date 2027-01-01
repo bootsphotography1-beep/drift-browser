@@ -584,7 +584,7 @@ enum Event {
     Icon(TabId, String, Option<Vec<u8>>),
     #[cfg(windows)]
     Sample(TabId, u32, String),
-    /// What the save prompt with this token covers, one view at a time.
+    /// What the prompt or menu with this token covers, one view at a time.
     #[cfg(windows)]
     Behind(locker::Behind, String),
     #[cfg(target_os = "macos")]

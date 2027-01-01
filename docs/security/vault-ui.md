@@ -54,17 +54,42 @@ The prompt after a sign-in (`prompt.js`):
 - The prompt never takes the keyboard from the page. A press on the key in the
   address field sends `{focus: token}`, and the host then moves the keyboard in
   and calls `window.vaultFocus()`.
-- Its glass shows what is behind it. On macOS the system blurs that, and floe sees
-  none of it. On Windows every view is a window of its own, so the host sends
-  pictures of the views that the prompt covers, chrome first:
-  `window.vaultBehind(token, index, of, [x, y, width, height], jpeg)`. They go to
-  this one view of floe's own and nowhere else: not to a page, a file or a log.
-  They are drawn at a quarter of their size, blurred, and dropped with the prompt.
-  None are taken when the glass is off in Settings.
+- Its glass shows what is behind it. See [the glass](#the-glass).
 - `{height: [token, px]}` reports the room that the slab needs, with 8px above it
   and 24px under it for its shade.
 - `window.vaultPeek(token, value)` is ready for a host that can show the submitted
   password. Nothing calls it yet, and without `peek` there is no button for it.
+
+### The glass
+
+One clear, neutral glass (`glass` in `shared.js`) lies under the prompt, the menu, the
+locked tile and the list. None of them takes a color from the chosen ink.
+
+- On macOS the system blurs what is behind the prompt and the menu, and floe sees
+  none of it. On Windows every view is a window of its own, so the host sends
+  pictures of the views that these two cover, chrome first:
+  `window.vaultBehind(token, index, of, [x, y, width, height], jpeg)`. They go to
+  this one view of floe's own and nowhere else: not to a page, a file or a log.
+  They are blurred there and dropped when it closes. None are taken when the glass
+  is off in Settings.
+- For a menu that opens upwards, `y` counts from its lower edge, because its top
+  moves while it grows.
+- The pictures are drawn at a quarter of their size, which a blur of 14px hides.
+- The locked tile and the list lie in the chrome window itself. There the web engine
+  blurs what is behind them, on macOS too, and no picture is taken.
+- All four have the same fill (`--smoke`), blur, rim and dots. The fill is just dense
+  enough to read white words over a white page, so no text needs a band of its own.
+- What stands on the glass has one tone at most (`--wash`), which lifts it a little
+  and is at rest never laid on itself. What is chosen also has a thin white outline.
+- On macOS the fill is thinner on all four, because less light reaches it: through the
+  system's own glass under the floating views, and through Settings, which are
+  see-through themselves. That brings both systems to about the same tone.
+- The clarity slider can make the glass denser and never thinner than this.
+- With less transparency, more contrast or forced colors, or with the glass off in
+  Settings, all four are solid `#131314` without a blur.
+
+`tests/vault_glass_ui.py` measures the contrast of every text, pixel by pixel, over
+white, black, striped and colored pages.
 
 The menu under a field (`menu.js`):
 
