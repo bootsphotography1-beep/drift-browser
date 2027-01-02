@@ -8,7 +8,7 @@
 //! FLOE_UPDATE_KEY            The secret key, for `sign`.
 //! FLOE_UPDATE_PASSWORD_FILE  A file with its password. Without one it is asked for.
 use floe::update::{
-    manifest::{hex, File},
+    manifest::{hex, File, LIMIT},
     running, Keys, Manifest, Version, MANIFEST, SIGNATURE,
 };
 use minisign::{KeyAlgorithm, KeyPair, SecretKey, SecretKeyBox};
@@ -18,6 +18,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -37,10 +38,10 @@ fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match arguments[..] {
-        ["keygen", folder] => keygen(Path::new(folder), password()?),
+        ["keygen", folder] => keygen(Path::new(folder), password(true)?),
         ["sign", dist] => {
             let path = std::env::var_os("FLOE_UPDATE_KEY").ok_or("FLOE_UPDATE_KEY is not set.")?;
-            let key = secret(Path::new(&path), password()?)?;
+            let key = secret(Path::new(&path), password(false)?)?;
             let files = sign(Path::new(dist), &running(), &key, &Keys::embedded())?;
             print(&files);
             Ok(())
@@ -60,36 +61,50 @@ fn print(files: &[PathBuf]) {
     }
 }
 
-fn password() -> Result<Option<String>> {
-    let Some(path) = std::env::var_os("FLOE_UPDATE_PASSWORD_FILE") else {
-        return Ok(None);
-    };
-    let text = fs::read_to_string(path)?;
-    let text = text.trim_end_matches(['\r', '\n']);
-    if text.is_empty() {
-        return Err("The password file is empty.".into());
+fn password(confirm: bool) -> Result<Zeroizing<String>> {
+    if let Some(path) = std::env::var_os("FLOE_UPDATE_PASSWORD_FILE") {
+        return password_file(Path::new(&path));
     }
-    Ok(Some(text.to_owned()))
+    let text = checked_password(Zeroizing::new(rpassword::prompt_password("Password: ")?))?;
+    if confirm && text != Zeroizing::new(rpassword::prompt_password("Repeat password: ")?) {
+        return Err("The passwords differ.".into());
+    }
+    Ok(text)
+}
+
+fn password_file(path: &Path) -> Result<Zeroizing<String>> {
+    outside(path)?;
+    let bytes = Zeroizing::new(floe::storage::read(path, 1026)?);
+    let text = std::str::from_utf8(&bytes)?.trim_end_matches(['\r', '\n']);
+    checked_password(Zeroizing::new(text.to_owned()))
+}
+
+fn checked_password(text: Zeroizing<String>) -> Result<Zeroizing<String>> {
+    if text.trim().is_empty() || text.len() > 1024 || text.contains(['\r', '\n']) {
+        return Err("Use one nonblank password of at most 1024 bytes.".into());
+    }
+    Ok(text)
 }
 
 /// The repository is public. A key that lies in it is one `git add` away from that.
 fn outside(path: &Path) -> Result<()> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize()?;
-    if path.canonicalize()?.starts_with(repository) {
-        return Err("The secret key must not be in the repository.".into());
+    let path = path.canonicalize()?;
+    if path.starts_with(repository) || path.ancestors().any(|p| p.join(".git").exists()) {
+        return Err("Keep the key and password file outside Git repositories.".into());
     }
     Ok(())
 }
 
-fn keygen(folder: &Path, password: Option<String>) -> Result<()> {
+fn keygen(folder: &Path, password: Zeroizing<String>) -> Result<()> {
     fs::create_dir_all(folder)?;
     outside(folder)?;
     let (key, public) = (folder.join(SECRET), folder.join(PUBLIC));
     if key.exists() || public.exists() {
         return Err("There is a key in this folder already. It was not touched.".into());
     }
-    // Asks for a password twice if there is none yet.
-    let pair = KeyPair::generate_encrypted_keypair(KeyAlgorithm::Ed25519, password)?;
+    let pair =
+        KeyPair::generate_encrypted_keypair(KeyAlgorithm::Ed25519, Some(password.to_string()))?;
     let text = pair.sk.to_box(Some("floe update key, secret"))?.to_string();
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -98,8 +113,9 @@ fn keygen(folder: &Path, password: Option<String>) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
+    let mut public_file = fs::File::create_new(&public)?;
     std::io::Write::write_all(&mut options.open(&key)?, text.as_bytes())?;
-    fs::write(&public, pair.pk.to_base64() + "\n")?;
+    std::io::Write::write_all(&mut public_file, (pair.pk.to_base64() + "\n").as_bytes())?;
     eprintln!("Secret key: {}", key.display());
     eprintln!(
         "Keep a copy of it offline. Without it, installed copies can never be updated again."
@@ -109,10 +125,11 @@ fn keygen(folder: &Path, password: Option<String>) -> Result<()> {
     Ok(())
 }
 
-fn secret(path: &Path, password: Option<String>) -> Result<SecretKey> {
+fn secret(path: &Path, password: Zeroizing<String>) -> Result<SecretKey> {
     outside(path)?;
-    let text = fs::read_to_string(path)?;
-    Ok(SecretKeyBox::from_string(&text)?.into_secret_key(password)?)
+    let bytes = Zeroizing::new(floe::storage::read(path, LIMIT)?);
+    Ok(SecretKeyBox::from_string(std::str::from_utf8(&bytes)?)?
+        .into_secret_key(Some(password.to_string()))?)
 }
 
 /// Write the signed list and the checksums of what is in `dist` for `version`.
@@ -254,6 +271,20 @@ mod tests {
     }
 
     #[test]
+    fn review_password_files_stay_outside_the_repository() {
+        let inside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert!(password_file(&inside).is_err());
+    }
+
+    #[test]
+    fn review_blank_passwords_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture");
+        fs::write(&path, " \r\n").unwrap();
+        assert!(password_file(&path).is_err());
+    }
+
+    #[test]
     fn a_key_that_floe_does_not_know_signs_nothing() {
         let pair = || KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
         let other = Keys::read(&pair().pk.to_base64());
@@ -266,21 +297,22 @@ mod tests {
     #[test]
     fn the_secret_key_stays_out_of_the_repository_and_behind_its_password() {
         let inside = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/update");
-        assert!(keygen(&inside, Some("a password".into())).is_err());
+        let pass = || Zeroizing::new("a password".into());
+        assert!(keygen(&inside, pass()).is_err());
         assert!(!inside.join(SECRET).exists());
 
         let dir = tempfile::tempdir().unwrap();
-        keygen(dir.path(), Some("a password".into())).unwrap();
+        keygen(dir.path(), pass()).unwrap();
         let path = dir.path().join(SECRET);
-        assert!(secret(&path, Some("another".into())).is_err());
-        let key = secret(&path, Some("a password".into())).unwrap();
+        assert!(secret(&path, Zeroizing::new("another".into())).is_err());
+        let key = secret(&path, pass()).unwrap();
         let keys = Keys::read(&fs::read_to_string(dir.path().join(PUBLIC)).unwrap());
         assert!(!sign(dist().path(), &version(), &key, &keys)
             .unwrap()
             .is_empty());
         // The one that is there is never written over.
         let before = fs::read(&path).unwrap();
-        assert!(keygen(dir.path(), Some("a password".into())).is_err());
+        assert!(keygen(dir.path(), pass()).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
     }
 }
