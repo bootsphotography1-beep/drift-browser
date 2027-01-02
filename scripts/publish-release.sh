@@ -14,7 +14,9 @@ version=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
 tag="v$version"
 # Only what an installed floe would accept gets out.
 list=$(cargo run --quiet --locked --example release -- verify dist)
-git rev-parse --quiet --verify "refs/tags/$tag^{commit}" > /dev/null || { echo "There is no tag $tag." >&2; exit 1; }
+local_tag=$(git rev-parse --verify "refs/tags/$tag")
+remote_tag=$(git ls-remote --exit-code --refs origin "refs/tags/$tag")
+[ "${remote_tag%%[[:space:]]*}" = "$local_tag" ] || { echo "Remote tag differs from the reviewed local tag." >&2; exit 1; }
 IFS='
 '
 set -f

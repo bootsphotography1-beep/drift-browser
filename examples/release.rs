@@ -17,6 +17,7 @@ use std::{
     error::Error,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 use zeroize::Zeroizing;
 
@@ -40,14 +41,24 @@ fn main() -> Result<()> {
     match arguments[..] {
         ["keygen", folder] => keygen(Path::new(folder), password(true)?),
         ["sign", dist] => {
+            let dist = Path::new(dist);
+            let version = running();
+            let files = inspect(dist, &version)?;
             let path = std::env::var_os("FLOE_UPDATE_KEY").ok_or("FLOE_UPDATE_KEY is not set.")?;
             let key = secret(Path::new(&path), password(false)?)?;
-            let files = sign(Path::new(dist), &running(), &key, &Keys::embedded())?;
+            let ledger = Path::new(&path)
+                .canonicalize()?
+                .with_file_name(format!("floe-{version}.signed"));
+            reserve(&ledger, &files)?;
+            let files = sign_files(dist, &version, &key, &Keys::embedded(), files)?;
             print(&files);
             Ok(())
         }
         ["verify", dist] => {
-            print(&verify(Path::new(dist), &running(), &Keys::embedded())?);
+            let dist = Path::new(dist);
+            let files = verify(dist, &running(), &Keys::embedded())?;
+            inspect(dist, &running())?;
+            print(&files);
             Ok(())
         }
         _ => Err("Usage: release keygen <folder> | sign <dist> | verify <dist>".into()),
@@ -140,8 +151,68 @@ fn publish_file(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-/// Write the signed list and the checksums of what is in `dist` for `version`.
-fn sign(dist: &Path, version: &Version, key: &SecretKey, keys: &Keys) -> Result<Vec<PathBuf>> {
+/// A version is consumed even if the signing process subsequently stops.
+fn reserve(ledger: &Path, files: &[File]) -> Result<()> {
+    let mut entry = fs::File::create_new(ledger)
+        .map_err(|_| "Cannot reserve this version. Never sign a version twice.")?;
+    serde_json::to_writer(&mut entry, files)?;
+    entry.sync_all()?;
+    Ok(())
+}
+
+/// Production entry point. The list is made from the exact bytes inspected
+/// before the signing credential is read, never from a second directory scan.
+fn inspect(dist: &Path, version: &Version) -> Result<Vec<File>> {
+    let files = describe(dist, version)?;
+    for file in &files {
+        let (arch, pin) = match file.target.as_str() {
+            "macos-arm64" => ("arm64", "FLOE_MAC_ARM64_SHA256"),
+            "macos-x64" => ("x86_64", "FLOE_MAC_X64_SHA256"),
+            _ => {
+                return Err(
+                    "Windows update distribution is disabled. Remove setups from dist.".into(),
+                )
+            }
+        };
+        if !cfg!(target_os = "macos") {
+            return Err("Inspect and sign Mac archives on macOS.".into());
+        }
+        let approved =
+            std::env::var(pin).map_err(|_| format!("Missing trusted digest in {pin}."))?;
+        if !file.sha256.eq_ignore_ascii_case(&approved) {
+            return Err("Artifact differs from the approved build.".into());
+        }
+        let private = tempfile::tempdir()?;
+        let archive = private.path().join("update.zip");
+        let mut input = floe::storage::open_regular(&dist.join(&file.name), LARGEST)?;
+        std::io::copy(&mut input, &mut fs::File::create_new(&archive)?)?;
+        file.matches(&mut floe::storage::open_regular(&archive, LARGEST)?)
+            .map_err(|_| "Artifact changed before inspection.")?;
+        let status = Command::new("/bin/sh")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("FLOE_RELEASE_COMMIT", std::env::var("FLOE_RELEASE_COMMIT")?)
+            .env("FLOE_MAC_TEAM", std::env::var("FLOE_MAC_TEAM")?)
+            .args([
+                "tools/macos-update.sh",
+                "--verify",
+                arch,
+                &version.to_string(),
+            ])
+            .arg(&archive)
+            .stdout(std::process::Stdio::null())
+            .status()?;
+        if !status.success() {
+            return Err(
+                "Mac artifact identity, architecture, version or provenance check failed.".into(),
+            );
+        }
+    }
+    Ok(files)
+}
+
+fn describe(dist: &Path, version: &Version) -> Result<Vec<File>> {
     let mut files = Vec::new();
     for (target, ending) in FILES {
         let name = format!("floe-{version}-{ending}");
@@ -156,6 +227,21 @@ fn sign(dist: &Path, version: &Version, key: &SecretKey, keys: &Keys) -> Result<
     if files.is_empty() {
         return Err(format!("There is nothing for {version} in {}.", dist.display()).into());
     }
+    Ok(files)
+}
+
+#[cfg(test)]
+fn sign(dist: &Path, version: &Version, key: &SecretKey, keys: &Keys) -> Result<Vec<PathBuf>> {
+    sign_files(dist, version, key, keys, describe(dist, version)?)
+}
+
+fn sign_files(
+    dist: &Path,
+    version: &Version,
+    key: &SecretKey,
+    keys: &Keys,
+    files: Vec<File>,
+) -> Result<Vec<PathBuf>> {
     let list = Manifest::new(version, files).map_err(|e| format!("{e:?}"))?;
     let list = serde_json::to_string_pretty(&list)? + "\n";
     let about = format!("floe {version}");
@@ -182,6 +268,9 @@ fn verify(dist: &Path, version: &Version, keys: &Keys) -> Result<Vec<PathBuf>> {
         &signature,
     )
     .map_err(|e| format!("An installed floe would refuse this list: {e:?}"))?;
+    if list.expires <= floe::update::manifest::now() {
+        return Err("The signed release has expired.".into());
+    }
     if list.version != version.to_string() {
         return Err(format!("The list is for {}, not for {version}.", list.version).into());
     }
@@ -269,6 +358,18 @@ mod tests {
             fs::write(dir.path().join(name), text).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn production_refuses_windows_artifacts_and_reused_versions() {
+        let dir = dist();
+        fs::remove_file(dir.path().join("floe-0.3.0-macos-arm64.zip")).unwrap();
+        let failure = inspect(dir.path(), &version()).unwrap_err().to_string();
+        assert!(failure.contains("Windows update distribution is disabled"));
+        let ledger = dir.path().join("release.signed");
+        reserve(&ledger, &describe(dir.path(), &version()).unwrap()).unwrap();
+        assert!(reserve(&ledger, &[]).is_err());
+        assert!(!dir.path().join(SIGNATURE).exists());
     }
 
     #[test]

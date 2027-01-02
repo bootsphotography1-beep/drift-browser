@@ -129,6 +129,42 @@ function Get-RepoVersion {
     return $match.Matches[0].Groups[1].Value
 }
 
+# Signed packaging is a separate gate from putting a setup in an update list.
+# Check the actual payload machine. The Inno bootstrapper can be a different ISA.
+function Assert-FloeSignedArtifact {
+    param([string]$Path, [string]$Architecture, [string]$ReleaseVersion, [switch]$Setup)
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode') {
+        throw "Missing or invalid embedded Authenticode signature."
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $leaf = [BitConverter]::ToString($sha.ComputeHash($signature.SignerCertificate.RawData)).Replace('-', '')
+    } finally { $sha.Dispose() }
+    if ($leaf -ne $env:FLOE_WINDOWS_CERT_SHA256) { throw "Unapproved Windows signing certificate." }
+    $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+    if ($info.ProductName -cne 'floe' -or $info.ProductVersion -cne $ReleaseVersion) {
+        throw "Unexpected product or version."
+    }
+    if ($Setup) {
+        if ($info.FileDescription -cne "floe Setup ($Architecture, $env:FLOE_RELEASE_COMMIT)") {
+            throw "Wrong setup target or source revision."
+        }
+        return
+    }
+    if ($info.OriginalFilename -cne 'floe.exe') { throw "Wrong application." }
+    $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($Path))
+    try {
+        if ($reader.ReadUInt16() -ne 0x5A4D) { throw "Missing DOS header." }
+        $reader.BaseStream.Position = 0x3c
+        $reader.BaseStream.Position = $reader.ReadUInt32()
+        $machine = if ($Architecture -eq 'arm64') { 0xAA64 } else { 0x8664 }
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $machine) {
+            throw "Wrong PE architecture."
+        }
+    } finally { $reader.Dispose() }
+}
+
 function Get-SigningConfig {
     # Returns @{ Enabled = $bool; CommandTemplate = string; TempFiles = string[] }
     # CommandTemplate uses $f as the placeholder for the quoted file path.
@@ -248,6 +284,17 @@ try {
     $installedTargets = @(& rustup target list --installed)
     $pkgVersion = if ([string]::IsNullOrWhiteSpace($Version)) { Get-RepoVersion } else { $Version }
 
+    if ($signing.Enabled) {
+        $head = git rev-parse --verify HEAD
+        if ($LASTEXITCODE -or !$head -or $head -cne $env:FLOE_RELEASE_COMMIT) { throw "Unreviewed revision." }
+        $tag = git rev-parse --verify "refs/tags/v$pkgVersion^{commit}"
+        if ($LASTEXITCODE -or $tag -cne $head) { throw "Release tag mismatch." }
+        $changes = git status --porcelain --untracked-files=all
+        if ($LASTEXITCODE -or $changes -or $SkipBuild -or $pkgVersion -cne (Get-RepoVersion)) {
+            throw "Signed packages require a clean tagged build without overrides."
+        }
+        if ($env:FLOE_WINDOWS_CERT_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw "Pin the approved leaf certificate." }
+    }
     $arches = if ($Arch -eq "all") { @("x64", "arm64") } else { @($Arch) }
     $outPath = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $RepoRoot $OutDir }
     New-Item -ItemType Directory -Force -Path $outPath | Out-Null
@@ -335,6 +382,8 @@ try {
         }
 
         if ($signing.Enabled) {
+            Assert-FloeSignedArtifact $stagedExe $a $pkgVersion
+            $isccArgs += "/DSourceRevision=$env:FLOE_RELEASE_COMMIT"
             # Inno Setup substitutes $f inside /Sfloe=<command>.
             $isccArgs += "/Sfloe=$($signing.CommandTemplate)"
             $isccArgs += "/DSignToolCmd=1"
@@ -352,6 +401,7 @@ try {
         if (-not (Test-Path $setupExe)) {
             throw "Expected installer not produced: $setupExe"
         }
+        if ($signing.Enabled) { Assert-FloeSignedArtifact $setupExe $a $pkgVersion -Setup }
         $builtArtifacts.Add($setupExe)
     }
 

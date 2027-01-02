@@ -13,6 +13,14 @@
 #                docs/architecture.md says how to get one.
 set -eu
 cd "$(dirname "$0")/.."
+# Only a clean, pinned build can produce an update candidate. Local builds
+# deliberately carry no release provenance.
+revision=local
+if [ -n "${FLOE_RELEASE_COMMIT:-}" ]; then
+    revision=$(git rev-parse --verify HEAD)
+    changes=$(git status --porcelain --untracked-files=all)
+    [ "$revision" = "$FLOE_RELEASE_COMMIT" ] && [ -z "$changes" ] && [ "${1:-release}" = release ] || exit 1
+fi
 case "${1:-release}" in
     release) profile=release; cargo build --locked --release ;;
     debug) profile=debug; cargo build --locked ;;
@@ -34,6 +42,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+    <key>FloeSourceRevision</key><string>$revision</string>
     <key>CFBundleName</key><string>floe</string>
     <key>CFBundleDisplayName</key><string>floe</string>
     <key>CFBundleIdentifier</key><string>$name</string>

@@ -299,14 +299,14 @@ This section is deliberately narrower than "floe sends nothing at all."
     <!-- Sources: src/desktop/canvas.js:99,104,163-165;
          src/desktop/canvas.rs:253-275,686-687;
          audit A finding P3-09 (same intervals, at 6603c57). -->
-  - looking for a newer floe: two small requests to github.com, for the signed
+  - eligible builds send two small requests to github.com, for the signed
     list of the latest release, about ten seconds after floe opens and every four
     hours after that. No cookies, no identifier and no version number, only the
     user agent `floe`. GitHub sees your IP address. The app itself is downloaded
-    from GitHub only after you press the button. Redirects are followed to
+    from GitHub only after native confirmation. Redirects are followed to
     `objects.githubusercontent.com` and `release-assets.githubusercontent.com`
-    and nowhere else. There is no switch for this yet. A build without an update
-    key does not do it;
+    and nowhere else. There is no switch for this yet. Default Windows builds and builds
+    without an update key skip these checks.
     <!-- Sources: src/update/fetch.rs; src/desktop/update/mod.rs (FIRST, EVERY);
          docs/updates.md. -->
   - the bundled ad/tracker list is compiled into floe; there are no remote
@@ -334,15 +334,17 @@ traffic exists.
 floe installs a newer version only if it is signed with a key that is compiled
 into the app, has the exact size and SHA-256 that were signed, and is newer than
 the one that runs. On a Mac it also has to be signed by the same developer team
-and notarized by Apple. On Windows an Authenticode signature is checked where
-there is one. [updates.md](updates.md) lists every check and what happens when it
-fails.
+and notarized by Apple. Windows self-update is off by default. If enabled,
+both programs and setup require valid Authenticode signatures with identical
+leaf certificates. The host requires native consent for the exact signed offer,
+persists the highest authenticated version and rejects expired releases.
+[updates.md](updates.md) lists the checks and failure behavior.
 
 - **What this protects against:** a changed download, a broken or hostile
   connection, a wrong redirect, an old version offered as a new one, and somebody
   who can write to the GitHub releases but does not have the update key.
-- **What it does not:** somebody with the update key and its password (on a Mac
-  they would need the developer certificate as well), and programs that already
+- **What it does not:** loss of both the update key and platform signing
+  identity, and programs that already
   run under your account. Those can change floe without any update.
 - Somebody who controls the connection can keep you from hearing of an update.
   They cannot make floe install anything.

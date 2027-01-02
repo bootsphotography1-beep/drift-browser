@@ -86,7 +86,11 @@ RestartApplications=yes
 ; PE version metadata on the setup executable.
 VersionInfoVersion={#AppVersion}.0
 VersionInfoCompany={#AppPublisher}
+#ifdef SourceRevision
+VersionInfoDescription={#AppName} Setup ({#AppArch}, {#SourceRevision})
+#else
 VersionInfoDescription={#AppName} Setup
+#endif
 VersionInfoProductName={#AppName}
 VersionInfoProductVersion={#AppVersion}
 

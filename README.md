@@ -85,7 +85,7 @@ An optional HTTP(S) URL opens in the active tab. HTTPS is tried first, and a sit
 
 ### Updates
 
-floe looks for a newer release on GitHub soon after it opens and every four hours. **Update floe** then appears at the foot of the sidebar. It installs only what is signed with floe's own key, and your tabs come back. See [how updates work](docs/updates.md) and [how to make a release](docs/releasing.md).
+Mac builds with an update key check GitHub after startup and every four hours. **Update floe** asks for confirmation in a system dialog before downloading a signed release and installing it on exit. Windows builds use manual updates by default. See [how updates work](docs/updates.md) and [how to make a release](docs/releasing.md).
 
 ## Controls
 
