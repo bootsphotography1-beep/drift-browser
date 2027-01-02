@@ -7,6 +7,7 @@ __pycache__/
 
 # The secret half of the update key. docs/releasing.md says where it belongs.
 *.key
+floe-update.password.txt
 
 # Local vaults, recovery files and plaintext password exports
 *.floevault

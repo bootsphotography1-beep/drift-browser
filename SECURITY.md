@@ -21,11 +21,10 @@ synthetic URL.
 | Latest release | Yes |
 | Older versions | No |
 
-<!-- Sources: Cargo.toml:3 (version 0.1.0), README.md:10 ("v0.1.0 is an early
-     release"). Supported-versions policy confirmed by the
+<!-- Supported-versions policy confirmed by the
      maintainer, 2026-12-29. -->
 
-Only the latest release receives security fixes. v0.1.0 is an early release
+Only the latest release receives security fixes. floe is an early release
 for testing, so the latest release is the version to report against and to
 update to.
 <!-- Sources: README.md:10; Cargo.toml:3,6 (publish = false). -->

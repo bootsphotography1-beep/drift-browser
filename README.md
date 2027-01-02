@@ -7,7 +7,9 @@
 
 An experimental desktop browser built in Rust with [Tao](https://github.com/tauri-apps/tao) and [Wry](https://github.com/tauri-apps/wry). floe uses WKWebView on macOS and WebView2 on Windows. It ships no bundled browser engine.
 
-**v0.1.0 is an early release (Mac first; Windows coming soon).** Use it for testing. The main window restores containers, pins, folders, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Files go to the system's Downloads folder. There are no extensions. See the [architecture and limits](docs/architecture.md).
+**floe 0.2.0 is an early release for testing.** Install this version manually on Mac to receive future signed updates. Windows self-update is disabled.
+
+The main window restores containers, pins, folders, splits and open URLs from a local session file. Sleeping tabs reload their URLs and may lose unsaved state. Files go to the system's Downloads folder. There are no extensions. See the [architecture and limits](docs/architecture.md).
 
 floe encrypts its own saved tabs, pins, settings and history files on your device. **Do not open the upgraded profile with an older build.** Keep the folder and its matching Keychain or Windows Credential Manager entry together. A folder copy alone cannot restore your encrypted data. A full backup can include readable engine history, cookies, caches and site data. Protect the device with FileVault or BitLocker and encrypt backups separately. See [what floe protects](docs/security.md).
 

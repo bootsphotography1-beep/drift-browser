@@ -3,8 +3,8 @@
 This page describes what floe protects, what it does not protect, and what is
 still missing. Updated 30 December 2026.
 
-floe is at version 0.1.0 and is still an early release, so treat this page
-as a description of a work in progress, not of a finished product.
+floe 0.2.0 is an early release. See [how updates work](updates.md) for
+the Mac signature checks and the limits of update protection.
 <!-- Sources: Cargo.toml:3; README.md:10. -->
 
 ## The short version
