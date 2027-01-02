@@ -390,6 +390,17 @@ fn another_release_does_not_disturb_one_that_is_coming() {
 }
 
 #[test]
+#[ignore = "Pending a signed withdrawal and replay policy across launches"]
+fn review_restart_preserves_the_highest_offer_seen() {
+    let mut first = flow("0.1.0");
+    assert!(first.found(offer("0.3.0")));
+    first.shown();
+    assert!(!first.found(offer("0.2.0")));
+    let mut next = Flow::new(v("0.1.0"), first.memory().clone(), None);
+    assert!(!next.found(offer("0.2.0")));
+}
+
+#[test]
 fn the_prompt_comes_once_for_each_version() {
     let mut f = flow("0.1.1");
     f.found(offer("0.3.0"));

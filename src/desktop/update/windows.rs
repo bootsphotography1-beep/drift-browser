@@ -486,6 +486,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Release gate for requiring Authenticode even on the first update"]
+    fn review_an_unsigned_setup_cannot_run_on_an_unsigned_installation() {
+        let f = Fixture::new("99.0.0");
+        assert_eq!(
+            f.finish(|_| panic!("an unsigned setup reached the installer")),
+            Err(Reason::Publisher)
+        );
+    }
+
+    #[test]
     fn review_refuses_an_unreadable_installed_version() {
         let f = Fixture::new("99.0.0");
         fs::write(f.target().join(PROGRAM), "missing version").unwrap();
