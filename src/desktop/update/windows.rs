@@ -123,7 +123,16 @@ pub fn exchange(staged: Staged, folder: &Path, reopen: bool) -> Result<()> {
 /// A copy that is still at work cannot be deleted. Then nothing else is either,
 /// because what it may have to put back is in the same folder.
 pub fn unused(folder: &Path) -> std::io::Result<()> {
-    match fs::remove_file(folder.join(HELPER).join(PROGRAM)) {
+    let helper = folder.join(HELPER);
+    match fs::symlink_metadata(&helper) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(meta) if floe::storage::linked(&meta) || !meta.is_dir() => {
+            return Err(std::io::Error::other("Expected an update helper directory"));
+        }
+        Ok(_) => {}
+    }
+    match fs::remove_file(helper.join(PROGRAM)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -158,7 +167,9 @@ pub fn finish_from_outside() -> bool {
     }
     let target = Path::new(target);
     let keys = Source::new().keys;
-    let done = finish(&keys, folder, target, |setup| run_setup(setup, target));
+    let done = finish(&keys, folder, target, version_of, |setup| {
+        run_setup(setup, target)
+    });
     if let Err((Some(version), reason)) = &done {
         let _ = outcome(folder);
         tell_next(folder, version, *reason);
@@ -190,13 +201,18 @@ fn finish(
     keys: &Keys,
     folder: &Path,
     target: &Path,
+    read_version: impl Fn(&Path) -> Option<Version>,
     run: impl FnOnce(&Path) -> Result<()>,
 ) -> std::result::Result<(), Broken> {
     let early = |reason| (None, reason);
     installed(target).map_err(early)?;
-    let read = |name| floe::storage::read(&folder.join(name), 64 * 1024);
-    let list = read(update::MANIFEST).map_err(|_| early(Reason::Storage))?;
-    let signature = read(update::SIGNATURE).map_err(|_| early(Reason::Storage))?;
+    let list = floe::storage::read(&folder.join(update::MANIFEST), update::manifest::LIMIT)
+        .map_err(|_| early(Reason::Storage))?;
+    let signature = floe::storage::read(
+        &folder.join(update::SIGNATURE),
+        update::manifest::SIGNATURE_LIMIT,
+    )
+    .map_err(|_| early(Reason::Storage))?;
     let signature = String::from_utf8(signature).map_err(|_| early(Reason::Unsigned))?;
     let offer = Manifest::open(keys, &list, &signature)
         .and_then(|list| list.offer(&update::running(), TARGET))
@@ -206,11 +222,16 @@ fn finish(
     let setup = folder.join(&offer.file.name);
     // Held until the setup has ended, so the file that runs is the one that was checked.
     let _held = hold(&setup, &offer.file).map_err(late)?;
-    same_publisher(&target.join(PROGRAM), &setup).map_err(late)?;
+    let program = target.join(PROGRAM);
+    same_publisher(&program, &setup).map_err(late)?;
     let before = folder.join(BEFORE);
+    // An independent installation may have advanced since this helper was copied.
+    let current = read_version(&program).ok_or_else(|| late(Reason::Place))?;
+    update::newer(&offer.version, &current).map_err(late)?;
     copy_programs(target, &before).map_err(late)?;
-    let done = run(&setup).and_then(|()| match version_of(&target.join(PROGRAM)) {
-        Some(found) if found == offer.version => Ok(()),
+    let done = run(&setup).and_then(|()| match read_version(&program) {
+        // A signed setup must leave a signed program to anchor the next update.
+        Some(found) if found == offer.version => same_publisher(&setup, &program),
         _ => Err(Reason::Install),
     });
     if done.is_err() && put_back(&before, target).is_err() {
@@ -415,6 +436,9 @@ mod tests {
 
     impl Fixture {
         fn new(version: &str) -> Self {
+            Self::with_setup(version, b"the setup")
+        }
+        fn with_setup(version: &str, setup: &[u8]) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
             let (target, folder) = (dir.path().join("floe"), dir.path().join("updates"));
@@ -422,8 +446,8 @@ mod tests {
             fs::create_dir(&folder).unwrap();
             fs::write(target.join(PROGRAM), "old program").unwrap();
             fs::write(target.join("unins000.exe"), "").unwrap();
-            fs::write(folder.join(SETUP), "the setup").unwrap();
-            let file = File::describe(TARGET, SETUP, &mut &b"the setup"[..]).unwrap();
+            fs::write(folder.join(SETUP), setup).unwrap();
+            let file = File::describe(TARGET, SETUP, &mut &setup[..]).unwrap();
             let list = Manifest::new(&Version::parse(version).unwrap(), vec![file]).unwrap();
             let list = serde_json::to_vec(&list).unwrap();
             let signature = minisign::sign(None, &pair.sk, &list[..], None, None).unwrap();
@@ -439,11 +463,94 @@ mod tests {
             self.dir.path().join("updates")
         }
         fn finish(&self, run: impl FnOnce(&Path) -> Result<()>) -> std::result::Result<(), Reason> {
-            finish(&self.keys, &self.folder(), &self.target(), run).map_err(|(_, why)| why)
+            // Only the placeholder for the old program lacks a real version resource.
+            let read_version = |path: &Path| {
+                if self.old() {
+                    Some(update::running())
+                } else {
+                    version_of(path)
+                }
+            };
+            finish(
+                &self.keys,
+                &self.folder(),
+                &self.target(),
+                read_version,
+                run,
+            )
+            .map_err(|(_, why)| why)
         }
         fn old(&self) -> bool {
             fs::read(self.target().join(PROGRAM)).unwrap() == b"old program"
         }
+    }
+
+    #[test]
+    #[ignore = "Release gate for requiring Authenticode even on the first update"]
+    fn review_an_unsigned_setup_cannot_run_on_an_unsigned_installation() {
+        let f = Fixture::new("99.0.0");
+        assert_eq!(
+            f.finish(|_| panic!("an unsigned setup reached the installer")),
+            Err(Reason::Publisher)
+        );
+    }
+
+    #[test]
+    fn review_refuses_an_unreadable_installed_version() {
+        let f = Fixture::new("99.0.0");
+        fs::write(f.target().join(PROGRAM), "missing version").unwrap();
+        assert_eq!(
+            f.finish(|_| panic!("the installer ran")),
+            Err(Reason::Place)
+        );
+    }
+
+    #[test]
+    fn review_a_signed_setup_cannot_leave_an_unsigned_program() {
+        let f = Fixture::with_setup("99.0.0", &fs::read(system("explorer.exe")).unwrap());
+        let target = f.target();
+        let read_version = |_: &Path| {
+            Some(if f.old() {
+                update::running()
+            } else {
+                Version::new(99, 0, 0)
+            })
+        };
+        let result = finish(&f.keys, &f.folder(), &target, read_version, |_| {
+            fs::write(target.join(PROGRAM), "new unsigned program").unwrap();
+            Ok(())
+        });
+        assert_eq!(result.map_err(|(_, why)| why), Err(Reason::Publisher));
+        assert!(f.old());
+    }
+
+    #[test]
+    fn review_a_stale_helper_cannot_downgrade_a_newer_installation() {
+        // A versioned, signed fixture passes both publisher checks. Never launch it.
+        let program = system("explorer.exe");
+        let current = version_of(&program).unwrap();
+        let offered = Version::new(current.major - 1, 0, 0);
+        assert!(offered > update::running());
+        let f = Fixture::with_setup(&offered.to_string(), &fs::read(&program).unwrap());
+        fs::copy(program, f.target().join(PROGRAM)).unwrap();
+        assert_eq!(
+            f.finish(|_| panic!("a stale update reached the installer")),
+            Err(Reason::Older)
+        );
+    }
+
+    #[test]
+    fn review_cleanup_never_deletes_through_a_helper_link() {
+        let f = Fixture::new("99.0.0");
+        let link = f.folder().join(HELPER);
+        if let Err(e) = std::os::windows::fs::symlink_dir(f.target(), &link) {
+            if e.raw_os_error() == Some(1314) {
+                return; // This account cannot create symbolic links.
+            }
+            panic!("{e}");
+        }
+        let _ = unused(&f.folder());
+        assert!(f.target().join(PROGRAM).is_file());
     }
 
     #[test]

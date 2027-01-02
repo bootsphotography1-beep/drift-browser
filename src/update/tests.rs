@@ -233,6 +233,39 @@ fn a_signature_does_not_excuse_nonsense() {
 }
 
 #[test]
+fn review_rejects_names_that_alias_devices_or_updater_state() {
+    for name in [
+        "con.exe",
+        "NUL.zip",
+        "com1.zip",
+        "LPT9.exe",
+        "setup.exe.",
+        "FLOE-update.json",
+        "floe-update.json.minisig",
+        "outcome.json",
+        "helper",
+        "before",
+    ] {
+        let mut item = file();
+        item.name = name.into();
+        assert_eq!(
+            Manifest::new(&v("0.3.0"), vec![item]),
+            Err(Reason::Malformed),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn review_the_offline_verifier_enforces_the_network_signature_limit() {
+    let pair = pair();
+    let bytes = list("0.3.0");
+    let mut signature = sign(&pair, &bytes);
+    signature.insert_str(0, &" ".repeat(4096));
+    assert!(Manifest::open(&keys(&[&pair]), &bytes, &signature).is_err());
+}
+
+#[test]
 fn only_the_listed_file_matches() {
     let file = file();
     assert_eq!(file.matches(&mut &*BODY), Ok(()));
@@ -357,6 +390,17 @@ fn another_release_does_not_disturb_one_that_is_coming() {
 }
 
 #[test]
+#[ignore = "Pending a signed withdrawal and replay policy across launches"]
+fn review_restart_preserves_the_highest_offer_seen() {
+    let mut first = flow("0.1.0");
+    assert!(first.found(offer("0.3.0")));
+    first.shown();
+    assert!(!first.found(offer("0.2.0")));
+    let mut next = Flow::new(v("0.1.0"), first.memory().clone(), None);
+    assert!(!next.found(offer("0.2.0")));
+}
+
+#[test]
 fn the_prompt_comes_once_for_each_version() {
     let mut f = flow("0.1.1");
     f.found(offer("0.3.0"));
@@ -452,6 +496,9 @@ mod network {
     #[test]
     fn only_the_places_of_github_releases_are_allowed() {
         for fine in [
+            "https://GiThUb.Com:443/a",
+            "https://github\u{3002}com/a",
+            "https://%67ithub.com/a",
             "https://github.com/bootsphotography1-beep/drift-browser/releases/latest/download/a",
             "https://objects.githubusercontent.com/a?token=1",
             "https://release-assets.githubusercontent.com/a?token=1",
@@ -459,6 +506,12 @@ mod network {
             assert!(pinned(&Url::parse(fine).unwrap()), "{fine}");
         }
         for bad in [
+            "https://github.com./a",
+            "https://github.com%2e/a",
+            "https://g\u{456}thub.com/a",
+            "https://:pass@github.com/a",
+            "https://objects.githubusercontent.com:444/a",
+            "https://release-assets.githubusercontent.com./a",
             "http://github.com/a",
             "https://github.com:8443/a",
             "https://github.com.evil.test/a",
@@ -546,6 +599,27 @@ mod network {
         Source {
             keys: keys(&[pair]),
             stand_in: Some(base),
+        }
+    }
+
+    #[test]
+    fn review_metadata_bodies_are_bounded_before_parsing() {
+        let pair = pair();
+        for (name, limit) in [(MANIFEST, LIMIT as usize), (SIGNATURE, 4096)] {
+            let mut web = release(&pair, "0.3.0", "latest/download");
+            web.insert(
+                format!("{AT}latest/download/{name}"),
+                (200, vec![b' '; limit + 1]),
+            );
+            let (base, heard) = serve(web);
+            assert_eq!(
+                source(&pair, base).check(&v("0.1.1")),
+                Err(Reason::Malformed)
+            );
+            assert_eq!(
+                heard.lock().unwrap().len(),
+                if name == MANIFEST { 1 } else { 2 }
+            );
         }
     }
 

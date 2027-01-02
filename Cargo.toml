@@ -86,6 +86,7 @@ codegen-units = 1
 # Signs, which only the tests and examples/release.rs do. Not part of floe.
 [dev-dependencies]
 minisign = "0.11"
+rpassword = "7"
 
 # Signs the list of a release. docs/releasing.md says how.
 [[example]]

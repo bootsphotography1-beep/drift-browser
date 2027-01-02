@@ -10,6 +10,7 @@ use std::io::{self, Read};
 
 /// Much larger than any real one.
 pub const LIMIT: u64 = 64 * 1024;
+pub const SIGNATURE_LIMIT: u64 = 4096;
 /// No release comes close to this.
 pub const LARGEST: u64 = 512 * 1024 * 1024;
 const SCHEMA: u32 = 1;
@@ -99,7 +100,7 @@ impl Keys {
 impl Manifest {
     /// Nothing in `bytes` is looked at before the signature is known to be good.
     pub fn open(keys: &Keys, bytes: &[u8], signature: &str) -> Result<Self> {
-        if bytes.len() as u64 > LIMIT {
+        if bytes.len() as u64 > LIMIT || signature.len() as u64 > SIGNATURE_LIMIT {
             return Err(Reason::Malformed);
         }
         keys.signed(bytes, signature)?;
@@ -156,10 +157,12 @@ impl File {
     /// The name becomes part of an address and of a path.
     fn sound(&self) -> bool {
         let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
-        self.name.bytes().all(plain)
+        (5..=128).contains(&self.name.len())
+            && self.name.bytes().all(plain)
             && self.name.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && (5..=128).contains(&self.name.len())
             && !self.name.contains("..")
+            && !self.name.ends_with('.')
+            && !reserved(&self.name)
             && !self.target.is_empty()
             && (1..=LARGEST).contains(&self.size)
             && self.sha256.len() == 64
@@ -188,6 +191,19 @@ impl File {
             Err(Reason::Mismatch)
         }
     }
+}
+
+fn reserved(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let stem = name.split('.').next().unwrap_or_default();
+    matches!(
+        name.as_str(),
+        super::MANIFEST | super::SIGNATURE | "outcome.json" | "helper" | "before"
+    ) || matches!(stem, "con" | "prn" | "aux" | "nul")
+        || matches!(
+            stem.as_bytes(),
+            [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
+        )
 }
 
 fn measure(from: &mut impl Read, limit: u64) -> io::Result<(u64, String)> {

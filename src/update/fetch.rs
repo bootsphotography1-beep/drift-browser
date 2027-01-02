@@ -1,7 +1,7 @@
 //! The network. A request says nothing about who asks: no cookies, no version and
 //! no number, only the name "floe" that GitHub wants to see.
 use super::{
-    manifest::{Keys, Manifest, Offer, LIMIT, TARGET},
+    manifest::{Keys, Manifest, Offer, LIMIT, SIGNATURE_LIMIT, TARGET},
     Reason, Result, Version, MANIFEST, REPOSITORY, SIGNATURE,
 };
 use sha2::{Digest, Sha256};
@@ -108,7 +108,8 @@ impl Source {
             self.small(&url, limit)
         };
         let bytes = get(MANIFEST, LIMIT)?;
-        let signature = String::from_utf8(get(SIGNATURE, 4096)?).map_err(|_| Reason::Unsigned)?;
+        let signature =
+            String::from_utf8(get(SIGNATURE, SIGNATURE_LIMIT)?).map_err(|_| Reason::Unsigned)?;
         let offer = Manifest::open(&self.keys, &bytes, &signature)?.offer(running, TARGET)?;
         Ok((offer, bytes, signature))
     }

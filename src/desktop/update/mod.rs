@@ -423,6 +423,35 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Pending a native authorization step independent of the chrome renderer"]
+    fn review_chrome_alone_cannot_authorize_install_on_exit() {
+        use super::super::{chrome_command, BLANK};
+        use floe::update::manifest::File;
+
+        for action in ["press", "nextLaunch", "menu"] {
+            let mut flow = Flow::new(Version::new(1, 0, 0), Memory::default(), None);
+            assert!(flow.found(Offer {
+                version: Version::new(1, 1, 0),
+                file: File::describe("windows-x64", "fixture.exe", &mut &b"fixture"[..]).unwrap(),
+            }));
+            let body = format!(r#"view:{{"update":"{action}"}}"#);
+            assert!(chrome_command("https://example.org/", &body, "view").is_none());
+            assert!(chrome_command(BLANK, &body, "different-view").is_none());
+            if let Some(Command::Update(action)) = chrome_command(BLANK, &body, "view") {
+                match action {
+                    Action::NextLaunch => flow.postpone(),
+                    Action::Press | Action::Menu => flow.press(),
+                    _ => None,
+                };
+                // Simulate successful verification, with no native confirmation.
+                flow.downloaded();
+                flow.checked();
+            }
+            assert!(flow.leave().is_none(), "{action} armed an install");
+        }
+    }
+
+    #[test]
     fn an_outcome_is_told_once() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(outcome(dir.path()), None);

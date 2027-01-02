@@ -176,19 +176,25 @@ pub fn prepare(place: Place, folder: &Path, archive: &Path, offer: &Offer) -> Re
     }
     let new = into.join("floe.app");
     let alone = fs::read_dir(&into).map_err(|_| Reason::Storage)?.count() == 1;
-    let real = fs::symlink_metadata(&new).is_ok_and(|m| m.is_dir());
-    if !alone || !real {
+    if !alone {
         return Err(Reason::Mismatch);
     }
-    named(&new, &offer.version)?;
-    signed(&new, &place.team)?;
-    notarized(&new)?;
+    check_app(&new, &offer.version, &place.team)?;
     let _ = fs::remove_file(archive);
     Ok(Staged {
         place,
         new,
         version: offer.version.clone(),
     })
+}
+
+fn check_app(app: &Path, version: &Version, team: &str) -> Result<()> {
+    if !fs::symlink_metadata(app).is_ok_and(|m| m.is_dir()) {
+        return Err(Reason::Mismatch);
+    }
+    signed(app, team)?;
+    named(app, version)?;
+    notarized(app)
 }
 
 fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
@@ -207,9 +213,10 @@ pub fn exchange(staged: Staged, _: &Path, reopen: bool) -> Result<()> {
         new,
         version,
     } = staged;
-    // It may have waited for days.
-    named(&new, &version)?;
-    signed(&new, &place.team)?;
+    // Both paths may have changed while the update waited.
+    check_app(&new, &version, &place.team)?;
+    named(&place.app, &floe::update::running())?;
+    signed(&place.app, &place.team)?;
     swap(&new, &place.app).map_err(|_| Reason::Install)?;
     // The old app is now where the new one was, and is there until the next start.
     if reopen && !open(&place.app) {
@@ -277,6 +284,24 @@ mod tests {
     }
 
     #[test]
+    fn review_rechecks_the_staged_directory_before_the_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join("floe.app");
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, &new).unwrap();
+        let staged = Staged {
+            place: Place {
+                app: dir.path().join("installed.app"),
+                team: "ABCDE12345".into(),
+            },
+            new,
+            version: Version::new(1, 0, 0),
+        };
+        assert_eq!(exchange(staged, dir.path(), false), Err(Reason::Mismatch));
+    }
+
+    #[test]
     fn names_are_swapped_in_one_step() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
@@ -329,8 +354,11 @@ mod tests {
         };
         let app = dir.path().join("Applications/floe.app");
         copy(&app);
-        // Something to tell it by. The signature of this one is not asked for.
-        add(program(&app));
+        assert_eq!(
+            version,
+            floe::update::running(),
+            "use a signed current-version fixture"
+        );
         let before = fs::read(program(&app)).unwrap();
 
         let arrive = |name: &str, team: &str, version: &Version, change: &dyn Fn(&Path)| {
@@ -393,6 +421,13 @@ mod tests {
         assert_eq!(exchange(staged, dir.path(), false), Err(Reason::Publisher));
         assert_eq!(fs::read(program(&app)).unwrap(), before);
 
+        let staged = arrive("changed-install", &team, &version, &none).unwrap();
+        add(program(&app));
+        assert_eq!(exchange(staged, dir.path(), false), Err(Reason::Publisher));
+        fs::remove_dir_all(&app).unwrap();
+        copy(&app);
+        let original = fs::metadata(&app).unwrap().ino();
+
         let staged = arrive("good", &team, &version, &none).unwrap();
         let old = staged.new.clone();
         exchange(staged, dir.path(), false).unwrap();
@@ -401,6 +436,7 @@ mod tests {
             fs::read(program(&real)).unwrap()
         );
         assert_eq!((signed(&app, &team), notarized(&app)), (Ok(()), Ok(())));
+        assert_eq!(fs::metadata(&old).unwrap().ino(), original);
         assert_eq!(fs::read(program(&old)).unwrap(), before);
     }
 }
