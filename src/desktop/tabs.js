@@ -370,9 +370,6 @@ function makeCell(id) {
   c.sk = el('<i class="sk line" aria-hidden="true"></i>');
   c.sk.style.width = 34 + ((id * 37) % 32) + "%";
   c.select.append(c.mark, c.label, c.sk, c.zz);
-  c.remove = button("", () => send({ removePin: id }));
-  c.remove.append(glyph("trash-2"));
-  c.remove.className = "act remove";
   // A pin that is closed here is gone from the list, too. Undo brings it back.
   c.close = button("", () => send(c.pinned ? { removePin: id } : { close: id }));
   // Closing a background pin mustn't take the cursor out of New Tab search.
@@ -385,7 +382,7 @@ function makeCell(id) {
     // The middle button only unloads a pin, like the shortcut.
     if (e.button === 1 && !c.close.hidden) send({ close: id });
   };
-  n.append(c.select, c.remove, c.close);
+  n.append(c.select, c.close);
   return c;
 }
 const LATE = 12000; // a page that takes longer is not about to arrive
@@ -432,11 +429,7 @@ function fillCell(c, tab, active = state.active, ws = state, pre = null) {
   if (where) c.select.setAttribute("aria-description", where);
   else c.select.removeAttribute("aria-description");
   say(c.select, title + (tab.asleep ? ", sleeping" : ""));
-  const kept = savedRow(tab);
-  c.remove.hidden = !kept;
-  c.n.classList.toggle("persistent", !!kept);
   c.n.classList.toggle("unloaded", !!tab.asleep);
-  say(c.remove, tab.saved ? "Remove from Saved" : "Remove from pinned folder");
   say(c.close, tab.pinned ? "Close tab and remove from " + (tab.saved ? "Saved" : folder ? "pinned folder" : "pinned tabs") : "Close " + title);
   if (c.label.textContent !== title) c.label.textContent = title;
   if (named) sharpen(c.label, 1);

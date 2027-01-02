@@ -226,7 +226,7 @@ def saved_rows_drag_close_remove_and_undo(browser, html):
     assert app.js("geometry.get(2).y < geometry.rule.y && geometry.rule.y < geometry.get(3).y")
     for i in (1, 2, 3):
         page.locator(f"[data-tab='{i}']").hover()
-        assert app.js(f"cells.get({i}).n.querySelectorAll('.act:not([hidden])').length") == (1 if i == 3 else 2)
+        assert app.js(f"cells.get({i}).n.querySelectorAll('.act').length") == 1
     assert app.js("commandRows('Move to Saved').some(([,a])=>a.shelve?.[1]==='saved')")
     assert app.js("commandRows('Folder 9001').some(([,a])=>a.shelve?.[1].folder===9001)")
     page.locator("[data-tab='3']").focus()
@@ -271,7 +271,12 @@ def saved_rows_drag_close_remove_and_undo(browser, html):
     next(t for t in tabs if t["id"] == 2)["asleep"] = True
     app.render(state(tabs, folders, active=4))
     assert app.js("cells.get(2).n.classList.contains('unloaded')")
-    page.locator(".saved .act.remove").click()
+    assert not app.js("document.querySelectorAll('.act.remove').length")
+    # Besides the ×, the menu and the command palette remove it.
+    for rows in ("menuFor({tab: 2}).map(r => [r.say, r.act])", "(commandIndex = null, state.active = 2, commandRows('Remove from Saved'))"):
+        assert app.js(rows + ".some(([say, act]) => say === 'Remove from Saved' && act.removePin === 2)"), rows
+    app.js("commandIndex = null, state.active = 4")
+    page.locator(".saved .act.close").click()
     assert app.js("calls.some(c=>c.removePin===2)")
     app.render(state([t for t in tabs if t["id"] != 2], folders, active=4, removed=2))
     page.locator("#message button").click()
