@@ -22,6 +22,9 @@ argon2 = { version = "0.5.3", default-features = false, features = ["zeroize"] }
 crypto_box = { version = "0.9.1", default-features = false, features = ["alloc", "salsa20"] }
 getrandom = "0.4"
 hkdf = "0.12"
+# Checks the signature of an update. It has no dependencies of its own.
+minisign-verify = "0.3.2"
+semver = { version = "1", features = ["serde"] }
 sha2 = "0.10"
 zeroize = "1"
 tempfile = "3"
@@ -50,7 +53,7 @@ wry = { version = "0.58", default-features = false }
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.39"
 windows-future = "0.3"
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_Security_Credentials", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_System_WinRT", "ApplicationModel_DataTransfer", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_System_Registry", "Win32_System_IO", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -79,6 +82,15 @@ opt-level = 3
 strip = true
 lto = "thin"
 codegen-units = 1
+
+# Signs, which only the tests and examples/release.rs do. Not part of floe.
+[dev-dependencies]
+minisign = "0.11"
+
+# Signs the list of a release. docs/releasing.md says how.
+[[example]]
+name = "release"
+test = true
 
 # WebKit answers on the main thread, which the usual harness keeps for itself.
 [[test]]

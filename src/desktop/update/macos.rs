@@ -1,0 +1,288 @@
+//! The exchange on macOS. The new app is unpacked beside the profile and has to
+//! come from the same developer as this one and be notarized by Apple. Then two
+//! names are swapped in one step, so there is a whole floe at every moment.
+//!
+//! The tools of the system answer, by their full paths: `codesign` and `ditto`
+//! come with every Mac.
+use floe::update::{Offer, Reason, Result, Version};
+use std::{
+    ffi::{CString, OsStr},
+    fs,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+const ID: &str = "org.floe.browser";
+
+/// An app that can be replaced, and who signed it.
+pub struct Place {
+    app: PathBuf,
+    team: String,
+}
+
+/// A new version that was checked and only has to be put in place.
+pub struct Staged {
+    place: Place,
+    new: PathBuf,
+    version: Version,
+}
+
+fn tool(path: &str, arguments: &[&OsStr]) -> std::io::Result<Output> {
+    Command::new(path)
+        .args(arguments)
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+}
+
+fn bundle() -> Option<PathBuf> {
+    let own = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let app = own.ancestors().nth(3)?;
+    let whole = app.extension() == Some(OsStr::new("app"))
+        && own == app.join("Contents/MacOS").join(own.file_name()?);
+    whole.then(|| app.to_owned())
+}
+
+/// Whether this copy can be replaced from within: an app that somebody put into a
+/// folder of theirs, with a signature that the next version can be held against.
+pub fn place(folder: &Path) -> Result<Place> {
+    let app = bundle().ok_or(Reason::Place)?;
+    // macOS runs an app that was never moved out of Downloads from a hidden copy.
+    if app
+        .components()
+        .any(|c| c.as_os_str() == "AppTranslocation")
+    {
+        return Err(Reason::Place);
+    }
+    let parent = app.parent().ok_or(Reason::Place)?;
+    let path = CString::new(parent.as_os_str().as_bytes()).map_err(|_| Reason::Place)?;
+    // The path is a C string that outlives the call.
+    if unsafe { libc::access(path.as_ptr(), libc::W_OK) } != 0 {
+        return Err(Reason::Place);
+    }
+    // Names can only be swapped on one volume.
+    let volume = |path: &Path| {
+        fs::metadata(path)
+            .map(|m| m.dev())
+            .map_err(|_| Reason::Place)
+    };
+    if volume(&app)? != volume(folder)? {
+        return Err(Reason::Place);
+    }
+    let about = tool(
+        "/usr/bin/codesign",
+        &["-d".as_ref(), "--verbose=2".as_ref(), app.as_os_str()],
+    )
+    .map_err(|_| Reason::Place)?;
+    let team = team(&String::from_utf8_lossy(&about.stderr)).ok_or(Reason::Place)?;
+    // What the signature says only counts if it holds.
+    signed(&app, &team).map_err(|_| Reason::Place)?;
+    Ok(Place { app, team })
+}
+
+/// Ten capital letters and digits, which is all that goes into a requirement.
+fn team(about: &str) -> Option<String> {
+    let mut named = about
+        .lines()
+        .filter_map(|l| l.strip_prefix("TeamIdentifier="));
+    let team = named.next()?.trim();
+    let sound = team.len() == 10
+        && (team.bytes()).all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && named.next().is_none();
+    sound.then(|| team.to_owned())
+}
+
+/// Signed for floe with a Developer ID of this team, in a chain that ends at Apple.
+fn requirement(team: &str) -> String {
+    format!(
+        "=anchor apple generic and identifier \"{ID}\" \
+         and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
+         and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
+         and certificate leaf[subject.OU] = \"{team}\""
+    )
+}
+
+fn signed(app: &Path, team: &str) -> Result<()> {
+    let holds = tool(
+        "/usr/bin/codesign",
+        &[
+            "--verify".as_ref(),
+            "--deep".as_ref(),
+            "--strict".as_ref(),
+            "--all-architectures".as_ref(),
+            "--test-requirement".as_ref(),
+            requirement(team).as_ref(),
+            app.as_os_str(),
+        ],
+    );
+    match holds {
+        Ok(out) if out.status.success() => Ok(()),
+        _ => Err(Reason::Publisher),
+    }
+}
+
+fn notarized(app: &Path) -> Result<()> {
+    let holds = tool(
+        "/usr/bin/codesign",
+        &[
+            "--verify".as_ref(),
+            "--strict".as_ref(),
+            "--check-notarization".as_ref(),
+            "--test-requirement".as_ref(),
+            "=notarized".as_ref(),
+            app.as_os_str(),
+        ],
+    );
+    match holds {
+        Ok(out) if out.status.success() => Ok(()),
+        _ => Err(Reason::Notarization),
+    }
+}
+
+/// The app itself has to say that it is floe, in the version that was promised.
+fn named(app: &Path, version: &Version) -> Result<()> {
+    let info = plist::Value::from_file(app.join("Contents/Info.plist"));
+    let info = info.map_err(|_| Reason::Publisher)?;
+    let says = |key| info.as_dictionary()?.get(key)?.as_string();
+    if says("CFBundleIdentifier") != Some(ID) {
+        return Err(Reason::Publisher);
+    }
+    if says("CFBundleShortVersionString") != Some(version.to_string().as_str()) {
+        return Err(Reason::Mismatch);
+    }
+    Ok(())
+}
+
+pub fn prepare(place: Place, folder: &Path, archive: &Path, offer: &Offer) -> Result<Staged> {
+    let into = folder.join("new");
+    fs::create_dir(&into).map_err(|_| Reason::Storage)?;
+    // The checksum is right, so this is the archive that was signed.
+    let unpacked = tool(
+        "/usr/bin/ditto",
+        &[
+            "-x".as_ref(),
+            "-k".as_ref(),
+            archive.as_os_str(),
+            into.as_os_str(),
+        ],
+    );
+    if !unpacked.is_ok_and(|out| out.status.success()) {
+        return Err(Reason::Storage);
+    }
+    let new = into.join("floe.app");
+    let alone = fs::read_dir(&into).map_err(|_| Reason::Storage)?.count() == 1;
+    let real = fs::symlink_metadata(&new).is_ok_and(|m| m.is_dir());
+    if !alone || !real {
+        return Err(Reason::Mismatch);
+    }
+    named(&new, &offer.version)?;
+    signed(&new, &place.team)?;
+    notarized(&new)?;
+    let _ = fs::remove_file(archive);
+    Ok(Staged {
+        place,
+        new,
+        version: offer.version.clone(),
+    })
+}
+
+fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
+    let name = |p: &Path| CString::new(p.as_os_str().as_bytes());
+    let (a, b) = (name(a)?, name(b)?);
+    // Both are C strings that outlive the call.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub fn exchange(staged: Staged, _: &Path, reopen: bool) -> Result<()> {
+    let Staged {
+        place,
+        new,
+        version,
+    } = staged;
+    // It may have waited for days.
+    named(&new, &version)?;
+    signed(&new, &place.team)?;
+    swap(&new, &place.app).map_err(|_| Reason::Install)?;
+    // The old app is now where the new one was, and is there until the next start.
+    if reopen && !open(&place.app) {
+        swap(&new, &place.app).map_err(|_| Reason::Install)?;
+        return Err(Reason::Install);
+    }
+    Ok(())
+}
+
+fn open(app: &Path) -> bool {
+    Command::new("/usr/bin/open")
+        .arg("-n")
+        .arg(app)
+        .stdin(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Nothing is left running in the folder here.
+pub fn unused(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+pub fn reopen() {
+    if let Some(app) = bundle() {
+        open(&app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_team_is_ten_letters_and_nothing_that_reads_as_a_rule() {
+        let says = |team: &str| format!("Identifier=org.floe.browser\nTeamIdentifier={team}\n");
+        assert_eq!(team(&says("ABCDE12345")).as_deref(), Some("ABCDE12345"));
+        for bad in [
+            "not set",
+            "",
+            "ABCDE1234",
+            "abcde12345",
+            "A\" or true",
+            "ABCDE123456",
+        ] {
+            assert_eq!(team(&says(bad)), None, "{bad}");
+        }
+        assert_eq!(team("Identifier=org.floe.browser"), None);
+        assert_eq!(team(&says("ABCDE12345").repeat(2)), None);
+    }
+
+    #[test]
+    fn an_app_of_nobody_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("floe.app");
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::write(app.join("Contents/MacOS/floe"), "#!/bin/sh\n").unwrap();
+        assert_eq!(signed(&app, "ABCDE12345"), Err(Reason::Publisher));
+        assert_eq!(notarized(&app), Err(Reason::Notarization));
+        // Apple signed this one, and it is still not floe.
+        let other = Path::new("/System/Applications/Calculator.app");
+        assert_eq!(signed(other, "ABCDE12345"), Err(Reason::Publisher));
+        assert_eq!(named(other, &Version::new(1, 0, 0)), Err(Reason::Publisher));
+    }
+
+    #[test]
+    fn names_are_swapped_in_one_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        for (path, text) in [(&a, "old"), (&b, "new")] {
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("file"), text).unwrap();
+        }
+        swap(&a, &b).unwrap();
+        assert_eq!(fs::read_to_string(a.join("file")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(b.join("file")).unwrap(), "old");
+        assert!(swap(&a, &dir.path().join("c")).is_err());
+        assert!(a.join("file").exists());
+    }
+}

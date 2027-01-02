@@ -10,6 +10,7 @@ function menuFor(about) {
       { say: "Create Folder", icon: "folder-plus", act: { addFolder: [false, tab] } },
       { say: "Pin Folder", icon: "pin", act: { addFolder: [true, tab] } },
     ];
+  if (kind === "update") return update.picks();
   if (kind === "list") return [{ say: "New tab", icon: "plus", act: "new" }, ...make(null)];
   if (kind === "folder") {
     const f = state.folders.find((x) => x.id === id);
@@ -135,7 +136,7 @@ const menus = (() => {
         }),
       );
       rows = [...ls.querySelectorAll(".o")];
-      ls.setAttribute("aria-label", { pane: "Pane", tab: "Tab", folder: "Folder" }[typeof about === "string" ? about : Object.keys(about)[0]] || "Tabs");
+      ls.setAttribute("aria-label", { pane: "Pane", tab: "Tab", folder: "Folder", update: "Update" }[typeof about === "string" ? about : Object.keys(about)[0]] || "Tabs");
       put(n, { width: WIDE + "px" });
       ls.style.maxHeight = Math.max(80, room.h - PAD * 2 - 2) + "px";
       tall = ls.offsetHeight + PAD * 2 + 2;
@@ -251,9 +252,15 @@ sidebar.addEventListener("keydown", (e) => {
   openMenu({ tab: Number(row.querySelector("[data-tab]").dataset.tab) }, row.getBoundingClientRect());
 });
 sidebar.addEventListener("contextmenu", (e) => {
-  if (e.target.closest("input,#bar,#controls,#foot,#dock,.drop")) return;
+  if (e.target.closest("input,#bar,#controls,#foot,#dock,.drop,.update-card")) return;
   e.preventDefault();
   if (drag?.moved || state.setup) return;
+  const go = e.target.closest("#update button");
+  if (go) {
+    const r = go.getBoundingClientRect(),
+      keyed = e.clientX === 0 && e.clientY === 0;
+    return openMenu("update", { x: (keyed ? r.x + 24 : e.clientX) - 12, y: (keyed ? r.y + 18 : e.clientY) - 12, width: 24, height: 24 });
+  }
   const node = e.target.closest("[data-tab],[data-folder],.tab,.folder"),
     row = node?.closest(".tab,.folder"),
     tab = row?.querySelector("[data-tab]")?.dataset.tab,

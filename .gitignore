@@ -5,6 +5,9 @@
 Thumbs.db
 __pycache__/
 
+# The secret half of the update key. docs/releasing.md says where it belongs.
+*.key
+
 # Local vaults, recovery files and plaintext password exports
 *.floevault
 vault-*.bin

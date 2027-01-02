@@ -40,6 +40,7 @@ const security = (() => {
     ["shield", "Some tracking still works", "Sites can track you directly. The list misses some trackers and exempts common sign-in services. Your browser may start a connection before a request is blocked."],
     ["hard-drive", "Protect your device account", "Anyone using your unlocked account can open floe. Downloads and the web engine’s separate history, cookies, caches and site data are outside profile encryption."],
     ["key-round", "Device checks apply inside floe", "On Windows, add a vault passphrase to protect the file from programs that can read your device key. Move earlier logins from the system store."],
+    ["download", "floe asks GitHub for updates", "It looks at its latest release soon after it opens and every four hours. The request has no identifier, but GitHub sees your IP address. Only a version signed with floe’s key can be installed."],
     ["settings-2", "The system makes requests of its own", MAC
       ? "macOS and its web engine connect for things like certificate checks. floe does not control those."
       : "Windows and its web engine connect for things like updates. floe turns SmartScreen off, so it does not warn you about known dangerous sites."],

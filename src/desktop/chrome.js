@@ -254,6 +254,7 @@ function commandRows(query) {
     ["Settings", "settings", primary + ","],
     ...(state.mac && /^https?:/.test(active().url) ? [["Passkey help", { passkeys: true }]] : []),
     ["Replay the tour", "replay"],
+    ...update.commands(),
     ...(state.containers ? [["New container", "createContainer"]] : []),
     [
       TOP() ? "Move tabs to the side" : "Move tabs to the top",
@@ -891,6 +892,7 @@ window.render = (next) => {
   showContainers(!prev);
   renderTabs();
   player.show(state.sound);
+  update.show();
   syncViews(prev);
   applyMaterial(); // the appearance was set above
   const tiled = state.panes.length > 1,

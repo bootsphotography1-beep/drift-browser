@@ -13,6 +13,7 @@ pub mod preferences;
 pub mod profile;
 pub mod sound;
 pub mod storage;
+pub mod update;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod vault;
 #[cfg(any(windows, target_os = "macos"))]

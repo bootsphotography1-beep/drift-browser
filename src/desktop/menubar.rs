@@ -3,7 +3,8 @@
 //! Every item runs a command that the window already has, or an action that AppKit
 //! has. `macos_menu.rs` turns the table into menus. It stays free of AppKit, so its
 //! tests run on both systems and hold it to the shortcuts in `shortcut`.
-use super::Command;
+use super::{update, Command};
+use floe::update::Phase;
 use std::ffi::CStr;
 
 /// The keys that go with Command.
@@ -56,6 +57,9 @@ pub const BAR: &[Menu] = &[
         "floe",
         &[
             native("About floe", "", c"orderFrontStandardAboutPanel:"),
+            run("Check for Updates…", "", || {
+                Command::Update(update::Action::Menu)
+            }),
             None,
             run("Settings…", ",", || Command::Settings),
             None,
@@ -179,6 +183,20 @@ pub struct Now {
     pub restore: bool,
     /// The tabs are at the side.
     pub sidebar: bool,
+    /// How far a newer version has come.
+    pub update: Phase,
+}
+
+/// The title of an item that says what it would do now.
+pub fn title(command: &Command, now: Now) -> Option<&'static str> {
+    matches!(command, Command::Update(_)).then_some(match now.update {
+        Phase::Idle => "Check for Updates…",
+        Phase::Available => "Update floe",
+        Phase::Downloading { .. } => "Downloading Update…",
+        Phase::Checking => "Checking Update…",
+        Phase::Ready => "Restart to Update",
+        Phase::Failed(_) => "Retry Update",
+    })
 }
 
 /// Whether an item can be picked. AppKit asks for its shortcut as well, so none of
@@ -195,6 +213,9 @@ pub fn allowed(command: &Command, front: Front, now: Now) -> bool {
             Command::Back => now.back,
             Command::Forward => now.forward,
             Command::Reload | Command::Zoom(_) | Command::Inspect => now.page,
+            Command::Update(_) => {
+                !matches!(now.update, Phase::Downloading { .. } | Phase::Checking)
+            }
             _ => true,
         },
     }
@@ -213,6 +234,7 @@ mod tests {
         forward: true,
         restore: true,
         sidebar: true,
+        update: Phase::Idle,
     };
 
     fn same(a: &Command, b: &Command) -> bool {
@@ -322,6 +344,26 @@ mod tests {
                 !bare,
                 "{title}"
             );
+        }
+    }
+
+    #[test]
+    fn the_item_for_updates_says_what_it_would_do() {
+        let update = Command::Update(update::Action::Menu);
+        for (phase, says, can) in [
+            (Phase::Idle, "Check for Updates…", true),
+            (Phase::Available, "Update floe", true),
+            (Phase::Downloading { got: 1 }, "Downloading Update…", false),
+            (Phase::Checking, "Checking Update…", false),
+            (Phase::Ready, "Restart to Update", true),
+        ] {
+            let now = Now {
+                update: phase,
+                ..ALL
+            };
+            assert_eq!(title(&update, now), Some(says));
+            assert_eq!(allowed(&update, Front::Main, now), can, "{says}");
+            assert_eq!(title(&Command::Reload, now), None);
         }
     }
 

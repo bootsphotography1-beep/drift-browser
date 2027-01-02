@@ -82,6 +82,7 @@ function updateWidth() {
   }
   // Tabs on top have no sidebar, so there is nothing to show or hide.
   if (TOP()) toggle.remove();
+  update.place();
   layout();
 }
 window.cycleSidebar = () => {

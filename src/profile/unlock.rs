@@ -73,7 +73,9 @@ fn legacy_temp_limit(name: &str) -> Option<u64> {
 pub(super) fn limit(name: &str) -> Option<u64> {
     match name {
         "session.json" | "pins.json" => Some(128 * MIB),
-        "preferences.json" | "downloads.json" | "shield.json" | "canvas.json" => Some(MIB),
+        "preferences.json" | "downloads.json" | "shield.json" | "canvas.json" | "update.json" => {
+            Some(MIB)
+        }
         "canvas.id" => Some(16),
         crate::waiting::FILE_NAME => Some(64 * 1024),
         "icons.json" => Some(64 * MIB),

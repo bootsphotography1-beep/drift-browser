@@ -1272,7 +1272,197 @@ def suggestions_show_the_icon_of_their_site(browser, html):
         app.close()
 
 
-TESTS = [the_kind_of_a_page_is_on_the_body, suggestions_show_the_icon_of_their_site, saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
+def offer(phase, **more):
+    """What the host says of an update, as `Updates::state` has it."""
+    version = None if phase == "idle" else "0.2.0"
+    return {"phase": phase, "version": version, "part": 0, "reason": None, "prompt": False, "later": False,
+            "updated": None} | more
+
+
+UPDATES = "calls.filter(c => c.update).map(c => c.update)"
+GO = "document.querySelector('#update .does button')"
+
+
+def told(app, next):
+    app.js("u => window.receiveUpdate(u)", next)
+    app.until("floeCurve.resting")
+
+
+def the_update_button_is_at_the_foot_and_only_when_needed(browser, html):
+    for apple in (False, True):
+        for night in ("dark", "light"):
+            app = Chrome(browser, html, state([tab(1), tab(2)], prefs={"appearance": night}, mac=apple), apple=apple)
+            assert app.js("document.getElementById('update').hidden"), "there without an update"
+            told(app, offer("available"))
+            box = app.js(f"""(()=>{{const r={GO}.getBoundingClientRect(),foot=document.getElementById('foot').getBoundingClientRect(),
+              s=getComputedStyle({GO});return {{x:r.x,right:r.right,low:innerHeight-r.bottom,h:r.height,gap:r.y-foot.bottom,
+              round:s.borderRadius,paper:s.backgroundColor,line:s.boxShadow}}}})()""")
+            assert (box["x"], box["right"], box["low"], box["gap"]) == (8, 248, 8, 8), box
+            assert box["h"] >= 40 and box["round"] == "12px", box
+            assert "4, 15, 34" in box["paper"] and "230, 197, 192" in box["line"], box
+            assert app.js(f"{GO}.innerText.replace(/\\s+/g, ' ').trim()") == "Update floe v0.2.0"
+            assert app.js(f"{GO}.getAttribute('aria-label')") == "Update floe, floe 0.2.0"
+            told(app, offer("idle"))
+            app.until("document.getElementById('update').hidden")
+            app.close()
+
+
+def the_update_button_says_how_far_it_is(browser, html):
+    app = Chrome(browser, html, state([tab(1), tab(2)], prefs={"appearance": "dark"}, update=offer("available")))
+    heard = "document.getElementById('update-voice').textContent"
+    says = f"{GO}.innerText.replace(/\\s+/g, ' ').trim()"
+    assert app.js(heard) == "floe 0.2.0 is available."
+    app.page.locator("#update .does button").click()
+    assert app.js(UPDATES) == ["press"]
+    # Only a new state is read out. The number on the button is not.
+    app.js("window.said = []; new MutationObserver(() => said.push(document.getElementById('update-voice').textContent)).observe(document.getElementById('update-voice'), {childList: true}); 0")
+    wet = """(() => { const n = document.querySelector('#update canvas'), w = n.width, d = n.getContext('2d').getImageData(0, 0, w, 40).data;
+      let last = -1; for (let i = 3; i < d.length; i += 4) if (d[i]) last = Math.max(last, (i >> 2) % w); return last / w; })()"""
+    before = -1
+    for part in (0, .1, .42, .9):
+        told(app, offer("downloading", part=part))
+        app.until(f"{says} === 'Downloading {int(part * 100)}%'")  # the words have changed over
+        much = app.js(wet)
+        assert before < much and abs(much - part) < .12, (part, much)
+        before = much
+    assert app.js("said") == ["Downloading floe 0.2.0."], app.js("said")
+    assert app.js(f"{GO}.getAttribute('aria-disabled')") == "true"
+    told(app, offer("checking", part=1))
+    assert app.js(f"{GO}.dataset.phase") == "checking"
+    told(app, offer("ready", part=1))
+    app.until(f"{says} === 'Restart to update v0.2.0'")
+    app.until("document.querySelector('#update').getAnimations({subtree: true}).length === 0")
+    assert app.js(heard) == "The update is ready. Restart to update."
+    assert app.js("getComputedStyle(document.querySelector('#update .pale')).backgroundColor") == "rgb(217, 233, 232)"
+    assert app.js("getComputedStyle(document.querySelector('#update .pale')).opacity") == "1"
+    assert app.js("getComputedStyle(document.querySelector('#update .face b')).color") == "rgb(4, 15, 34)"
+    told(app, offer("ready", part=1, later=True))
+    app.until(f"{says} === 'Installs on next launch v0.2.0'")
+    app.close()
+
+
+def a_failed_update_says_why_and_that_tabs_are_safe(browser, html):
+    app = Chrome(browser, html, state([tab(1), tab(2)], prefs={"appearance": "dark"}, update=offer("available")))
+    foot = "document.getElementById('foot').getBoundingClientRect().bottom"
+    reasons = ["offline", "nothing", "elsewhere", "unsigned", "malformed", "older", "mismatch", "publisher",
+               "notarization", "place", "storage", "install"]
+    seen = set()
+    for reason in reasons:
+        told(app, offer("failed", reason=reason))
+        got = app.js(f"""(()=>{{const b={GO}.getBoundingClientRect(),w=document.querySelector('#update .why').getBoundingClientRect(),
+          t=document.querySelector('#update .face b').getBoundingClientRect();
+          return {{low:innerHeight-b.bottom,h:b.height,inside:w.bottom<=b.bottom-6&&w.right<=b.right,under:w.y-t.bottom,gap:b.y-{foot},
+          why:document.querySelector('#update .why').textContent,name:{GO}.getAttribute('aria-label')}}}})()""")
+        assert got["low"] == 8 and got["gap"] == 8 and got["inside"] and 0 <= got["under"] < 6, (reason, got)
+        assert 56 <= got["h"] <= 80, (reason, got)
+        assert got["why"].endswith(" Your tabs are safe.") and got["why"] in got["name"], got
+        seen.add(got["why"])
+    assert len(seen) == len(reasons), "two reasons in the same words"
+    told(app, offer("failed", reason="offline"))
+    app.page.locator("#update .does button").click()
+    # A copy that cannot replace itself leads to the release instead.
+    told(app, offer("failed", reason="place"))
+    app.page.locator("#update .does button").click()
+    assert app.js(UPDATES) == ["press", "notes"]
+    told(app, offer("available"))
+    assert app.js(f"{GO}.getBoundingClientRect().height") == 44
+    app.close()
+
+
+def the_update_prompt_is_docked_and_comes_once(browser, html):
+    app = Chrome(browser, html, state([tab(1), tab(2)]))
+    told(app, offer("available", prompt=True))
+    app.until(UPDATES + ".length")
+    assert app.js(UPDATES) == ["shown"]
+    box = app.js(f"""(()=>{{const c=document.querySelector('.update-card').getBoundingClientRect(),b={GO}.getBoundingClientRect(),
+      p=document.querySelector('.pane').getBoundingClientRect();return {{gap:b.y-c.bottom,right:c.right,page:p.x}}}})()""")
+    assert box["gap"] == 8 and box["right"] <= box["page"], ("it lies over the page", box)
+    assert "floe 0.2.0 is ready" in app.page.locator(".update-card").inner_text()
+    assert app.js("document.activeElement === document.body || !document.activeElement.closest('.update-card')"), "took the keyboard"
+    told(app, offer("available", prompt=True))
+    assert app.js(UPDATES) == ["shown"], "said twice"
+    app.page.locator(".update-card .news").click()
+    app.page.locator(".update-card .yes").click()
+    app.page.locator(".update-card .no").click()
+    assert app.js(UPDATES) == ["shown", "notes", "press", "later"]
+    told(app, offer("available"))
+    app.until("!document.querySelector('.update-card')")
+    assert app.js(f"{GO}.getBoundingClientRect().height") == 44, "the button went as well"
+    # A version is words, whatever it says.
+    told(app, offer("available", prompt=True, version="<img src=x onerror=alert(1)>"))
+    assert app.js("!document.querySelector('.update-card img') && !document.querySelector('#update img')")
+    app.close()
+
+
+def the_update_prompt_waits_for_a_place_of_its_own(browser, html):
+    card = "document.querySelector('#update-corner .update-card')"
+    for prefs in ({"sidebar_mode": "overlay"}, {"tab_position": "top"}):
+        pages = [tab(1), tab(2, url="about:blank")]
+        app = Chrome(browser, html, state(pages, prefs=prefs, update=offer("available", prompt=True)))
+        app.page.wait_for_timeout(100)
+        assert app.js(UPDATES) == [], "counted as shown behind a page"
+        app.render(state(pages, prefs=prefs, active=2, update=offer("available", prompt=True)))
+        app.until(f"{card} && calls.some(c => c.update === 'shown')")
+        box = app.js(f"(()=>{{const r={card}.getBoundingClientRect();return [r.x, innerHeight - r.bottom]}})()")
+        assert box == [16, 16], box
+        if "tab_position" in prefs:
+            row = app.js(f"(()=>{{const r={GO}.getBoundingClientRect();return [r.y, r.bottom, r.right, r.width]}})()")
+            assert row[0] >= 0 and row[1] <= 44 and row[2] <= 1100 - 98 and row[3] > 80, row
+        else:
+            app.js("peekSidebar()")
+            app.until("floeCurve.resting && document.querySelector('#update .said .update-card')")
+        app.close()
+
+
+def the_note_after_an_update_is_small_and_goes(browser, html):
+    app = Chrome(browser, html, state([tab(1)], update=offer("idle", updated="0.2.0")))
+    app.until("document.querySelector('.update-card.note')")
+    assert app.js("document.querySelector('.note p').textContent.replace(/\\s+/g, ' ').trim()") == "Updated to v0.2.0 · What’s new"
+    assert app.js("document.querySelector('.note').getBoundingClientRect().height") <= 44
+    app.page.locator(".note .news").click()
+    app.page.locator(".note .no").click()
+    assert app.js(UPDATES) == ["notes", "later"]
+    told(app, offer("idle"))
+    app.until("document.getElementById('update').hidden")
+    app.close()
+
+
+def the_update_menu_offers_the_next_launch(browser, html):
+    app = Chrome(browser, html, state([tab(1), tab(2)], update=offer("available")))
+    items = "[...document.querySelectorAll('.pick [role=menuitem]')].map(n => n.textContent)"
+    go = app.page.locator("#update .does button")
+    go.click(button="right")
+    app.until("menus.on && floeCurve.resting")
+    assert app.js(items) == ["Update now", "Install on next launch", "What’s new"], app.js(items)
+    app.page.locator(".pick [role=menuitem]").nth(1).click()
+    assert app.js(UPDATES) == ["nextLaunch"]
+    for next, want in [
+        (offer("downloading", part=.3), ["Install on next launch", "What’s new"]),
+        (offer("ready"), ["Restart to update", "Install on next launch", "What’s new"]),
+        (offer("ready", later=True), ["Restart to update", "What’s new"]),
+        (offer("failed", reason="offline"), ["Retry update", "Install on next launch", "What’s new"]),
+    ]:
+        told(app, next)
+        assert app.js("update.picks().map(x => x.say)") == want, next
+    told(app, offer("idle"))
+    assert app.js("update.commands()") == [["Check for updates", {"update": "menu"}]]
+    app.close()
+
+
+def an_update_is_calm_for_who_asked_for_that(browser, html):
+    app = Chrome(browser, html, state([tab(1)]))
+    app.page.emulate_media(reduced_motion="reduce")
+    app.js("u => window.receiveUpdate(u)", offer("available", prompt=True))
+    # It is in its place at once, and only its light comes up.
+    assert app.js(f"[{GO}.style.transform, {GO}.getBoundingClientRect().height]") == ["", 44]
+    assert app.js("""document.querySelector('#update').getAnimations({subtree: true}).filter(a => !(a instanceof CSSTransition))
+      .every(a => a.effect.getTiming().duration <= 160 && a.effect.getKeyframes().every(k => !('transform' in k)))""")
+    app.close()
+
+
+TESTS = [the_update_button_is_at_the_foot_and_only_when_needed, the_update_button_says_how_far_it_is, a_failed_update_says_why_and_that_tabs_are_safe, the_update_prompt_is_docked_and_comes_once,
+         the_update_prompt_waits_for_a_place_of_its_own, the_note_after_an_update_is_small_and_goes, the_update_menu_offers_the_next_launch, an_update_is_calm_for_who_asked_for_that,
+         the_kind_of_a_page_is_on_the_body, suggestions_show_the_icon_of_their_site, saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
          windows_never_hears_of_safari, the_frame_of_the_tour_never_moves, the_tour_is_left_with_what_was_picked, the_tour_gets_over_a_change_of_mind, a_long_list_of_browsers_fits_in_a_low_window, the_tour_keeps_the_keyboard,
          an_address_can_be_typed_from_the_first_moment, a_site_without_https_is_called_that, what_is_said_of_a_page_stays_until_it_is_gone,
          safari_comes_over_with_one_button, the_one_screen_that_explains_the_switch, floe_goes_on_after_it_was_opened_again, settings_import_again, the_stroke_is_painted_and_follows_the_answers, the_tour_is_calm_and_does_without_a_painting, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,

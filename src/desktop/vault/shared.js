@@ -89,24 +89,7 @@ const vaultUI = (() => {
   const cardName = (row) => BRANDS[row.brand] || BRANDS.other;
   const ends = (row) => "\u2022\u2022\u2022\u2022 " + row.last4;
 
-  /* Light as an ordered dither: a dot is there or it is not, and how many there are
-     makes the tone. `much` answers 0 to 1 for a place. A dot is 1.5px, on whole pixels
-     of the screen. */
-  const ORDER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-  const DOT = Math.max(1, Math.round(1.5 * devicePixelRatio)) / devicePixelRatio;
-  function dots(name, wide, high, color, much) {
-    const n = document.createElement("canvas"), c = n.getContext("2d");
-    n.className = "dots " + name;
-    n.width = Math.ceil(wide / DOT);
-    n.height = Math.ceil(high / DOT);
-    n.style.width = n.width * DOT + "px";
-    n.style.height = n.height * DOT + "px";
-    c.fillStyle = color;
-    for (let y = 0; y < n.height; y++)
-      for (let x = 0; x < n.width; x++)
-        if (much(x * DOT, y * DOT) > (ORDER[(y % 4) * 4 + (x % 4)] + .5) / 16) c.fillRect(x, y, 1, 1);
-    return n;
-  }
+  const { dots } = dither;
   /* The one glass of the vault. How clear it is stands in shared.css.
      In the floating view on Windows nothing can blur what is behind it. So the host
      sends pictures of what it covers, chrome first and then the pages. They are drawn

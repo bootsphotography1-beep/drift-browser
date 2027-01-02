@@ -90,6 +90,8 @@ function commandReference(part) {
     ["Change ink", "@Palette", Object.values(THEMES).map(t => t.name + " " + t.gloss).join(" "), "droplet"],
     ["Open Settings", "Mod ,", "preferences", "settings"],
     ["Replay the tour", "@Palette", "onboarding setup", "rotate-ccw"], ["Import from another browser", "@Settings", "", "globe"],
+    ["Check for updates", "@Palette", "new version upgrade install release", "download"],
+    ["Install update on next launch", "@Update menu", "later restart", "history"],
     ["Quit floe", "Mod Q", "exit", "close"],
   ]);
   group("Downloads & media", "download", [

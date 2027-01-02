@@ -35,6 +35,7 @@ fn main() {
         include_str!("src/desktop/containers.css"),
         include_str!("src/desktop/downloads.css"),
         include_str!("src/desktop/player.css"),
+        include_str!("src/desktop/update/ui.css"),
         include_str!("src/desktop/tour.css"),
         include_str!("src/desktop/tiles.css")
     );
@@ -67,6 +68,8 @@ fn main() {
         include_str!("src/desktop/curve.js"),
         "\n",
         include_str!("src/desktop/stroke.js"),
+        "\n",
+        include_str!("src/desktop/dither.js"),
         "\n",
         include_str!("src/desktop/tour.js"),
         "\n",
@@ -104,6 +107,8 @@ fn main() {
         include_str!("src/desktop/tabs.js"),
         "\n",
         include_str!("src/desktop/player.js"),
+        "\n",
+        include_str!("src/desktop/update/ui.js"),
         "\n",
         include_str!("src/desktop/layout.js"),
         "\n",

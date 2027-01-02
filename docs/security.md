@@ -299,6 +299,16 @@ This section is deliberately narrower than "floe sends nothing at all."
     <!-- Sources: src/desktop/canvas.js:99,104,163-165;
          src/desktop/canvas.rs:253-275,686-687;
          audit A finding P3-09 (same intervals, at 6603c57). -->
+  - looking for a newer floe: two small requests to github.com, for the signed
+    list of the latest release, about ten seconds after floe opens and every four
+    hours after that. No cookies, no identifier and no version number, only the
+    user agent `floe`. GitHub sees your IP address. The app itself is downloaded
+    from GitHub only after you press the button. Redirects are followed to
+    `objects.githubusercontent.com` and `release-assets.githubusercontent.com`
+    and nowhere else. There is no switch for this yet. A build without an update
+    key does not do it;
+    <!-- Sources: src/update/fetch.rs; src/desktop/update/mod.rs (FIRST, EVERY);
+         docs/updates.md. -->
   - the bundled ad/tracker list is compiled into floe; there are no remote
     list updates or reputation lookups from floe.
     <!-- Sources: docs/architecture.md:157; README.md:90. -->
@@ -318,6 +328,26 @@ manifest or searched source at `77809bc`. It is not a certification that no
 traffic exists.
 <!-- Sources: audit A diagnostics row ("insufficient to certify zero traffic");
      Cargo.toml:14-53. -->
+
+## Updates
+
+floe installs a newer version only if it is signed with a key that is compiled
+into the app, has the exact size and SHA-256 that were signed, and is newer than
+the one that runs. On a Mac it also has to be signed by the same developer team
+and notarized by Apple. On Windows an Authenticode signature is checked where
+there is one. [updates.md](updates.md) lists every check and what happens when it
+fails.
+
+- **What this protects against:** a changed download, a broken or hostile
+  connection, a wrong redirect, an old version offered as a new one, and somebody
+  who can write to the GitHub releases but does not have the update key.
+- **What it does not:** somebody with the update key and its password (on a Mac
+  they would need the developer certificate as well), and programs that already
+  run under your account. Those can change floe without any update.
+- Somebody who controls the connection can keep you from hearing of an update.
+  They cannot make floe install anything.
+<!-- Sources: src/update/; src/desktop/update/; tests/update_app.py;
+     src/update/tests.rs. -->
 
 ## Dependency auditing
 
@@ -465,6 +495,8 @@ Everything above should be checkable in this repository:
 - network behaviour: `Cargo.toml`, `src/desktop/security.js` (the same
   text Settings shows), `src/desktop/windows.rs` (WebView2 flags),
   `src/desktop/canvas.rs`, `src/desktop/macos.rs` (icon fetch);
+- updates: `src/update/`, `src/desktop/update/`, `docs/updates.md`,
+  `docs/releasing.md`;
 - signing and passkey limits: `tools/macos-app.sh`,
   `docs/architecture.md` ("Edit keys and passkeys on macOS");
 - dependency versions behind the audit claim: `Cargo.toml`, `Cargo.lock`.

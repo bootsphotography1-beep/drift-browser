@@ -1,0 +1,68 @@
+/* ---------- a newer floe ---------- */
+/* Night in both appearances, like the vault: the button has to be found. */
+#update { flex:none; margin:-8px -4px -4px; display:flex; flex-direction:column; justify-content:flex-end }
+#update[hidden] { display:none }
+#update .part { position:relative; flex:none }
+#update .part>* { position:absolute; left:0; right:0; bottom:0 }
+#update .does button {
+  display:block; width:100%; height:44px; overflow:hidden; border-radius:12px; text-align:left;
+  background:#040F22F5; color:#E8EDF5; box-shadow:inset 0 0 0 1px #E6C5C0;
+  transition:box-shadow .24s var(--s);
+}
+#update .does button:focus-visible, .update-card button:focus-visible { outline:2px solid var(--focus); outline-offset:2px }
+#update .face { position:absolute; inset:0 0 auto; display:flex; align-items:center; gap:10px; height:44px; padding:0 14px 0 13px; font-size:14px; line-height:20px; transition:color .24s var(--s) }
+#update .face b { font-weight:var(--fw-on); white-space:nowrap }
+#update .face .ic { flex:none; display:grid }
+#update .face .ic svg { width:16px; height:16px; color:#E6C5C0; transition:color .24s var(--s) }
+#update .face .tail { margin-left:auto; font-size:12px; color:#CBD1DC; font-variant-numeric:tabular-nums; white-space:nowrap; transition:color .24s var(--s) }
+/* Under the words: the dots of a download, and the color of one that is done. */
+#update .sea, #update .pale { position:absolute; inset:0; border-radius:12px; opacity:0; transition:opacity .24s var(--s); pointer-events:none }
+#update .sea { overflow:hidden }
+#update .sea canvas { position:absolute; left:0; top:0; opacity:.34 }
+#update .pale { background:#D9E9E8 }
+#update [data-phase=downloading] .sea, #update [data-phase=checking] .sea { opacity:1 }
+#update [data-phase=ready] .pale { opacity:1 }
+#update [data-phase=ready] { box-shadow:inset 0 0 0 1px #D9E9E8,0 0 0 .5px light-dark(#040F2266,transparent) }
+#update [data-phase=ready] :is(.face,.ic svg,.tail) { color:#040F22 }
+#update [aria-disabled=true] { cursor:default }
+#update .why { position:absolute; left:39px; right:12px; top:35px; font-size:12px; line-height:16px; color:#CBD1DC; text-wrap:pretty; opacity:0; transition:opacity .24s var(--s) }
+#update [data-phase=failed] .why { opacity:1 }
+#update .does button::after { content:""; position:absolute; inset:0; border-radius:12px; background:#E8EDF5; opacity:0; transition:opacity .14s var(--s); pointer-events:none }
+@media (hover:hover) and (pointer:fine) { #update .does button:not([aria-disabled=true]):hover::after { opacity:.08 } }
+#update .does button:not([aria-disabled=true]):active::after { opacity:.14 }
+
+.update-card { box-sizing:border-box; padding:13px 14px 12px; border-radius:12px; background:var(--raised); color:var(--ink); box-shadow:inset 0 0 0 var(--hair) var(--stroke),0 6px 16px -8px var(--shadow); font:var(--fw) 14px/20px var(--fu) }
+.update-card p { margin:0; font-size:14px; line-height:20px; color:var(--ink) }
+.update-card b { font-weight:var(--fw-on) }
+.update-card small { display:block; margin-top:2px; font-size:12px; line-height:16px; color:var(--muted); text-wrap:pretty }
+.update-card>div { display:flex; align-items:center; gap:2px; margin:10px 0 0 }
+.update-card button { height:32px; padding:0 9px; border-radius:8px; font-size:13px; white-space:nowrap; transition:background-color .14s var(--s),color .14s var(--s) }
+.update-card .yes { padding:0 11px; background:var(--accent); color:var(--on-accent); font-weight:var(--fw-on) }
+.update-card .no { color:var(--secondary) }
+.update-card .news { margin-left:auto; padding:0 2px; font-size:12px; color:var(--muted); text-decoration:underline; text-decoration-color:var(--control); text-underline-offset:3px }
+.update-card.note { display:flex; align-items:center; gap:4px; padding:4px 4px 4px 14px; font-size:13px }
+.update-card.note p { flex:1; white-space:nowrap; font-size:13px }
+.update-card.note i { font-style:normal; color:var(--faint) }
+.update-card.note .no { display:grid; place-items:center; width:32px; padding:0 }
+.update-card.note .no svg { width:14px; height:14px }
+@media (hover:hover) and (pointer:fine) {
+  .update-card .no:hover { background:var(--hover); color:var(--ink) }
+  .update-card .yes:hover { background:color-mix(in srgb,var(--accent) 88%,var(--ink)) }
+  .update-card .news:hover { color:var(--ink) }
+}
+#update-corner { position:absolute; left:16px; bottom:16px; width:248px; z-index:2 }
+.palette #update-corner { display:none }
+#update-voice { position:absolute; left:0; top:0; opacity:0; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+/* A low window keeps its tabs. The button says it as well. */
+@media (max-height:460px) { body:not(.top) #update .said { display:none } }
+
+/* Tabs on top: a small button at the end of the row. */
+.top #update { margin:0 4px 0 auto; order:9 }
+.top #update .said { display:none }
+.top #update .does button { position:relative; height:36px; overflow:visible; border-radius:10px }
+.top #update :is(.sea,.pale,.does button::after) { border-radius:10px }
+.top #update .does button::before { content:""; position:absolute; inset:-4px 0 } /* 44px to hit */
+.top #update .face { position:relative; height:36px; padding:0 12px; gap:8px; font-size:13px }
+.top #update .why { display:none }
+@media (max-width:760px) { .top #update .tail { display:none } }
+@media (prefers-reduced-motion:reduce) { #update *, .update-card * { transition-duration:.12s!important } }

@@ -6,6 +6,7 @@ use super::{
     menubar::{self, Does, Front, Now, With},
     platform, popup, Command, Event, Proxy, Result,
 };
+use floe::update::Phase;
 use objc2::{
     define_class, msg_send,
     rc::{Retained, Weak},
@@ -66,7 +67,13 @@ define_class!(
 
         #[unsafe(method(validateMenuItem:))]
         fn validate(&self, item: &NSMenuItem) -> bool {
-            command(item).is_some_and(|c| menubar::allowed(&c, self.front(), now()))
+            command(item).is_some_and(|command| {
+                let now = now();
+                if let Some(title) = menubar::title(&command, now) {
+                    item.setTitle(&NSString::from_str(title));
+                }
+                menubar::allowed(&command, self.front(), now)
+            })
         }
     }
 );
@@ -107,6 +114,7 @@ thread_local! {
     static TARGET: RefCell<Option<Retained<Target>>> = const { RefCell::new(None) };
     static NOW: Cell<Now> = const { Cell::new(Now {
         setup: true, page: false, back: false, forward: false, restore: false, sidebar: false,
+        update: Phase::Idle,
     }) };
     static PAGE: RefCell<Weak<WKWebView>> = RefCell::default();
 }
@@ -131,11 +139,12 @@ fn now() -> Now {
 }
 
 /// Called after each event, for the items that depend on it.
-pub fn tell(setup: bool, restore: bool, sidebar: bool, page: Option<&WebView>) {
+pub fn tell(setup: bool, restore: bool, sidebar: bool, update: Phase, page: Option<&WebView>) {
     NOW.set(Now {
         setup,
         restore,
         sidebar,
+        update,
         ..Now::default()
     });
     PAGE.set(page.map_or_else(Weak::default, |view| {

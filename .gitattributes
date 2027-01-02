@@ -1,2 +1,5 @@
 tools/macos-app.sh text eol=lf
+tools/macos-update.sh text eol=lf
+scripts/publish-release.sh text eol=lf
+packaging/update/floe-update.pub text eol=lf
 tools/run-vault-probe.sh text eol=lf

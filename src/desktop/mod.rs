@@ -54,6 +54,7 @@ mod popup;
 mod search;
 mod session;
 mod shield;
+mod update;
 
 const CLOSE: Duration = Duration::from_millis(380);
 const OPEN: Duration = Duration::from_millis(1100);
@@ -382,6 +383,8 @@ enum Command {
     Slab([f64; 6]),
     Font(Font),
     Media(TabId, Media),
+    /// A newer floe: get it, restart into it, or put its prompt away.
+    Update(update::Action),
 }
 
 impl Command {
@@ -606,6 +609,8 @@ enum Event {
     Dialog,
     /// The page called `window.close()`.
     Shut(TabId),
+    /// How far looking for an update, or bringing one, has come.
+    Update(update::News),
 }
 
 #[derive(Debug, Default, Copy, Clone, Deserialize)]
@@ -638,6 +643,7 @@ enum About {
     Tab(TabId),
     Folder(FolderId),
     List,
+    Update,
 }
 
 /// A menu that opens over the pages and the rectangle it grows out of: the
@@ -933,6 +939,7 @@ struct Shell {
     // Dropped first: these windows are attached to the main one.
     popups: Rc<popup::Popups>,
     desk: Rc<downloads::Desk>,
+    updates: Rc<update::Updates>,
     polled: Instant,
     settings_source: Option<TabId>,
     /// Pages of closed tabs that still have a download running.
@@ -1927,6 +1934,7 @@ impl Shell {
             "shape": ws.shape(), "splits": splits(ws), "folders": ws.folders(),
             "setup": self.setup, "prefs":self.prefs, "chosen": self.chosen,
             "backdrop": self.backdrop_stamp,
+            "update": self.updates.state(),
             "material":self.material.is_some(),"containers":supported,
             "menu":menu, "near": near.collect::<Vec<_>>(),
             "mac": cfg!(target_os="macos"),
@@ -1966,6 +1974,7 @@ impl Shell {
             self.setup,
             self.closed.as_ref().is_some_and(|(id, _, _)| *id == ws.id),
             self.prefs.tab_position == preferences::TabPosition::Side,
+            self.updates.phase(),
             self.pages.get(&ws.active).map(|page| &page.view),
         );
     }
@@ -2393,6 +2402,7 @@ impl Shell {
                 | Command::CancelSuggestions
                 | Command::Download(..)
                 | Command::ClearDownloads
+                | Command::Update(update::Action::Shown)
         ) {
             self.hide_palette()?;
         }
@@ -2444,6 +2454,7 @@ impl Shell {
                 self.chrome.evaluate_script("window.openDownloads()")?;
             }
             Command::DownloadList => self.show_downloads()?,
+            Command::Update(action) => return self.update_action(action),
             Command::DownloadMenu(menu) => {
                 self.menu = Some(Menu {
                     downloads: true,
@@ -3103,6 +3114,7 @@ impl Shell {
                 return Ok(());
             }
             Event::Link(url) => return self.open(url),
+            Event::Update(news) => return self.update_news(news),
             Event::Cleared(id, clean) => return self.cleared(id, clean),
             Event::History(request, ref data, ref urls)
             | Event::Suggestions(request, ref data, ref urls) => {
@@ -3705,6 +3717,7 @@ fn new_shell(
         canvas: None,
         popups,
         desk,
+        updates: Rc::new(update::Updates::load()),
         polled: Instant::now(),
         settings_source: None,
         parked: HashMap::new(),
@@ -3770,6 +3783,11 @@ mod profile_recovery;
 
 pub fn run() -> Result<()> {
     trace("main");
+    // Not a browser this time, and it opens no profile.
+    #[cfg(windows)]
+    if update::finish_from_outside() {
+        return Ok(());
+    }
     let root = backdrop_folder().ok_or("No application storage")?;
     let link = std::env::args()
         .nth(1)
@@ -3842,6 +3860,7 @@ pub fn run() -> Result<()> {
     let shortcuts = first.proxy.for_window(first.window.id());
     #[cfg(target_os = "macos")]
     platform::shortcuts(&first.chrome, shortcuts.clone())?;
+    let updates = first.updates.clone();
     let mut shells = HashMap::from([(first.window.id(), first)]);
     let mut next = Instant::now() + TICK;
     #[cfg_attr(target_os = "macos", allow(unused_variables))]
@@ -3850,6 +3869,7 @@ pub fn run() -> Result<()> {
             locker::end_session();
             shells.clear();
             profile.take();
+            updates.leave();
             return;
         }
         if Instant::now() >= next {
@@ -3858,6 +3878,7 @@ pub fn run() -> Result<()> {
             for shell in shells.values_mut() {
                 shell.idle.set_limit(limit);
                 shell.expire_passwords(None);
+                shell.look_for_update();
                 if shell
                     .palette
                     .as_ref()
@@ -4195,6 +4216,7 @@ mod tests {
             r#"{"vault":{"fill":["nonce",0]}}"#,
             r#"{"vault":{"editLogin":["nonce",0,"alice"]}}"#,
             r#""downloadList""#,
+            r#"{"update":"press"}"#,
             r#"{"suggest":[1,1,1,true,"test"]}"#,
         ] {
             let body = format!("{key}:{cmd}");
