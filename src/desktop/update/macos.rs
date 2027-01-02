@@ -172,19 +172,25 @@ pub fn prepare(place: Place, folder: &Path, archive: &Path, offer: &Offer) -> Re
     }
     let new = into.join("floe.app");
     let alone = fs::read_dir(&into).map_err(|_| Reason::Storage)?.count() == 1;
-    let real = fs::symlink_metadata(&new).is_ok_and(|m| m.is_dir());
-    if !alone || !real {
+    if !alone {
         return Err(Reason::Mismatch);
     }
-    named(&new, &offer.version)?;
-    signed(&new, &place.team)?;
-    notarized(&new)?;
+    check_app(&new, &offer.version, &place.team)?;
     let _ = fs::remove_file(archive);
     Ok(Staged {
         place,
         new,
         version: offer.version.clone(),
     })
+}
+
+fn check_app(app: &Path, version: &Version, team: &str) -> Result<()> {
+    if !fs::symlink_metadata(app).is_ok_and(|m| m.is_dir()) {
+        return Err(Reason::Mismatch);
+    }
+    signed(app, team)?;
+    named(app, version)?;
+    notarized(app)
 }
 
 fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
@@ -203,9 +209,10 @@ pub fn exchange(staged: Staged, _: &Path, reopen: bool) -> Result<()> {
         new,
         version,
     } = staged;
-    // It may have waited for days.
-    named(&new, &version)?;
-    signed(&new, &place.team)?;
+    // Both paths may have changed while the update waited.
+    check_app(&new, &version, &place.team)?;
+    named(&place.app, &floe::update::running())?;
+    signed(&place.app, &place.team)?;
     swap(&new, &place.app).map_err(|_| Reason::Install)?;
     // The old app is now where the new one was, and is there until the next start.
     if reopen && !open(&place.app) {
@@ -269,6 +276,24 @@ mod tests {
         let other = Path::new("/System/Applications/Calculator.app");
         assert_eq!(signed(other, "ABCDE12345"), Err(Reason::Publisher));
         assert_eq!(named(other, &Version::new(1, 0, 0)), Err(Reason::Publisher));
+    }
+
+    #[test]
+    fn review_rechecks_the_staged_directory_before_the_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join("floe.app");
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, &new).unwrap();
+        let staged = Staged {
+            place: Place {
+                app: dir.path().join("installed.app"),
+                team: "ABCDE12345".into(),
+            },
+            new,
+            version: Version::new(1, 0, 0),
+        };
+        assert_eq!(exchange(staged, dir.path(), false), Err(Reason::Mismatch));
     }
 
     #[test]
