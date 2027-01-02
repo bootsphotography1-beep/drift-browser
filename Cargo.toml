@@ -9,6 +9,8 @@ publish = false
 # them, back into the chrome document and lets the host answer them again.
 [features]
 widgets = []
+# Requires signed installed binaries and setup. See docs/releasing.md.
+windows-updater = []
 
 [build-dependencies]
 base64 = "0.23"

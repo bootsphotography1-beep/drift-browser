@@ -60,7 +60,8 @@ pub enum Action {
 }
 
 pub enum News {
-    Looked(update::Result<Offer>),
+    Looked(update::Result<update::Manifest>),
+    DifferentVersion(Version),
     Got(u64),
     Downloaded,
     Done(update::Result<native::Staged>),
@@ -86,20 +87,26 @@ struct Outcome {
 
 impl Updates {
     pub fn load() -> Self {
-        let file = preferences::path().map(|p| p.with_file_name(FILE));
+        let source = Source::new();
+        let mut file = preferences::path()
+            .filter(|_| source.ready())
+            .map(|p| p.with_file_name(FILE));
+        let memory = match file.as_deref().map(load_memory) {
+            Some(Ok(memory)) => memory,
+            _ => {
+                // Never replace an unreadable high-water mark with an empty one.
+                file = None;
+                Memory::default()
+            }
+        };
         let folder = file.as_ref().map(|p| p.with_file_name(FOLDER));
-        let memory: Memory = file
-            .as_deref()
-            .and_then(|path| floe::profile::read(path, 64 * 1024).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
         let before = memory.clone();
         let broke = folder.as_deref().and_then(outcome);
         let flow = Flow::new(update::running(), memory, broke);
         let changed = *flow.memory() != before;
         let this = Self {
             flow: RefCell::new(flow),
-            source: Source::new(),
+            source,
             file,
             folder,
             staged: RefCell::default(),
@@ -107,20 +114,25 @@ impl Updates {
             looking: Cell::new(false),
             asked: Cell::new(false),
         };
-        if changed {
-            this.save();
+        if changed && this.file.is_some() {
+            this.save(this.flow.borrow().memory());
         }
         this
     }
 
-    fn save(&self) {
-        let Some(path) = &self.file else { return };
-        let saved = serde_json::to_vec(self.flow.borrow().memory())
+    fn ready(&self) -> bool {
+        self.file.is_some() && self.source.ready()
+    }
+
+    fn save(&self, memory: &Memory) -> bool {
+        let Some(path) = &self.file else { return false };
+        let saved = serde_json::to_vec(memory)
             .map_err(std::io::Error::other)
             .and_then(|bytes| floe::profile::write(path, &bytes));
         if saved.is_err() {
             eprintln!("floe: the update state was not saved");
         }
+        saved.is_ok()
     }
 
     /// Everything that the chrome draws, and nothing it could follow or open.
@@ -163,7 +175,7 @@ impl Updates {
             if let Some(folder) = folder.filter(|_| fresh) {
                 let _ = clear(&folder);
             }
-            tell(News::Looked(source.check(&update::running())));
+            tell(News::Looked(source.latest()));
         });
     }
 
@@ -191,12 +203,24 @@ impl Updates {
         ) else {
             return;
         };
+        if staged.offer != leave.offer {
+            return;
+        }
         if let Err(reason) = native::exchange(staged, folder, leave.reopen) {
-            tell_next(folder, &leave.version, reason);
+            tell_next(folder, &leave.offer.version, reason);
+            #[cfg(windows)]
             if leave.reopen {
                 native::reopen();
             }
         }
+    }
+}
+
+fn load_memory(path: &Path) -> std::io::Result<Memory> {
+    match floe::profile::read(path, 64 * 1024) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Memory::default()),
+        Err(e) => Err(e),
     }
 }
 
@@ -218,10 +242,12 @@ fn bring(
     floe::storage::directory(folder).map_err(|_| Reason::Storage)?;
     clear(folder).map_err(|_| Reason::Storage)?;
     let place = native::place(folder)?;
-    let (offer, list, signature) = source.list(&update::running(), &offer.version)?;
+    let (list, signature) = source.list(&update::running(), offer, |v| {
+        tell(News::DifferentVersion(v))
+    })?;
     let path = folder.join(&offer.file.name);
     let mut last = Instant::now();
-    source.download(&offer, &path, |got| {
+    source.download(offer, &path, |got| {
         if last.elapsed() >= PACE {
             last = Instant::now();
             tell(News::Got(got));
@@ -230,7 +256,8 @@ fn bring(
     tell(News::Downloaded);
     fs::write(folder.join(update::MANIFEST), list).map_err(|_| Reason::Storage)?;
     fs::write(folder.join(update::SIGNATURE), signature).map_err(|_| Reason::Storage)?;
-    native::prepare(place, folder, &path, &offer)
+    offer.current()?;
+    native::prepare(place, folder, &path, offer)
 }
 
 /// Empty the folder, but never follow a link out of it.
@@ -273,7 +300,9 @@ fn outcome(folder: &Path) -> Option<(Version, Reason)> {
 /// Words for an answer that somebody waits for. `update.js` has the longer ones.
 fn answer(reason: Reason) -> String {
     match reason {
-        Reason::Older => format!("floe {} is the newest version.", update::running()),
+        Reason::Expired => "This release has expired.".into(),
+        Reason::Storage => "The update history could not be saved.".into(),
+        Reason::Older => "No newer eligible release is available.".into(),
         Reason::Nothing => "There is no update for this computer yet.".into(),
         Reason::Offline => "floe couldn’t reach GitHub to look for updates.".into(),
         _ => "The latest release isn’t signed the way floe expects, so it was ignored.".into(),
@@ -284,7 +313,18 @@ impl Shell {
     /// Called every few seconds. Nobody has to wait for what it starts.
     pub(super) fn look_for_update(&self) {
         let updates = &self.updates;
-        if updates.source.ready()
+        let expired = {
+            let flow = updates.flow.borrow();
+            (flow.settled() || flow.phase() == Phase::Ready)
+                && flow.offer().is_some_and(|offer| offer.current().is_err())
+        };
+        if expired {
+            updates.flow.borrow_mut().disarm();
+            updates.staged.borrow_mut().take();
+            updates.next.set(Instant::now());
+            let _ = self.show_update();
+        }
+        if updates.ready()
             && !self.setup
             && Instant::now() >= updates.next.get()
             && updates.flow.borrow().settled()
@@ -312,7 +352,7 @@ impl Shell {
         let updates = self.updates.clone();
         let task = match action {
             Action::Menu if updates.flow.borrow().phase() == Phase::Idle => {
-                if !updates.source.ready() {
+                if !updates.ready() {
                     return self.say("This build of floe doesn’t update itself.");
                 }
                 updates.asked.set(true);
@@ -336,8 +376,21 @@ impl Shell {
             }
         };
         match task {
-            Some(Task::Download(offer)) => updates.download(offer, &self.proxy),
-            Some(Task::Save) => updates.save(),
+            Some(Task::Confirm(offer, later)) => {
+                // No Flow borrow across a native modal loop. Recheck the exact offer on return.
+                if updates.looking.get() {
+                    return self.say("An update check is in progress. Please try again shortly.");
+                }
+                if native::confirm(&offer) {
+                    let approved = updates.flow.borrow_mut().approve(offer, later);
+                    if let Some(offer) = approved {
+                        updates.download(offer, &self.proxy);
+                    }
+                }
+            }
+            Some(Task::Save) => {
+                updates.save(updates.flow.borrow().memory());
+            }
             // The way Quit goes, so tabs, downloads and the profile are left in order.
             Some(Task::Restart) => {
                 let _ = self.proxy.send_event(Event::Command(Command::Quit));
@@ -359,23 +412,29 @@ impl Shell {
                     _ => EVERY,
                 };
                 updates.next.set(Instant::now() + wait);
-                match found {
-                    Ok(offer) => {
-                        if !flow.found(offer) {
-                            return Ok(());
-                        }
-                        if asked {
-                            self.say("A new version of floe is ready to download.")?;
-                        }
+                let result = found.and_then(|list| {
+                    let version = list.version()?;
+                    let result = list.offer(flow.running(), update::manifest::TARGET);
+                    let advanced = match &result {
+                        Ok(offer) => flow.found(offer.clone()),
+                        Err(_) => flow.observe(&version),
+                    };
+                    if advanced && !updates.save(flow.memory()) {
+                        flow.disarm();
+                        return Err(Reason::Storage);
                     }
-                    Err(reason) => {
-                        super::trace(&format!("no update: {reason:?}"));
-                        return if asked {
-                            self.say(&answer(reason))
-                        } else {
-                            Ok(())
-                        };
+                    result.and_then(|_| advanced.then_some(()).ok_or(Reason::Older))
+                });
+                if asked {
+                    match result {
+                        Ok(()) => self.say("A new version of floe is ready to download.")?,
+                        Err(reason) => self.say(&answer(reason))?,
                     }
+                }
+            }
+            News::DifferentVersion(version) => {
+                if flow.observe(&version) {
+                    updates.save(flow.memory());
                 }
             }
             News::Got(got) => {
@@ -385,8 +444,12 @@ impl Shell {
             }
             News::Downloaded => flow.downloaded(),
             News::Done(Ok(staged)) => {
-                *updates.staged.borrow_mut() = Some(staged);
-                flow.checked();
+                if flow.offer() == Some(&staged.offer) && staged.offer.current().is_ok() {
+                    *updates.staged.borrow_mut() = Some(staged);
+                    flow.checked();
+                } else {
+                    flow.failed(Reason::Mismatch);
+                }
             }
             News::Done(Err(reason)) => {
                 super::trace(&format!("update failed: {reason:?}"));
@@ -423,7 +486,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Pending a native authorization step independent of the chrome renderer"]
     fn review_chrome_alone_cannot_authorize_install_on_exit() {
         use super::super::{chrome_command, BLANK};
         use floe::update::manifest::File;
@@ -432,20 +494,24 @@ mod tests {
             let mut flow = Flow::new(Version::new(1, 0, 0), Memory::default(), None);
             assert!(flow.found(Offer {
                 version: Version::new(1, 1, 0),
+                expires: u64::MAX,
                 file: File::describe("windows-x64", "fixture.exe", &mut &b"fixture"[..]).unwrap(),
             }));
             let body = format!(r#"view:{{"update":"{action}"}}"#);
             assert!(chrome_command("https://example.org/", &body, "view").is_none());
             assert!(chrome_command(BLANK, &body, "different-view").is_none());
             if let Some(Command::Update(action)) = chrome_command(BLANK, &body, "view") {
-                match action {
+                let requested = match action {
                     Action::NextLaunch => flow.postpone(),
                     Action::Press | Action::Menu => flow.press(),
                     _ => None,
                 };
+                assert!(matches!(requested, Some(Task::Confirm(_, _))));
                 // Simulate successful verification, with no native confirmation.
                 flow.downloaded();
                 flow.checked();
+            } else {
+                panic!("valid chrome action rejected");
             }
             assert!(flow.leave().is_none(), "{action} armed an install");
         }

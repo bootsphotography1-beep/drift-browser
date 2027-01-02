@@ -278,7 +278,7 @@ def a_release_that_is_older_or_from_someone_else_is_not_offered(work, base):
         floe.check("document.getElementById('message').textContent.includes('signed')")
         hub.files.update(hub_for(signer, b"old", version="0.1.0").files)
         floe.say("send({update: 'menu'}); 0")
-        floe.check("document.getElementById('message').textContent.includes('newest version')")
+        floe.check("document.getElementById('message').textContent.includes('No newer eligible release')")
         assert floe.js("state.update.phase") == "idle"
         assert not any(path.endswith(".zip") for path, _ in hub.asked)
     finally:
@@ -299,13 +299,76 @@ def a_new_app_that_does_not_open_is_taken_back(work, base):
         floe.gone()
         floe.again()
         assert floe.whole() == before
-        floe.phase("failed")
-        assert floe.js("state.update.reason") == "install"
+        # The consumed version is never offered again, even after rollback.
+        wait_for(lambda: not floe.left())
+        assert floe.js("state.update.phase") == "idle"
     finally:
         floe.close()
 
 
-TESTS = [an_update_goes_in_and_the_tabs_come_back, the_next_launch_has_it_without_a_restart, a_changed_download_is_refused,
+def changed_installation_is_refused(work, base):
+    signer = Signer()
+    floe = Floe(work, base, hub_for(signer, archive(work, base)), signer)
+    try:
+        floe.open()
+        floe.phase("available")
+        floe.press()
+        floe.phase("ready")
+        changed = floe.app / "Contents/Resources/changed"
+        changed.write_text("changed")
+        floe.press()
+        floe.gone()
+        time.sleep(2)
+        assert changed.exists() and floe.version() == "0.1.1" and not floe.running()
+    finally:
+        floe.close()
+
+
+def same_team_and_version_with_different_code_is_refused(work, base):
+    signer = Signer()
+    floe = Floe(work, base, hub_for(signer, archive(work, base)), signer)
+    try:
+        before = floe.whole()
+        floe.open()
+        floe.phase("available")
+        floe.press()
+        floe.phase("ready")
+        staged = floe.folder / "updates/new/floe.app"
+        shutil.rmtree(staged)
+        bundle(work, staged, "0.2.0", change={"CFBundleDisplayName": "Other build"})
+        floe.say("send('quit'); 0")
+        floe.gone()
+        assert floe.whole() == before
+    finally:
+        floe.close()
+
+
+def native_cancel_does_not_arm_or_download(work, base):
+    signer = Signer()
+    hub = hub_for(signer, archive(work, base))
+    floe = Floe(work, base, hub, signer)
+    try:
+        before = floe.whole()
+        (floe.ask / "cancel").touch()
+        floe.open()
+        floe.phase("available")
+        floe.press()
+        wait_for((floe.ask / "confirmed").exists)
+        floe.phase("available")
+        floe.say("send('quit'); 0")
+        floe.gone()
+        assert floe.whole() == before
+        assert not any(path.endswith(".zip") for path, _ in hub.asked)
+        floe.open()
+        wait_for(lambda: sum(path.endswith("minisig") for path, _ in hub.asked) >= 4)
+        time.sleep(1)
+        assert floe.js("state.update.phase") == "idle"
+    finally:
+        floe.close()
+
+
+TESTS = [changed_installation_is_refused, same_team_and_version_with_different_code_is_refused,
+         native_cancel_does_not_arm_or_download, an_update_goes_in_and_the_tabs_come_back, the_next_launch_has_it_without_a_restart, a_changed_download_is_refused,
          an_app_of_another_team_is_refused, an_app_that_nobody_signed_is_refused, an_app_in_another_version_than_promised_is_refused,
          an_app_that_apple_has_not_notarized_is_refused, a_release_that_is_older_or_from_someone_else_is_not_offered,
          a_new_app_that_does_not_open_is_taken_back]

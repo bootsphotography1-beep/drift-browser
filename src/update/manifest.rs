@@ -36,6 +36,8 @@ pub struct Manifest {
     pub app: String,
     pub version: String,
     pub files: Vec<File>,
+    /// UTC Unix seconds. Checked again when an approved update is installed.
+    pub expires: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,13 +50,24 @@ pub struct File {
 }
 
 /// A newer version, signed, with a file for this computer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub version: Version,
     pub file: File,
+    pub expires: u64,
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(u64::MAX, |t| t.as_secs())
 }
 
 impl Offer {
+    pub fn current(&self) -> Result<()> {
+        (now() < self.expires).then_some(()).ok_or(Reason::Expired)
+    }
+
     pub fn url(&self) -> String {
         format!(
             "https://github.com/{REPOSITORY}/releases/download/v{}/{}",
@@ -115,6 +128,7 @@ impl Manifest {
             app: APP.into(),
             version: version.to_string(),
             files,
+            expires: now().checked_add(30 * 86400).ok_or(Reason::Expired)?,
         };
         list.check()?;
         Ok(list)
@@ -146,10 +160,13 @@ impl Manifest {
         let version = self.version()?;
         newer(&version, running)?;
         let file = self.files.iter().find(|f| f.target == target);
-        Ok(Offer {
+        let offer = Offer {
             version,
             file: file.ok_or(Reason::Nothing)?.clone(),
-        })
+            expires: self.expires,
+        };
+        offer.current()?;
+        Ok(offer)
     }
 }
 

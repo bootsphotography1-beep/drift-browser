@@ -16,6 +16,9 @@ pub use flow::{Flow, Phase};
 pub use manifest::{Keys, Manifest, Offer};
 pub use semver::Version;
 
+/// Windows installers are manual-only until Authenticode provisioning is complete.
+pub const ENABLED: bool = !cfg!(windows) || cfg!(feature = "windows-updater");
+
 /// The one repository that floe is released from.
 pub const REPOSITORY: &str = "bootsphotography1-beep/drift-browser";
 /// The signed list of a release, and its signature.
@@ -49,6 +52,7 @@ pub enum Reason {
     Malformed,
     /// It is the version that is running, or one before it.
     Older,
+    Expired,
     /// The file is not the one on the list.
     Mismatch,
     /// The app in the file was not signed by who signed this one.

@@ -59,7 +59,7 @@ impl Source {
         if self.stand_in.is_none() {
             return false;
         }
-        !self.keys.is_empty() && !TARGET.is_empty()
+        super::ENABLED && !self.keys.is_empty() && !TARGET.is_empty()
     }
 
     fn address(&self, github: &str) -> Result<Url> {
@@ -87,22 +87,35 @@ impl Source {
     }
 
     /// Ask for the latest release. Drafts and prereleases are never "latest".
-    pub fn check(&self, running: &Version) -> Result<Offer> {
-        let (offer, _, _) = self.signed("latest/download", running)?;
-        Ok(offer)
+    pub fn latest(&self) -> Result<Manifest> {
+        Ok(self.signed("latest/download")?.0)
     }
 
-    /// The signed list as it came, so whoever installs can check it once more.
-    pub fn list(&self, running: &Version, version: &Version) -> Result<(Offer, Vec<u8>, String)> {
-        let found = self.signed(&format!("download/v{version}"), running)?;
-        // The list under this tag has to be the one of this version.
-        if found.0.version != *version {
+    #[cfg(test)]
+    pub fn check(&self, running: &Version) -> Result<Offer> {
+        self.latest()?.offer(running, TARGET)
+    }
+
+    /// Bind the tag response to the full original offer, including its digest and expiry.
+    pub fn list(
+        &self,
+        running: &Version,
+        expected: &Offer,
+        seen: impl FnOnce(Version),
+    ) -> Result<(Vec<u8>, String)> {
+        let (list, bytes, signature) = self.signed(&format!("download/v{}", expected.version))?;
+        let version = list.version()?;
+        if version != expected.version {
+            seen(version);
             return Err(Reason::Mismatch);
         }
-        Ok(found)
+        if list.offer(running, TARGET)? != *expected {
+            return Err(Reason::Mismatch);
+        }
+        Ok((bytes, signature))
     }
 
-    fn signed(&self, place: &str, running: &Version) -> Result<(Offer, Vec<u8>, String)> {
+    fn signed(&self, place: &str) -> Result<(Manifest, Vec<u8>, String)> {
         let get = |name: &str, limit| {
             let url = format!("https://github.com/{REPOSITORY}/releases/{place}/{name}");
             self.small(&url, limit)
@@ -110,7 +123,7 @@ impl Source {
         let bytes = get(MANIFEST, LIMIT)?;
         let signature =
             String::from_utf8(get(SIGNATURE, SIGNATURE_LIMIT)?).map_err(|_| Reason::Unsigned)?;
-        let offer = Manifest::open(&self.keys, &bytes, &signature)?.offer(running, TARGET)?;
+        let offer = Manifest::open(&self.keys, &bytes, &signature)?;
         Ok((offer, bytes, signature))
     }
 

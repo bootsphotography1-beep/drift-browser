@@ -16,6 +16,7 @@ const update = (() => {
     elsewhere: "The download led somewhere unknown.",
     unsigned: "The release isn’t signed by floe.",
     malformed: "The release can’t be read.",
+    expired: "This release has expired.",
     older: "It isn’t newer than this one.",
     mismatch: "The file isn’t the one that was signed.",
     publisher: "The app isn’t signed by floe’s developer.",

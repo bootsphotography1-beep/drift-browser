@@ -35,6 +35,7 @@ fn offer(version: &str) -> Offer {
     Offer {
         version: v(version),
         file: file(),
+        expires: u64::MAX,
     }
 }
 
@@ -87,8 +88,34 @@ fn a_signed_list_is_an_offer() {
     let pair = pair();
     let bytes = list("0.3.0");
     let list = Manifest::open(&keys(&[&pair]), &bytes, &sign(&pair, &bytes)).unwrap();
-    assert_eq!(list.offer(&v("0.1.1"), TARGET), Ok(offer("0.3.0")));
+    let mut expected = offer("0.3.0");
+    expected.expires = list.expires;
+    assert_eq!(list.offer(&v("0.1.1"), TARGET), Ok(expected));
     assert_eq!(list.offer(&v("0.1.1"), "windows-x64"), Err(Reason::Nothing));
+}
+
+#[test]
+fn expiry_is_signed_required_and_checked() {
+    let pair = pair();
+    let mut list = Manifest::new(&v("0.3.0"), vec![file()]).unwrap();
+    list.expires = 1;
+    let bytes = serde_json::to_vec(&list).unwrap();
+    let signature = sign(&pair, &bytes);
+    let known = keys(&[&pair]);
+    let expired = Manifest::open(&known, &bytes, &signature).unwrap();
+    assert_eq!(expired.offer(&v("0.1.0"), TARGET), Err(Reason::Expired));
+    list.expires = u64::MAX;
+    assert_eq!(
+        Manifest::open(&known, &serde_json::to_vec(&list).unwrap(), &signature),
+        Err(Reason::Unsigned)
+    );
+    let mut value = serde_json::to_value(list).unwrap();
+    value.as_object_mut().unwrap().remove("expires");
+    let bytes = serde_json::to_vec(&value).unwrap();
+    assert_eq!(
+        Manifest::open(&known, &bytes, &sign(&pair, &bytes)),
+        Err(Reason::Malformed)
+    );
 }
 
 #[test]
@@ -287,7 +314,7 @@ fn flow(running: &str) -> Flow {
 fn at(phase: Phase) -> Flow {
     let mut f = flow("0.1.1");
     f.found(offer("0.3.0"));
-    f.press();
+    assert!(f.approve(offer("0.3.0"), false).is_some());
     f.progress(5);
     if phase != (Phase::Downloading { got: 5 }) {
         f.downloaded();
@@ -307,7 +334,8 @@ fn one_press_goes_all_the_way_to_ready_and_the_next_restarts() {
     assert_eq!((f.phase(), f.press(), f.leave()), (Phase::Idle, None, None));
     assert!(f.found(offer("0.3.0")));
     assert!(f.prompt());
-    assert_eq!(f.press(), Some(Task::Download(offer("0.3.0"))));
+    assert_eq!(f.press(), Some(Task::Confirm(offer("0.3.0"), false)));
+    assert!(f.approve(offer("0.3.0"), false).is_some());
     assert!(!f.prompt(), "the button says the rest");
     assert_eq!(f.press(), None, "it is on its way already");
     assert!(
@@ -323,11 +351,10 @@ fn one_press_goes_all_the_way_to_ready_and_the_next_restarts() {
     f.checked();
     assert_eq!(f.phase(), Phase::Ready);
     assert_eq!(f.press(), Some(Task::Restart));
-    let version = v("0.3.0");
     assert_eq!(
         f.leave(),
         Some(Leave {
-            version,
+            offer: offer("0.3.0"),
             reopen: true
         })
     );
@@ -367,7 +394,8 @@ fn the_flow_refuses_what_is_not_newer() {
 #[test]
 fn a_failure_can_be_tried_again() {
     let mut f = at(Phase::Failed(Reason::Offline));
-    assert_eq!(f.press(), Some(Task::Download(offer("0.3.0"))));
+    assert_eq!(f.press(), Some(Task::Confirm(offer("0.3.0"), false)));
+    assert!(f.approve(offer("0.3.0"), false).is_some());
     assert_eq!(f.phase(), Phase::Downloading { got: 0 });
     // A check that finds the same one again does not take the reason away.
     let mut f = at(Phase::Failed(Reason::Offline));
@@ -378,11 +406,15 @@ fn a_failure_can_be_tried_again() {
 }
 
 #[test]
-fn another_release_does_not_disturb_one_that_is_coming() {
+fn a_newer_authenticated_release_invalidates_pending_approval() {
     for phase in [Phase::Downloading { got: 5 }, Phase::Checking, Phase::Ready] {
         let mut f = at(phase);
-        assert!(!f.found(offer("0.4.0")));
-        assert_eq!((f.phase(), f.offer()), (phase, Some(&offer("0.3.0"))));
+        assert!(f.found(offer("0.4.0")));
+        assert_eq!(
+            (f.phase(), f.offer()),
+            (Phase::Available, Some(&offer("0.4.0")))
+        );
+        assert_eq!(f.leave(), None);
     }
     // One that was taken back does not replace the newer one.
     let mut f = flow("0.1.1");
@@ -390,14 +422,37 @@ fn another_release_does_not_disturb_one_that_is_coming() {
 }
 
 #[test]
-#[ignore = "Pending a signed withdrawal and replay policy across launches"]
 fn review_restart_preserves_the_highest_offer_seen() {
     let mut first = flow("0.1.0");
     assert!(first.found(offer("0.3.0")));
-    first.shown();
+    // Persistence must not depend on the renderer acknowledging the prompt.
     assert!(!first.found(offer("0.2.0")));
     let mut next = Flow::new(v("0.1.0"), first.memory().clone(), None);
     assert!(!next.found(offer("0.2.0")));
+    assert!(!next.found(offer("0.3.0")));
+    assert!(next.found(offer("0.4.0")));
+}
+
+#[test]
+fn approval_is_specific_and_lost_on_failure_or_a_higher_version() {
+    let mut f = flow("0.1.1");
+    let mut changed = offer("0.3.0");
+    changed.file.sha256 = "0".repeat(64);
+    assert!(f.found(offer("0.3.0")));
+    assert!(f.approve(changed, false).is_none());
+    assert!(f.found(offer("0.4.0")));
+    assert!(f.approve(offer("0.3.0"), true).is_none());
+    let mut f = at(Phase::Failed(Reason::Offline));
+    f.press();
+    f.downloaded();
+    f.checked();
+    assert!(f.leave().is_none());
+    let mut f = at(Phase::Ready);
+    assert!(f.observe(&v("0.4.0")));
+    assert!(f.leave().is_none());
+    let saved = serde_json::to_vec(f.memory()).unwrap();
+    let mut next = Flow::new(v("0.1.1"), serde_json::from_slice(&saved).unwrap(), None);
+    assert!(!next.found(offer("0.4.0")));
 }
 
 #[test]
@@ -412,7 +467,7 @@ fn the_prompt_comes_once_for_each_version() {
     assert_eq!(f.phase(), Phase::Available, "the button stays");
 
     let mut again = Flow::new(v("0.1.1"), f.memory().clone(), None);
-    assert!(again.found(offer("0.3.0")) && !again.prompt());
+    assert!(!again.found(offer("0.3.0")) && !again.prompt());
     assert!(
         again.found(offer("0.4.0")) && again.prompt(),
         "another version"
@@ -421,14 +476,14 @@ fn the_prompt_comes_once_for_each_version() {
 
 #[test]
 fn next_launch_installs_without_a_restart() {
-    let version = v("0.3.0");
     let quiet = Some(Leave {
-        version,
+        offer: offer("0.3.0"),
         reopen: false,
     });
     let mut f = flow("0.1.1");
     f.found(offer("0.3.0"));
-    assert!(matches!(f.postpone(), Some(Task::Download(_))));
+    assert_eq!(f.postpone(), Some(Task::Confirm(offer("0.3.0"), true)));
+    assert!(f.approve(offer("0.3.0"), true).is_some());
     f.progress(1);
     f.downloaded();
     f.checked();
@@ -450,6 +505,7 @@ fn the_note_after_an_update_comes_once() {
     let ran = |version| Memory {
         ran: Some(v(version)),
         prompted: Some(v("0.3.0")),
+        highest: None,
     };
     let mut f = Flow::new(v("0.3.0"), ran("0.1.1"), None);
     assert!(f.fresh());
@@ -586,7 +642,8 @@ mod network {
 
     fn release(pair: &KeyPair, version: &str, place: &str) -> Web {
         let file = File::describe(manifest::TARGET, NAME, &mut &*BODY).unwrap();
-        let list = Manifest::new(&v(version), vec![file]).unwrap();
+        let mut list = Manifest::new(&v(version), vec![file]).unwrap();
+        list.expires = u64::MAX;
         let bytes = serde_json::to_vec(&list).unwrap();
         let signature = sign(pair, &bytes).into_bytes();
         HashMap::from([
@@ -624,6 +681,30 @@ mod network {
     }
 
     #[test]
+    fn a_second_signed_list_cannot_change_the_approved_bytes() {
+        let pair = pair();
+        let mut web = release(&pair, "0.3.0", "latest/download");
+        let other = File::describe(manifest::TARGET, NAME, &mut &b"a whole new fl0e"[..]).unwrap();
+        let mut changed = Manifest::new(&v("0.3.0"), vec![other]).unwrap();
+        changed.expires = u64::MAX;
+        let bytes = serde_json::to_vec(&changed).unwrap();
+        let signature = sign(&pair, &bytes);
+        web.insert(format!("{AT}download/v0.3.0/{MANIFEST}"), (200, bytes));
+        web.insert(
+            format!("{AT}download/v0.3.0/{SIGNATURE}"),
+            (200, signature.into_bytes()),
+        );
+        let (base, _) = serve(web);
+        let source = source(&pair, base);
+        let running = v("0.1.1");
+        let offered = source.check(&running).unwrap();
+        assert_eq!(
+            source.list(&running, &offered, |_| panic!()),
+            Err(Reason::Mismatch)
+        );
+    }
+
+    #[test]
     fn a_release_is_found_and_brought_here() {
         let pair = pair();
         let mut web = release(&pair, "0.3.0", "latest/download");
@@ -634,12 +715,11 @@ mod network {
         web.insert(file, (302, b"/elsewhere".to_vec()));
         let (base, heard) = serve(web);
         let source = source(&pair, base);
-        assert!(source.ready());
+        assert_eq!(source.ready(), super::super::ENABLED);
         let offer = source.check(&v("0.1.1")).unwrap();
         assert_eq!(offer.version, v("0.3.0"));
         assert_eq!(source.check(&v("0.3.0")), Err(Reason::Older));
-        let (again, _, _) = source.list(&v("0.1.1"), &v("0.3.0")).unwrap();
-        assert_eq!(again, offer);
+        source.list(&v("0.1.1"), &offer, |_| panic!()).unwrap();
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("floe.zip");
@@ -709,7 +789,9 @@ mod network {
         );
         // An old list, signed once, put under a new tag.
         let (base, _) = serve(release(&ours, "0.2.0", "download/v0.3.0"));
-        let found = source(&ours, base).list(&v("0.1.1"), &v("0.3.0"));
+        let found = source(&ours, base).list(&v("0.1.1"), &offer("0.3.0"), |seen| {
+            assert_eq!(seen, v("0.2.0"))
+        });
         assert_eq!(found.map(|_| ()), Err(Reason::Mismatch));
         // No list at all, as in the releases before this one.
         let (base, _) = serve(HashMap::new());

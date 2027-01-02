@@ -45,6 +45,31 @@ __attribute__((constructor)) static void start(void) {
     // The tools that floe starts are no floe.
     unsetenv("DYLD_INSERT_LIBRARIES");
     whenReady(^(WKWebView *chrome) {
+        // Only the isolated probe can press a button in a native modal window.
+        onMain(^{
+            NSTimer *timer = [NSTimer timerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *t) {
+                NSWindow *dialog = NSApp.modalWindow;
+                if (!dialog) return;
+                NSMutableArray *views = [NSMutableArray arrayWithObject:dialog.contentView];
+                NSButton *allow = nil, *cancel = nil;
+                BOOL named = NO;
+                while (views.count) {
+                    NSView *view = views.lastObject;
+                    [views removeLastObject];
+                    [views addObjectsFromArray:view.subviews];
+                    if ([view isKindOfClass:NSTextField.class] && [[(NSTextField *)view stringValue] isEqual:@"Install floe 0.2.0?"]) named = YES;
+                    if (![view isKindOfClass:NSButton.class]) continue;
+                    NSButton *button = (NSButton *)view;
+                    if ([button.title isEqual:@"Download and Install"]) allow = button;
+                    if ([button.title isEqual:@"Cancel"]) cancel = button;
+                }
+                if (!named || !allow || !cancel) return;
+                BOOL deny = [NSFileManager.defaultManager fileExistsAtPath:[folder stringByAppendingPathComponent:@"cancel"]];
+                [@"" writeToFile:[folder stringByAppendingPathComponent:@"confirmed"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                [(deny ? cancel : allow) performClick:nil];
+            }];
+            [NSRunLoop.mainRunLoop addTimer:timer forMode:NSModalPanelRunLoopMode];
+        });
         NSFileManager *files = NSFileManager.defaultManager;
         [@"" writeToFile:[folder stringByAppendingPathComponent:[NSString stringWithFormat:@"%d.up", getpid()]]
               atomically:YES encoding:NSUTF8StringEncoding error:nil];

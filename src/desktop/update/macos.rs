@@ -25,7 +25,26 @@ pub struct Place {
 pub struct Staged {
     place: Place,
     new: PathBuf,
-    version: Version,
+    pub(super) offer: Offer,
+    code: String,
+}
+
+pub fn confirm(offer: &Offer) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn};
+    use objc2_foundation::NSString;
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    let alert = NSAlert::new(main);
+    alert.setMessageText(&NSString::from_str(&format!(
+        "Install floe {}?",
+        offer.version
+    )));
+    alert.setInformativeText(&NSString::from_str("Download this verified release and install it when floe closes, including on ordinary quit."));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.addButtonWithTitle(&NSString::from_str("Download and Install"));
+    alert.runModal() == NSAlertSecondButtonReturn
 }
 
 fn tool(path: &str, arguments: &[&OsStr]) -> std::io::Result<Output> {
@@ -159,6 +178,9 @@ fn named(app: &Path, version: &Version) -> Result<()> {
 }
 
 pub fn prepare(place: Place, folder: &Path, archive: &Path, offer: &Offer) -> Result<Staged> {
+    offer.file.matches(
+        &mut floe::storage::open_regular(archive, offer.file.size).map_err(|_| Reason::Storage)?,
+    )?;
     let into = folder.join("new");
     fs::create_dir(&into).map_err(|_| Reason::Storage)?;
     // The checksum is right, so this is the archive that was signed.
@@ -180,12 +202,38 @@ pub fn prepare(place: Place, folder: &Path, archive: &Path, offer: &Offer) -> Re
         return Err(Reason::Mismatch);
     }
     check_app(&new, &offer.version, &place.team)?;
+    // Remember the signed code directory from the authenticated archive. A
+    // different build with the same version and team must not replace it.
+    let code = code_hash(&new)?;
+    offer.file.matches(
+        &mut floe::storage::open_regular(archive, offer.file.size).map_err(|_| Reason::Storage)?,
+    )?;
     let _ = fs::remove_file(archive);
     Ok(Staged {
         place,
         new,
-        version: offer.version.clone(),
+        offer: offer.clone(),
+        code,
     })
+}
+
+fn code_hash(app: &Path) -> Result<String> {
+    let output = tool(
+        "/usr/bin/codesign",
+        &["-d".as_ref(), "--verbose=4".as_ref(), app.as_os_str()],
+    )
+    .map_err(|_| Reason::Publisher)?;
+    let text = String::from_utf8_lossy(&output.stderr);
+    let mut hashes = text.lines().filter_map(|line| line.strip_prefix("CDHash="));
+    let hash = hashes.next().ok_or(Reason::Publisher)?;
+    if !output.status.success()
+        || hashes.next().is_some()
+        || hash.len() != 40
+        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(Reason::Publisher);
+    }
+    Ok(hash.to_owned())
 }
 
 fn check_app(app: &Path, version: &Version, team: &str) -> Result<()> {
@@ -208,19 +256,42 @@ fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
 }
 
 pub fn exchange(staged: Staged, _: &Path, reopen: bool) -> Result<()> {
+    let result = replace(&staged, reopen);
+    let place = &staged.place;
+    // A changed destination or a failed rollback must never be launched blindly.
+    if result.is_err()
+        && reopen
+        && fs::symlink_metadata(&place.app).is_ok_and(|m| m.is_dir())
+        && named(&place.app, &floe::update::running()).is_ok()
+        && signed(&place.app, &place.team).is_ok()
+    {
+        open(&place.app);
+    }
+    result
+}
+
+fn replace(staged: &Staged, reopen: bool) -> Result<()> {
     let Staged {
         place,
         new,
-        version,
+        offer,
+        code,
     } = staged;
     // Both paths may have changed while the update waited.
-    check_app(&new, &version, &place.team)?;
+    check_app(new, &offer.version, &place.team)?;
+    if code_hash(new)? != *code || !fs::symlink_metadata(&place.app).is_ok_and(|m| m.is_dir()) {
+        return Err(Reason::Mismatch);
+    }
     named(&place.app, &floe::update::running())?;
     signed(&place.app, &place.team)?;
-    swap(&new, &place.app).map_err(|_| Reason::Install)?;
+    offer.current()?;
+    swap(new, &place.app).map_err(|_| Reason::Install)?;
     // The old app is now where the new one was, and is there until the next start.
-    if reopen && !open(&place.app) {
-        swap(&new, &place.app).map_err(|_| Reason::Install)?;
+    if check_app(&place.app, &offer.version, &place.team).is_err()
+        || code_hash(&place.app).as_ref() != Ok(code)
+        || (reopen && !open(&place.app))
+    {
+        swap(new, &place.app).map_err(|_| Reason::Install)?;
         return Err(Reason::Install);
     }
     Ok(())
@@ -238,12 +309,6 @@ fn open(app: &Path) -> bool {
 /// Nothing is left running in the folder here.
 pub fn unused(_: &Path) -> std::io::Result<()> {
     Ok(())
-}
-
-pub fn reopen() {
-    if let Some(app) = bundle() {
-        open(&app);
-    }
 }
 
 #[cfg(test)]
@@ -296,7 +361,12 @@ mod tests {
                 team: "ABCDE12345".into(),
             },
             new,
-            version: Version::new(1, 0, 0),
+            code: String::new(),
+            offer: Offer {
+                version: Version::new(1, 0, 0),
+                file: File::describe(TARGET, "test.zip", &mut &b"fixture"[..]).unwrap(),
+                expires: u64::MAX,
+            },
         };
         assert_eq!(exchange(staged, dir.path(), false), Err(Reason::Mismatch));
     }
@@ -375,7 +445,16 @@ mod tests {
                 app: app.clone(),
                 team: team.into(),
             };
-            prepare(place, &folder, &archive, &Offer { version, file })
+            prepare(
+                place,
+                &folder,
+                &archive,
+                &Offer {
+                    version,
+                    file,
+                    expires: u64::MAX,
+                },
+            )
         };
         let none = |_: &Path| ();
         type Case<'a> = (&'a str, &'a str, &'a Version, &'a dyn Fn(&Path), Reason);

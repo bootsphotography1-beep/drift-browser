@@ -1,12 +1,11 @@
-"""One installed floe becomes the next one, in the real Windows app.
+"""Verify that the default Windows app never starts its updater.
 
-Build floe twice, with the two versions in Cargo.toml and assets/floe.rc, then run
+The older unsigned installation exercises below are historical fixtures only.
+They cannot authorize an upgrade under the current signing and consent policy.
+
+Use a default debug build with the local test server and a temporary profile.
 uv run --with websocket-client --with psutil --with cryptography python tests/update_app.py
-    --old <floe 0.1.1.exe> --new <floe 0.2.0.exe> --loader <WebView2Loader.dll> [--stills folder] [name ...]
-
-Both have to be debug builds: only those take a server on this machine for GitHub. The
-installers come from packaging/windows/floe.iss, with an id of their own for every run
-and without shortcuts. Nothing touches an installed floe or its profile.
+    --old <floe.exe> --loader <WebView2Loader.dll>
 """
 import argparse
 import json
@@ -270,7 +269,7 @@ def a_release_that_someone_else_signed_is_not_offered(args, base):
         # An old release, signed by the right one, is no update either.
         hub.files.update(GitHub(signer, b"old", version="0.1.0").files)
         app.js("send({update: 'menu'})")
-        app.check("document.getElementById('message').textContent.includes('newest version')")
+        app.check("document.getElementById('message').textContent.includes('No newer eligible release')")
         assert app.js("state.update.phase") == "idle"
     finally:
         floe.close()
@@ -296,9 +295,23 @@ def a_setup_that_breaks_leaves_the_old_floe(args, base):
         floe.close()
 
 
-TESTS = [an_update_goes_in_and_the_tabs_come_back, the_next_launch_has_it_without_a_restart,
-         a_changed_download_is_refused, a_release_that_someone_else_signed_is_not_offered,
-         a_setup_that_breaks_leaves_the_old_floe]
+def windows_self_update_is_off(args, base):
+    signer = Signer()
+    hub = GitHub(signer, b"fixture")
+    floe = Installed(args, base, hub, signer, None)
+    try:
+        app = floe.open()
+        app.js("send({update: 'menu'})")
+        app.check("document.getElementById('message').textContent.includes('update itself')")
+        app.js("send({update: 'press'}); send({update: 'nextLaunch'})")
+        time.sleep(12)
+        assert app.js("state.update.phase") == "idle"
+        assert not hub.asked
+    finally:
+        floe.close()
+
+
+TESTS = [windows_self_update_is_off]
 
 
 def run(args, test):
@@ -315,7 +328,8 @@ def run(args, test):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    for name in ("--old", "--new", "--loader"):
+    parser.add_argument("--new", type=lambda p: Path(p).resolve())
+    for name in ("--old", "--loader"):
         parser.add_argument(name, required=True, type=lambda p: Path(p).resolve())
     parser.add_argument("--stills")
     parser.add_argument("names", nargs="*")
@@ -324,6 +338,8 @@ if __name__ == "__main__":
         args.stills = Path(args.stills).resolve()
         args.stills.mkdir(parents=True, exist_ok=True)
     chosen = [t for t in TESTS if not args.names or any(n in t.__name__ for n in args.names)]
+    if not chosen:
+        parser.error("No applicable Windows policy test selected")
     # They wait for floe most of the time, so they can wait together.
     with ThreadPoolExecutor(3) as pool:
         sys.exit(min(1, sum(pool.map(lambda t: run(args, t), chosen))))

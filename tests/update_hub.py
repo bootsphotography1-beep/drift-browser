@@ -36,7 +36,7 @@ class GitHub:
         self.slow, self.asked, self.files = slow, [], {}
         name = f"floe-{version}-{target}{end}"
         about = {"target": target, "name": name, "size": len(setup), "sha256": hashlib.sha256(setup).hexdigest()}
-        listed = json.dumps({"schema": 1, "app": "org.floe.browser", "version": version, "files": [about]}).encode()
+        listed = json.dumps({"schema": 1, "app": "org.floe.browser", "version": version, "expires": int(time.time()) + 3600, "files": [about]}).encode()
         for place in ("latest/download/", f"download/v{version}/"):
             self.files[place + "floe-update.json"] = listed
             self.files[place + "floe-update.json.minisig"] = signer.sign(listed)

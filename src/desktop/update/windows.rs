@@ -15,18 +15,13 @@ use std::{
     process::Command,
 };
 use windows_sys::Win32::{
-    Foundation::{
-        CloseHandle, TRUST_E_NOSIGNATURE, TRUST_E_PROVIDER_UNKNOWN, TRUST_E_SUBJECT_FORM_UNKNOWN,
-        WAIT_OBJECT_0,
-    },
-    Security::{
-        Cryptography::{CertGetNameStringW, CERT_NAME_SIMPLE_DISPLAY_TYPE},
-        WinTrust::{
-            WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain,
-            WTHelperProvDataFromStateData, WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2,
-            WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_NONE,
-            WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
-        },
+    Foundation::{CloseHandle, WAIT_OBJECT_0},
+    Security::WinTrust::{
+        WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain,
+        WTHelperProvDataFromStateData, WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2,
+        WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CHOICE_FILE,
+        WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE,
+        WTD_STATEACTION_VERIFY, WTD_UI_NONE,
     },
     Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, FILE_SHARE_READ,
@@ -50,6 +45,27 @@ pub struct Place(PathBuf);
 
 pub struct Staged {
     place: Place,
+    pub(super) offer: Offer,
+}
+
+pub fn confirm(offer: &Offer) -> bool {
+    ask(&format!("Download floe {} and install it when floe closes? Windows will ask again before setup runs.", offer.version))
+}
+
+fn ask(message: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO,
+    };
+    let (message, title) = (wide(message.as_ref()), wide("floe update".as_ref()));
+    // Synchronous call. Closing the dialog or a system error grants nothing.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+        ) == IDYES
+    }
 }
 
 /// Only a copy that the setup installed for this user can be replaced without
@@ -78,7 +94,10 @@ pub fn prepare(place: Place, folder: &Path, setup: &Path, offer: &Offer) -> Resu
     drop(held);
     // All that can fail because of the disk fails now, while floe is still open.
     copy_programs(&place.0, &folder.join(HELPER))?;
-    Ok(Staged { place })
+    Ok(Staged {
+        place,
+        offer: offer.clone(),
+    })
 }
 
 /// Open the file so that nobody can write to it, and check it through that.
@@ -102,15 +121,30 @@ fn copy_programs(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+fn describe_program(path: &Path) -> Result<File> {
+    let mut file = floe::storage::open_regular(path, update::manifest::LARGEST)
+        .map_err(|_| Reason::Storage)?;
+    File::describe(TARGET, PROGRAM, &mut file).map_err(|_| Reason::Storage)
+}
+
 /// Start the copy. It waits for this process, which is about to end.
 pub fn exchange(staged: Staged, folder: &Path, reopen: bool) -> Result<()> {
-    // Windows would end the setup halfway. The update is offered again next time.
+    if !update::ENABLED {
+        return Err(Reason::Place);
+    }
+    staged.offer.current()?;
+    // Windows would end the setup halfway.
     if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0 {
         return Ok(());
     }
     let helper = folder.join(HELPER);
-    Command::new(helper.join(PROGRAM))
+    let own = std::env::current_exe().map_err(|_| Reason::Place)?;
+    let executable = helper.join(PROGRAM);
+    let _held = hold(&executable, &describe_program(&own)?)?;
+    same_publisher(&own, &executable)?;
+    Command::new(executable)
         .arg(FINISH)
+        .arg(serde_json::to_string(&staged.offer).map_err(|_| Reason::Mismatch)?)
         .arg(std::process::id().to_string())
         .arg(&staged.place.0)
         .arg(if reopen { "reopen" } else { "close" })
@@ -149,12 +183,21 @@ pub fn reopen() {
 /// only a setup that is signed for a newer floe ever runs.
 pub fn finish_from_outside() -> bool {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let [first, process, target, then] = &arguments[..] else {
-        return false;
-    };
-    if first != FINISH {
+    if arguments.first().is_none_or(|first| first != FINISH) {
         return false;
     }
+    if !update::ENABLED {
+        return true;
+    }
+    let [_, approved, process, target, then] = &arguments[..] else {
+        return true;
+    };
+    let Some(approved) = approved
+        .to_str()
+        .and_then(|s| serde_json::from_str::<Offer>(s).ok())
+    else {
+        return true;
+    };
     let own = std::env::current_exe().ok();
     let folder = (own.as_deref()).and_then(|own| own.parent()?.parent());
     let (Some(folder), Some(process)) = (folder, process.to_str().and_then(|p| p.parse().ok()))
@@ -166,15 +209,28 @@ pub fn finish_from_outside() -> bool {
         return true;
     }
     let target = Path::new(target);
+    let Some(own) = own.as_deref() else {
+        return true;
+    };
+    if same_publisher(own, &target.join(PROGRAM)).is_err() {
+        return true;
+    }
     let keys = Source::new().keys;
-    let done = finish(&keys, folder, target, version_of, |setup| {
-        run_setup(setup, target)
-    });
+    // Command-line arguments cannot stand in for the original user's consent.
+    let done = finish(
+        &keys,
+        folder,
+        target,
+        &approved,
+        version_of,
+        |offer| ask(&format!("Install verified floe {} now?", offer.version)),
+        |setup| run_setup(setup, target),
+    );
     if let Err((Some(version), reason)) = &done {
         let _ = outcome(folder);
         tell_next(folder, version, *reason);
     }
-    if then == "reopen" && installed(target).is_ok() {
+    if done.is_ok() && then == "reopen" && installed(target).is_ok() {
         let _ = Command::new(target.join(PROGRAM))
             .current_dir(target)
             .spawn();
@@ -183,11 +239,11 @@ pub fn finish_from_outside() -> bool {
 }
 
 fn ended(process: u32) -> bool {
-    // A process that cannot be opened is gone. The handle is closed once.
+    // An inaccessible parent cannot authorize a handoff.
     unsafe {
         let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, process);
         if handle.is_null() {
-            return true;
+            return false;
         }
         let waited = WaitForSingleObject(handle, 60_000);
         CloseHandle(handle);
@@ -201,7 +257,9 @@ fn finish(
     keys: &Keys,
     folder: &Path,
     target: &Path,
+    approved: &Offer,
     read_version: impl Fn(&Path) -> Option<Version>,
+    authorize: impl FnOnce(&Offer) -> bool,
     run: impl FnOnce(&Path) -> Result<()>,
 ) -> std::result::Result<(), Broken> {
     let early = |reason| (None, reason);
@@ -219,16 +277,23 @@ fn finish(
         .map_err(early)?;
     let late = |reason| (Some(offer.version.clone()), reason);
 
+    if &offer != approved {
+        return Err(late(Reason::Mismatch));
+    }
     let setup = folder.join(&offer.file.name);
     // Held until the setup has ended, so the file that runs is the one that was checked.
     let _held = hold(&setup, &offer.file).map_err(late)?;
+    if !authorize(&offer) {
+        return Err(late(Reason::Install));
+    }
     let program = target.join(PROGRAM);
-    same_publisher(&program, &setup).map_err(late)?;
     let before = folder.join(BEFORE);
     // An independent installation may have advanced since this helper was copied.
     let current = read_version(&program).ok_or_else(|| late(Reason::Place))?;
     update::newer(&offer.version, &current).map_err(late)?;
+    same_publisher(&program, &setup).map_err(late)?;
     copy_programs(target, &before).map_err(late)?;
+    offer.current().map_err(late)?;
     let done = run(&setup).and_then(|()| match read_version(&program) {
         // A signed setup must leave a signed program to anchor the next update.
         Some(found) if found == offer.version => same_publisher(&setup, &program),
@@ -319,18 +384,15 @@ fn version_of(path: &Path) -> Option<Version> {
     }
 }
 
-/// A signed floe is only followed by one from the same publisher. One without a
-/// signature can be followed by either, but never by one whose signature is broken.
+/// Both signatures must validate and use the identical leaf certificate.
+/// A display name alone does not identify a publisher.
 fn same_publisher(own: &Path, new: &Path) -> Result<()> {
-    match (publisher(own)?, publisher(new)?) {
-        (Some(own), Some(new)) if own != new => Err(Reason::Publisher),
-        (Some(_), None) => Err(Reason::Publisher),
-        _ => Ok(()),
-    }
+    (publisher(own)? == publisher(new)?)
+        .then_some(())
+        .ok_or(Reason::Publisher)
 }
 
-/// Whose Authenticode signature the file has in it, or nothing without one.
-fn publisher(path: &Path) -> Result<Option<String>> {
+fn publisher(path: &Path) -> Result<[u8; 32]> {
     let path = wide(path.as_os_str());
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     let mut file = WINTRUST_FILE_INFO {
@@ -341,7 +403,8 @@ fn publisher(path: &Path) -> Result<Option<String>> {
     let mut data = WINTRUST_DATA {
         cbStruct: size_of::<WINTRUST_DATA>() as u32,
         dwUIChoice: WTD_UI_NONE,
-        fdwRevocationChecks: WTD_REVOKE_NONE,
+        fdwRevocationChecks: WTD_REVOKE_WHOLECHAIN,
+        dwProvFlags: WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
         dwUnionChoice: WTD_CHOICE_FILE,
         Anonymous: WINTRUST_DATA_0 { pFile: &mut file },
         dwStateAction: WTD_STATEACTION_VERIFY,
@@ -352,22 +415,18 @@ fn publisher(path: &Path) -> Result<Option<String>> {
     unsafe {
         let none = std::ptr::null_mut();
         let found = WinVerifyTrust(none, &mut action, (&raw mut data).cast());
-        let name = (found == 0).then(|| signer(&data)).flatten();
+        let identity = (found == 0).then(|| signer(&data)).flatten();
         data.dwStateAction = WTD_STATEACTION_CLOSE;
-        WinVerifyTrust(none, &mut action, (&raw mut data).cast());
-        match found {
-            0 => name.map(Some).ok_or(Reason::Publisher),
-            TRUST_E_NOSIGNATURE | TRUST_E_SUBJECT_FORM_UNKNOWN | TRUST_E_PROVIDER_UNKNOWN => {
-                Ok(None)
-            }
-            _ => Err(Reason::Publisher),
+        if WinVerifyTrust(none, &mut action, (&raw mut data).cast()) != 0 {
+            return Err(Reason::Publisher);
         }
+        identity.ok_or(Reason::Publisher)
     }
 }
 
 /// # Safety
 /// `data` has been verified and not closed yet.
-unsafe fn signer(data: &WINTRUST_DATA) -> Option<String> {
+unsafe fn signer(data: &WINTRUST_DATA) -> Option<[u8; 32]> {
     let provider = WTHelperProvDataFromStateData(data.hWVTStateData);
     if provider.is_null() {
         return None;
@@ -380,18 +439,13 @@ unsafe fn signer(data: &WINTRUST_DATA) -> Option<String> {
     if certificate.is_null() {
         return None;
     }
-    let mut name = [0; 256];
-    let length = CertGetNameStringW(
-        (*certificate).pCert,
-        CERT_NAME_SIMPLE_DISPLAY_TYPE,
-        0,
-        std::ptr::null(),
-        name.as_mut_ptr(),
-        name.len() as u32,
-    );
-    // The length counts the zero at the end.
-    let name = String::from_utf16_lossy(name.get(..(length as usize).checked_sub(1)?)?);
-    (!name.is_empty()).then_some(name)
+    use sha2::{Digest, Sha256};
+    let cert = (*certificate).pCert.as_ref()?;
+    if cert.pbCertEncoded.is_null() || cert.cbCertEncoded == 0 {
+        return None;
+    }
+    let der = std::slice::from_raw_parts(cert.pbCertEncoded, cert.cbCertEncoded as usize);
+    Some(Sha256::digest(der).into())
 }
 
 #[cfg(test)]
@@ -406,13 +460,12 @@ mod tests {
     #[test]
     fn a_signature_names_its_publisher() {
         let signed = system("explorer.exe");
-        let name = publisher(&signed).unwrap().unwrap();
-        assert!(name.contains("Microsoft"), "{name}");
+        assert!(publisher(&signed).is_ok());
         let own = std::env::current_exe().unwrap();
-        assert_eq!(publisher(&own), Ok(None));
-        assert_eq!(same_publisher(&own, &own), Ok(()));
+        assert_eq!(publisher(&own), Err(Reason::Publisher));
+        assert_eq!(same_publisher(&own, &own), Err(Reason::Publisher));
         assert_eq!(same_publisher(&signed, &signed), Ok(()));
-        assert_eq!(same_publisher(&own, &signed), Ok(()));
+        assert_eq!(same_publisher(&own, &signed), Err(Reason::Publisher));
         // What was signed once is not followed by something nobody signed.
         assert_eq!(same_publisher(&signed, &own), Err(Reason::Publisher));
 
@@ -431,12 +484,21 @@ mod tests {
     struct Fixture {
         dir: tempfile::TempDir,
         keys: Keys,
+        approved: Offer,
+        original: Vec<u8>,
     }
     const SETUP: &str = "floe-99.0.0-windows-setup.exe";
 
     impl Fixture {
         fn new(version: &str) -> Self {
             Self::with_setup(version, b"the setup")
+        }
+        fn signed(version: &str) -> Self {
+            let original = fs::read(system("explorer.exe")).unwrap();
+            let mut f = Self::with_setup(version, &original);
+            fs::write(f.target().join(PROGRAM), &original).unwrap();
+            f.original = original;
+            f
         }
         fn with_setup(version: &str, setup: &[u8]) -> Self {
             let dir = tempfile::tempdir().unwrap();
@@ -449,12 +511,22 @@ mod tests {
             fs::write(folder.join(SETUP), setup).unwrap();
             let file = File::describe(TARGET, SETUP, &mut &setup[..]).unwrap();
             let list = Manifest::new(&Version::parse(version).unwrap(), vec![file]).unwrap();
+            let approved = Offer {
+                version: list.version().unwrap(),
+                file: list.files[0].clone(),
+                expires: list.expires,
+            };
             let list = serde_json::to_vec(&list).unwrap();
             let signature = minisign::sign(None, &pair.sk, &list[..], None, None).unwrap();
             fs::write(folder.join(update::MANIFEST), list).unwrap();
             fs::write(folder.join(update::SIGNATURE), signature.into_string()).unwrap();
             let keys = Keys::read(&pair.pk.to_base64());
-            Self { dir, keys }
+            Self {
+                dir,
+                keys,
+                approved,
+                original: b"old program".to_vec(),
+            }
         }
         fn target(&self) -> PathBuf {
             self.dir.path().join("floe")
@@ -463,9 +535,10 @@ mod tests {
             self.dir.path().join("updates")
         }
         fn finish(&self, run: impl FnOnce(&Path) -> Result<()>) -> std::result::Result<(), Reason> {
-            // Only the placeholder for the old program lacks a real version resource.
+            // Model the version transition separately from the real signed fixture.
+            let first = std::cell::Cell::new(true);
             let read_version = |path: &Path| {
-                if self.old() {
+                if first.take() && self.old() {
                     Some(update::running())
                 } else {
                     version_of(path)
@@ -475,18 +548,42 @@ mod tests {
                 &self.keys,
                 &self.folder(),
                 &self.target(),
+                &self.approved,
                 read_version,
+                |_| true,
                 run,
             )
             .map_err(|(_, why)| why)
         }
         fn old(&self) -> bool {
-            fs::read(self.target().join(PROGRAM)).unwrap() == b"old program"
+            fs::read(self.target().join(PROGRAM)).unwrap() == self.original
         }
     }
 
     #[test]
-    #[ignore = "Release gate for requiring Authenticode even on the first update"]
+    fn a_helper_cannot_take_consent_from_arguments() {
+        let f = Fixture::signed("99.0.0");
+        let result = finish(
+            &f.keys,
+            &f.folder(),
+            &f.target(),
+            &f.approved,
+            version_of,
+            |_| false,
+            |_| panic!("a cancelled setup ran"),
+        );
+        assert_eq!(result.map_err(|(_, why)| why), Err(Reason::Install));
+        assert!(!f.folder().join(BEFORE).exists());
+    }
+
+    #[test]
+    fn a_helper_refuses_a_different_approved_digest() {
+        let mut f = Fixture::new("99.0.0");
+        f.approved.file.sha256 = "0".repeat(64);
+        assert_eq!(f.finish(|_| panic!("setup ran")), Err(Reason::Mismatch));
+    }
+
+    #[test]
     fn review_an_unsigned_setup_cannot_run_on_an_unsigned_installation() {
         let f = Fixture::new("99.0.0");
         assert_eq!(
@@ -507,7 +604,7 @@ mod tests {
 
     #[test]
     fn review_a_signed_setup_cannot_leave_an_unsigned_program() {
-        let f = Fixture::with_setup("99.0.0", &fs::read(system("explorer.exe")).unwrap());
+        let f = Fixture::signed("99.0.0");
         let target = f.target();
         let read_version = |_: &Path| {
             Some(if f.old() {
@@ -516,10 +613,18 @@ mod tests {
                 Version::new(99, 0, 0)
             })
         };
-        let result = finish(&f.keys, &f.folder(), &target, read_version, |_| {
-            fs::write(target.join(PROGRAM), "new unsigned program").unwrap();
-            Ok(())
-        });
+        let result = finish(
+            &f.keys,
+            &f.folder(),
+            &target,
+            &f.approved,
+            read_version,
+            |_| true,
+            |_| {
+                fs::write(target.join(PROGRAM), "new unsigned program").unwrap();
+                Ok(())
+            },
+        );
         assert_eq!(result.map_err(|(_, why)| why), Err(Reason::Publisher));
         assert!(f.old());
     }
@@ -555,11 +660,11 @@ mod tests {
 
     #[test]
     fn a_setup_that_fails_leaves_the_old_program() {
-        let f = Fixture::new("99.0.0");
+        let f = Fixture::signed("99.0.0");
         assert_eq!(f.finish(|_| Err(Reason::Install)), Err(Reason::Install));
         assert!(f.old());
         // It broke off halfway, with another program in place.
-        let f = Fixture::new("99.0.0");
+        let f = Fixture::signed("99.0.0");
         let target = f.target();
         let half = |_: &Path| {
             fs::write(target.join(PROGRAM), "half a program").unwrap();
@@ -568,7 +673,7 @@ mod tests {
         assert_eq!(f.finish(half), Err(Reason::Install));
         assert!(f.old());
         // It says that all went well, and the version is not the promised one.
-        let f = Fixture::new("99.0.0");
+        let f = Fixture::signed("99.0.0");
         let target = f.target();
         let other = |_: &Path| {
             fs::copy(system("explorer.exe"), target.join(PROGRAM)).unwrap();
@@ -582,7 +687,7 @@ mod tests {
     fn the_new_program_stays_when_its_version_is_right() {
         let version = version_of(&system("explorer.exe")).unwrap();
         assert!(version.major >= 10, "{version}");
-        let f = Fixture::new(&version.to_string());
+        let f = Fixture::signed(&version.to_string());
         let target = f.target();
         let run = |setup: &Path| {
             // Nobody can change the setup while it runs.
@@ -592,7 +697,7 @@ mod tests {
             Ok(())
         };
         assert_eq!(f.finish(run), Ok(()));
-        assert!(!f.old());
+        assert_eq!(version_of(&target.join(PROGRAM)), Some(version));
     }
 
     #[test]
