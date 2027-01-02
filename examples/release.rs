@@ -8,7 +8,7 @@
 //! FLOE_UPDATE_KEY            The secret key, for `sign`.
 //! FLOE_UPDATE_PASSWORD_FILE  A file with its password. Without one it is asked for.
 use floe::update::{
-    manifest::{hex, File, LIMIT},
+    manifest::{hex, File, LARGEST, LIMIT, SIGNATURE_LIMIT},
     running, Keys, Manifest, Version, MANIFEST, SIGNATURE,
 };
 use minisign::{KeyAlgorithm, KeyPair, SecretKey, SecretKeyBox};
@@ -132,12 +132,20 @@ fn secret(path: &Path, password: Zeroizing<String>) -> Result<SecretKey> {
         .into_secret_key(Some(password.to_string()))?)
 }
 
+fn publish_file(path: &Path, contents: &str) -> Result<()> {
+    use std::io::Write;
+    let mut staged = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing folder")?)?;
+    staged.write_all(contents.as_bytes())?;
+    staged.persist(path)?;
+    Ok(())
+}
+
 /// Write the signed list and the checksums of what is in `dist` for `version`.
 fn sign(dist: &Path, version: &Version, key: &SecretKey, keys: &Keys) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for (target, ending) in FILES {
         let name = format!("floe-{version}-{ending}");
-        match fs::File::open(dist.join(&name)) {
+        match floe::storage::open_regular(&dist.join(&name), LARGEST) {
             Ok(mut file) => files.push(File::describe(target, &name, &mut file)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 eprintln!("No {name}. floe will not offer {version} on {target}.");
@@ -152,12 +160,9 @@ fn sign(dist: &Path, version: &Version, key: &SecretKey, keys: &Keys) -> Result<
     let list = serde_json::to_string_pretty(&list)? + "\n";
     let about = format!("floe {version}");
     let signature = minisign::sign(None, key, list.as_bytes(), Some(&about), None)?;
-    fs::write(dist.join(MANIFEST), list)?;
-    fs::write(dist.join(SIGNATURE), signature.into_string())?;
-    let sums: Vec<String> = (named(dist, version)?.iter())
-        .map(|path| Ok(format!("{}  {}\n", sum(path)?, name(path)?)))
-        .collect::<Result<_>>()?;
-    fs::write(dist.join(SUMS), sums.concat())?;
+    publish_file(&dist.join(MANIFEST), &list)?;
+    publish_file(&dist.join(SIGNATURE), &signature.into_string())?;
+    publish_file(&dist.join(SUMS), &checksums(&named(dist, version)?)?)?;
     // Signed with a key that floe does not know, the release would be of no use.
     verify(dist, version, keys)
 }
@@ -169,40 +174,68 @@ fn verify(dist: &Path, version: &Version, keys: &Keys) -> Result<Vec<PathBuf>> {
             "packaging/update/floe-update.pub has no key yet. See docs/releasing.md.".into(),
         );
     }
-    let signature = fs::read_to_string(dist.join(SIGNATURE))?;
-    let list = Manifest::open(keys, &fs::read(dist.join(MANIFEST))?, &signature)
-        .map_err(|e| format!("An installed floe would refuse this list: {e:?}"))?;
+    let signature =
+        String::from_utf8(floe::storage::read(&dist.join(SIGNATURE), SIGNATURE_LIMIT)?)?;
+    let list = Manifest::open(
+        keys,
+        &floe::storage::read(&dist.join(MANIFEST), LIMIT)?,
+        &signature,
+    )
+    .map_err(|e| format!("An installed floe would refuse this list: {e:?}"))?;
     if list.version != version.to_string() {
         return Err(format!("The list is for {}, not for {version}.", list.version).into());
     }
-    for file in &list.files {
-        (file.matches(&mut fs::File::open(dist.join(&file.name))?))
-            .map_err(|_| format!("{} is not the file that was signed.", file.name))?;
-    }
     let mut files = named(dist, version)?;
-    let sums = fs::read_to_string(dist.join(SUMS))?;
-    for path in &files {
-        let line = format!("{}  {}", sum(path)?, name(path)?);
-        if !sums.lines().any(|l| l == line) {
-            return Err(format!("{SUMS} does not match {}.", path.display()).into());
+    let mut verified = 0;
+    for (target, ending) in FILES {
+        let expected = format!("floe-{version}-{ending}");
+        let path = dist.join(&expected);
+        if files.contains(&path) {
+            let file = list
+                .files
+                .iter()
+                .find(|f| f.target == target && f.name == expected)
+                .ok_or_else(|| format!("{expected} is not in the signed list."))?;
+            file.matches(&mut floe::storage::open_regular(&path, LARGEST)?)
+                .map_err(|_| format!("{expected} is not the file that was signed."))?;
+            verified += 1;
         }
+    }
+    if verified == 0 || verified != list.files.len() {
+        return Err("The signed list and the update files differ.".into());
+    }
+    if floe::storage::read(&dist.join(SUMS), LIMIT)? != checksums(&files)?.as_bytes() {
+        return Err(format!("{SUMS} does not match the release files.").into());
     }
     files.extend([SUMS, MANIFEST, SIGNATURE].map(|name| dist.join(name)));
     Ok(files)
 }
 
-/// Everything in `dist` that carries this version in its name, such as the disk image.
+/// Only the four update artifacts and the disk images for manual installs.
 fn named(dist: &Path, version: &Version) -> Result<Vec<PathBuf>> {
-    let start = format!("floe-{version}-");
     let mut files = Vec::new();
-    for entry in fs::read_dir(dist)? {
-        let path = entry?.path();
-        if name(&path)?.starts_with(&start) && path.is_file() {
-            files.push(path);
+    let endings = FILES
+        .into_iter()
+        .map(|(_, ending)| ending)
+        .chain(["macos-arm64.dmg", "macos-x86_64.dmg"]);
+    for ending in endings {
+        let path = dist.join(format!("floe-{version}-{ending}"));
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && !floe::storage::linked(&meta) => files.push(path),
+            Ok(_) => return Err("Expected a regular release file.".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
     }
     files.sort();
     Ok(files)
+}
+
+fn checksums(files: &[PathBuf]) -> Result<String> {
+    files
+        .iter()
+        .map(|path| Ok(format!("{}  {}\n", sum(path)?, name(path)?)))
+        .collect()
 }
 
 fn name(path: &Path) -> Result<&str> {
@@ -282,6 +315,64 @@ mod tests {
         let path = dir.path().join("fixture");
         fs::write(&path, " \r\n").unwrap();
         assert!(password_file(&path).is_err());
+    }
+
+    #[test]
+    fn review_rejects_a_release_output_link_without_changing_its_target() {
+        let dir = dist();
+        let other = dir.path().join("local");
+        fs::write(&other, "unchanged").unwrap();
+        fs::hard_link(&other, dir.path().join(MANIFEST)).unwrap();
+        let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
+        let keys = Keys::read(&pair.pk.to_base64());
+        let _ = sign(dir.path(), &version(), &pair.sk, &keys);
+        assert_eq!(fs::read(other).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    fn review_uploads_only_known_release_artifacts() {
+        let dir = dist();
+        let extra = dir.path().join("floe-0.3.0-local.txt");
+        fs::write(&extra, "local fixture").unwrap();
+        let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
+        let keys = Keys::read(&pair.pk.to_base64());
+        let files = sign(dir.path(), &version(), &pair.sk, &keys).unwrap();
+        assert!(!files.contains(&extra));
+        assert!(!fs::read_to_string(dir.path().join(SUMS))
+            .unwrap()
+            .contains("local.txt"));
+    }
+
+    #[test]
+    fn review_checksums_cannot_add_unverified_lines_to_a_draft() {
+        let dir = dist();
+        let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
+        let keys = Keys::read(&pair.pk.to_base64());
+        sign(dir.path(), &version(), &pair.sk, &keys).unwrap();
+        let path = dir.path().join(SUMS);
+        let mut sums = fs::read_to_string(&path).unwrap();
+        sums.push_str("unexpected extra line\n");
+        fs::write(path, sums).unwrap();
+        assert!(verify(dir.path(), &version(), &keys).is_err());
+    }
+
+    #[test]
+    fn review_a_missing_signed_target_cannot_be_added_by_checksum_alone() {
+        let dir = dist();
+        let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
+        let keys = Keys::read(&pair.pk.to_base64());
+        sign(dir.path(), &version(), &pair.sk, &keys).unwrap();
+        let extra = dir.path().join("floe-0.3.0-windows-arm64-setup.exe");
+        fs::write(&extra, "unsigned fixture").unwrap();
+        let path = dir.path().join(SUMS);
+        let mut sums = fs::read_to_string(&path).unwrap();
+        sums.push_str(&format!(
+            "{}  {}\n",
+            sum(&extra).unwrap(),
+            name(&extra).unwrap()
+        ));
+        fs::write(path, sums).unwrap();
+        assert!(verify(dir.path(), &version(), &keys).is_err());
     }
 
     #[test]
