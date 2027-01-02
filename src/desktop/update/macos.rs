@@ -70,15 +70,19 @@ pub fn place(folder: &Path) -> Result<Place> {
     if volume(&app)? != volume(folder)? {
         return Err(Reason::Place);
     }
-    let about = tool(
-        "/usr/bin/codesign",
-        &["-d".as_ref(), "--verbose=2".as_ref(), app.as_os_str()],
-    )
-    .map_err(|_| Reason::Place)?;
-    let team = team(&String::from_utf8_lossy(&about.stderr)).ok_or(Reason::Place)?;
+    let team = developer(&app).ok_or(Reason::Place)?;
     // What the signature says only counts if it holds.
     signed(&app, &team).map_err(|_| Reason::Place)?;
     Ok(Place { app, team })
+}
+
+/// The team that the signature of an app names. It proves nothing until `signed`.
+fn developer(app: &Path) -> Option<String> {
+    let about = tool(
+        "/usr/bin/codesign",
+        &["-d".as_ref(), "--verbose=2".as_ref(), app.as_os_str()],
+    );
+    team(&String::from_utf8_lossy(&about.ok()?.stderr))
 }
 
 /// Ten capital letters and digits, which is all that goes into a requirement.
@@ -238,6 +242,7 @@ pub fn reopen() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use floe::update::manifest::{File, TARGET};
 
     #[test]
     fn a_team_is_ten_letters_and_nothing_that_reads_as_a_rule() {
@@ -284,5 +289,118 @@ mod tests {
         assert_eq!(fs::read_to_string(b.join("file")).unwrap(), "old");
         assert!(swap(&a, &dir.path().join("c")).is_err());
         assert!(a.join("file").exists());
+    }
+
+    /// A floe that Apple has notarized goes the whole way, and nothing else does.
+    /// The app that is named is only copied. It needs a network for the question of
+    /// the notarization, unless the ticket is stapled.
+    ///
+    ///     FLOE_NOTARIZED_APP=<floe.app> cargo test a_notarized_floe -- --ignored
+    #[test]
+    #[ignore]
+    fn a_notarized_floe_goes_in_and_a_changed_one_does_not() {
+        let real = PathBuf::from(std::env::var_os("FLOE_NOTARIZED_APP").unwrap());
+        let info = plist::Value::from_file(real.join("Contents/Info.plist")).unwrap();
+        let version = info.as_dictionary().unwrap()["CFBundleShortVersionString"].as_string();
+        let version = Version::parse(version.unwrap()).unwrap();
+        let team = developer(&real).unwrap();
+        assert_eq!(signed(&real, &team), Ok(()));
+        assert_eq!(notarized(&real), Ok(()));
+        assert_eq!(signed(&real, "ABCDE12345"), Err(Reason::Publisher));
+
+        let dir = tempfile::tempdir().unwrap();
+        let ditto = |arguments: &[&OsStr]| {
+            assert!(tool("/usr/bin/ditto", arguments).unwrap().status.success());
+        };
+        let copy = |to: &Path| ditto(&[real.as_os_str(), to.as_os_str()]);
+        let sign = |app: &Path| {
+            let own = ["--force", "--sign", "-"].map(OsStr::new);
+            let out = tool(
+                "/usr/bin/codesign",
+                &[&own[..], &[app.as_os_str()]].concat(),
+            );
+            assert!(out.unwrap().status.success());
+        };
+        let program = |app: &Path| app.join("Contents/MacOS/floe");
+        let add = |path: PathBuf| {
+            use std::io::Write;
+            let file = fs::OpenOptions::new().append(true).create(true).open(path);
+            file.unwrap().write_all(b"\n").unwrap();
+        };
+        let app = dir.path().join("Applications/floe.app");
+        copy(&app);
+        // Something to tell it by. The signature of this one is not asked for.
+        add(program(&app));
+        let before = fs::read(program(&app)).unwrap();
+
+        let arrive = |name: &str, team: &str, version: &Version, change: &dyn Fn(&Path)| {
+            let folder = dir.path().join(name);
+            let loose = folder.join("loose/floe.app");
+            copy(&loose);
+            change(&loose);
+            let archive = folder.join("floe.zip");
+            let folders = [loose.as_os_str(), archive.as_os_str()];
+            ditto(&[&["-c", "-k", "--keepParent"].map(OsStr::new)[..], &folders].concat());
+            let file = File::describe(TARGET, "floe.zip", &mut fs::File::open(&archive).unwrap());
+            let (version, file) = (version.clone(), file.unwrap());
+            let place = Place {
+                app: app.clone(),
+                team: team.into(),
+            };
+            prepare(place, &folder, &archive, &Offer { version, file })
+        };
+        let none = |_: &Path| ();
+        type Case<'a> = (&'a str, &'a str, &'a Version, &'a dyn Fn(&Path), Reason);
+        let refused: [Case; 6] = [
+            ("team", "ABCDE12345", &version, &none, Reason::Publisher),
+            (
+                "version",
+                &team,
+                &Version::new(99, 0, 0),
+                &none,
+                Reason::Mismatch,
+            ),
+            (
+                "program",
+                &team,
+                &version,
+                &|a| add(program(a)),
+                Reason::Publisher,
+            ),
+            (
+                "extra",
+                &team,
+                &version,
+                &|a| add(a.join("Contents/Resources/x")),
+                Reason::Publisher,
+            ),
+            (
+                "list",
+                &team,
+                &version,
+                &|a| add(a.join("Contents/Info.plist")),
+                Reason::Publisher,
+            ),
+            ("nobody", &team, &version, &|a| sign(a), Reason::Publisher),
+        ];
+        for (name, team, version, change, why) in refused {
+            let found = arrive(name, team, version, change).map(|_| ());
+            assert_eq!(found, Err(why), "{name}");
+        }
+        // It was good when it came and is changed while it waits.
+        let staged = arrive("later", &team, &version, &none).unwrap();
+        add(program(&staged.new));
+        assert_eq!(exchange(staged, dir.path(), false), Err(Reason::Publisher));
+        assert_eq!(fs::read(program(&app)).unwrap(), before);
+
+        let staged = arrive("good", &team, &version, &none).unwrap();
+        let old = staged.new.clone();
+        exchange(staged, dir.path(), false).unwrap();
+        assert_eq!(
+            fs::read(program(&app)).unwrap(),
+            fs::read(program(&real)).unwrap()
+        );
+        assert_eq!((signed(&app, &team), notarized(&app)), (Ok(()), Ok(())));
+        assert_eq!(fs::read(program(&old)).unwrap(), before);
     }
 }

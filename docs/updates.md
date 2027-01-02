@@ -51,4 +51,10 @@ In the profile folder: `update.json` (sealed like the rest: the version that ran
 
 ## Trying it out
 
-Debug builds never ask GitHub. With `FLOE_TEST_UPDATES=http://127.0.0.1:<port>/` and `FLOE_TEST_UPDATE_KEY=<public key>` they ask a server on the same computer. Neither exists in a release build. `tests/update_app.py` uses this to update a real installation on Windows, and `tests/chrome_ui.py update` covers the button and the card.
+Debug builds never ask GitHub. With `FLOE_TEST_UPDATES=http://127.0.0.1:<port>/` and `FLOE_TEST_UPDATE_KEY=<public key>` they ask a server on the same computer. Neither exists in a release build. `tests/update_app.py` uses this to update a real installation on Windows, `tools/macos-update-test.sh` does the same on a Mac, and `tests/chrome_ui.py update` covers the button and the card.
+
+The Mac test signs its apps with a certificate that it has made for the run, so it plays what only Apple can give: the team, the Developer ID and, in all tests but one, the notarization. It prints the list. The real questions are for a notarized app, which is only copied and never opened:
+
+```sh
+FLOE_NOTARIZED_APP=/Applications/floe.app cargo test --bin floe a_notarized_floe -- --ignored
+```

@@ -36,10 +36,10 @@
 .update-card b { font-weight:var(--fw-on) }
 .update-card small { display:block; margin-top:2px; font-size:12px; line-height:16px; color:var(--muted); text-wrap:pretty }
 .update-card>div { display:flex; align-items:center; gap:2px; margin:10px 0 0 }
-.update-card button { height:32px; padding:0 9px; border-radius:8px; font-size:13px; white-space:nowrap; transition:background-color .14s var(--s),color .14s var(--s) }
+.update-card button { flex:none; height:32px; padding:0 9px; border-radius:8px; font-size:13px; white-space:nowrap; transition:background-color .14s var(--s),color .14s var(--s) }
 .update-card .yes { padding:0 11px; background:var(--accent); color:var(--on-accent); font-weight:var(--fw-on) }
-.update-card .no { color:var(--secondary) }
-.update-card .news { margin-left:auto; padding:0 2px; font-size:12px; color:var(--muted); text-decoration:underline; text-decoration-color:var(--control); text-underline-offset:3px }
+.update-card .no { padding:0 7px; color:var(--secondary) }
+.update-card .news { margin-left:auto; padding:0; font-size:12px; color:var(--muted); text-decoration:underline; text-decoration-color:var(--control); text-underline-offset:3px }
 .update-card.note { display:flex; align-items:center; gap:4px; padding:4px 4px 4px 14px; font-size:13px }
 .update-card.note p { flex:1; white-space:nowrap; font-size:13px }
 .update-card.note i { font-style:normal; color:var(--faint) }

@@ -1418,6 +1418,11 @@ def the_update_prompt_is_docked_and_comes_once(browser, html):
       p=document.querySelector('.pane').getBoundingClientRect();return {{gap:b.y-c.bottom,right:c.right,page:p.x}}}})()""")
     assert box["gap"] == 8 and box["right"] <= box["page"], ("it lies over the page", box)
     assert "floe 0.2.0 is ready" in app.page.locator(".update-card").inner_text()
+    # The words sit in the middle, and the row ends where the card does. Apple's letters are the widest.
+    row = app.js("""(()=>{const c=document.querySelector('.update-card'),y=c.querySelector('.yes'),w=document.createRange();w.selectNodeContents(y);
+      const t=w.getBoundingClientRect(),b=y.getBoundingClientRect(),n=c.querySelector('.news').getBoundingClientRect();
+      return [t.left-b.left,b.right-t.right,c.getBoundingClientRect().right-n.right]})()""")
+    assert abs(row[0] - row[1]) < 1 and row[2] >= 13, row
     assert app.js("document.activeElement === document.body || !document.activeElement.closest('.update-card')"), "took the keyboard"
     told(app, offer("available", prompt=True))
     assert app.js(UPDATES) == ["shown"], "said twice"
