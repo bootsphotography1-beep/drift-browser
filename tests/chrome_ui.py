@@ -226,7 +226,7 @@ def saved_rows_drag_close_remove_and_undo(browser, html):
     assert app.js("geometry.get(2).y < geometry.rule.y && geometry.rule.y < geometry.get(3).y")
     for i in (1, 2, 3):
         page.locator(f"[data-tab='{i}']").hover()
-        assert app.js(f"cells.get({i}).n.querySelectorAll('.act:not([hidden])').length") == (1 if i == 3 else 2)
+        assert app.js(f"cells.get({i}).n.querySelectorAll('.act').length") == 1
     assert app.js("commandRows('Move to Saved').some(([,a])=>a.shelve?.[1]==='saved')")
     assert app.js("commandRows('Folder 9001').some(([,a])=>a.shelve?.[1].folder===9001)")
     page.locator("[data-tab='3']").focus()
@@ -265,16 +265,56 @@ def saved_rows_drag_close_remove_and_undo(browser, html):
     assert app.js("!geometry.rule")
     move(2, "saved", "geometry.savedY + 10")
     page.locator("[data-tab='2']").hover()
-    page.locator(".saved .act.close").click()
-    assert app.js("calls.some(c=>c.close===2)")
+    app.js("calls.length=0")
+    page.locator("[data-tab='2']").dispatch_event("auxclick", {"button": 1})
+    assert app.js("calls.some(c=>c.close===2) && !calls.some(c=>c.removePin)")
     next(t for t in tabs if t["id"] == 2)["asleep"] = True
     app.render(state(tabs, folders, active=4))
     assert app.js("cells.get(2).n.classList.contains('unloaded')")
-    page.locator(".saved .act.remove").click()
-    assert app.js("calls.some(c=>c.removeSaved===2)")
+    assert not app.js("document.querySelectorAll('.act.remove').length")
+    # Besides the ×, the menu and the command palette remove it.
+    for rows in ("menuFor({tab: 2}).map(r => [r.say, r.act])", "(commandIndex = null, state.active = 2, commandRows('Remove from Saved'))"):
+        assert app.js(rows + ".some(([say, act]) => say === 'Remove from Saved' && act.removePin === 2)"), rows
+    app.js("commandIndex = null, state.active = 4")
+    page.locator(".saved .act.close").click()
+    assert app.js("calls.some(c=>c.removePin===2)")
     app.render(state([t for t in tabs if t["id"] != 2], folders, active=4, removed=2))
     page.locator("#message button").click()
     assert app.js("calls.some(c=>c.undoRemoval===2)")
+    app.close()
+
+    # The × takes every kind of pin off the list, and closes any other tab.
+    tabs = [tab(1, pinned=True), tab(2, pinned=True) | {"saved": True}, tab(3, folder=9001, pinned=True), tab(4)]
+    for i, place in ((1, "pinned tabs"), (2, "Saved"), (3, "pinned folder"), (4, None)):
+        app = Chrome(browser, html, state(tabs, folders, active=4))
+        page = app.page
+        page.locator(f"[data-tab='{i}']").hover()
+        app.js("calls.length=0")
+        close = page.locator(f".tab:has([data-tab='{i}']) .act.close")
+        assert close.get_attribute("aria-label") == (f"Close tab and remove from {place}" if place else "Close Tab 4")
+        close.click()
+        assert app.js("calls.filter(c=>c.close||c.removePin)") == [{"removePin" if place else "close": i}]
+        if place:
+            app.render(state([t for t in tabs if t["id"] != i], folders, active=4, removed=i))
+            assert app.js("$('message').firstChild.textContent").endswith("Removed from " + place)
+        app.close()
+
+
+def deleting_a_folder_keeps_its_rows_and_offers_undo(browser, html):
+    tabs = [tab(1, 9001, True), tab(2, 9001, True), tab(3, pinned=True) | {"saved": True}, tab(4)]
+    app = Chrome(browser, html, state(tabs, [folder(9001, True)], active=4))
+    top = app.js("geometry.get(9001).y")
+    items = app.js("menuFor({folder: 9001}).filter(i => i.act.deleteFolder).map(i => [i.act.deleteFolder, i.note])")
+    assert items == [[9001, "Its tabs stay pinned"]], items
+    kept = [t | ({"folder": None, "saved": True} if t["folder"] else {}) for t in tabs]
+    app.render(state(kept, active=4, deletedFolder=9001))
+    places = app.js("[1, 2, 3].map(i => geometry.get(i).y)")
+    assert places == sorted(places) and abs(places[0] - top) < 38, (top, places)
+    assert app.js("message.firstChild.data") == "Folder deleted"
+    app.page.locator("#message button").click()
+    assert app.js("calls.some(c => c.undoFolder === 9001)")
+    app.render(state(tabs, [folder(9001, True)], active=4))
+    app.until("!message.textContent")
     app.close()
 
 
@@ -1462,7 +1502,7 @@ def an_update_is_calm_for_who_asked_for_that(browser, html):
 
 TESTS = [the_update_button_is_at_the_foot_and_only_when_needed, the_update_button_says_how_far_it_is, a_failed_update_says_why_and_that_tabs_are_safe, the_update_prompt_is_docked_and_comes_once,
          the_update_prompt_waits_for_a_place_of_its_own, the_note_after_an_update_is_small_and_goes, the_update_menu_offers_the_next_launch, an_update_is_calm_for_who_asked_for_that,
-         the_kind_of_a_page_is_on_the_body, suggestions_show_the_icon_of_their_site, saved_rows_drag_close_remove_and_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
+         the_kind_of_a_page_is_on_the_body, suggestions_show_the_icon_of_their_site, saved_rows_drag_close_remove_and_undo, deleting_a_folder_keeps_its_rows_and_offers_undo, the_key_is_quiet_and_only_asks_the_host, the_key_belongs_to_its_tab,
          windows_never_hears_of_safari, the_frame_of_the_tour_never_moves, the_tour_is_left_with_what_was_picked, the_tour_gets_over_a_change_of_mind, a_long_list_of_browsers_fits_in_a_low_window, the_tour_keeps_the_keyboard,
          an_address_can_be_typed_from_the_first_moment, a_site_without_https_is_called_that, what_is_said_of_a_page_stays_until_it_is_gone,
          safari_comes_over_with_one_button, the_one_screen_that_explains_the_switch, floe_goes_on_after_it_was_opened_again, settings_import_again, the_stroke_is_painted_and_follows_the_answers, the_tour_is_calm_and_does_without_a_painting, notice_stays_long_enough_to_read, browsing_data_of_personal_can_be_cleared,

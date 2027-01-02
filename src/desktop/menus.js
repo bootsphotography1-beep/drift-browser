@@ -19,7 +19,7 @@ function menuFor(about) {
       { say: "Rename Folder", icon: "pencil", act: { nameFolder: id } },
       { say: f.pinned ? "Unpin Folder" : "Pin Folder", icon: "pin", act: { pinFolder: [id, !f.pinned] } },
       { say: "Create Folder", icon: "folder-plus", act: { addFolder: [false, null] } },
-      { say: "Delete Folder", icon: "trash-2", act: { deleteFolder: id }, apart: true, note: "Its tabs stay in the list" },
+      { say: "Delete Folder", icon: "trash-2", act: { deleteFolder: id }, apart: true, note: f.pinned ? "Its tabs stay pinned" : "Its tabs stay in the list" },
     ];
   }
   const tab = state.tabs.find((t) => t.id === id);
@@ -62,7 +62,7 @@ function menuFor(about) {
     ...(closes ? [{ say: "Close tab", icon: "x", act: { close: id }, apart: true,
       note: savedRow(tab) ? "Keep the row and unload the page" : undefined }] : []),
     ...(savedRow(tab) ? [{ say: tab.saved ? "Remove from Saved" : "Remove from pinned folder",
-      icon: "trash-2", act: { removeSaved: id } }] : []),
+      icon: "trash-2", act: { removePin: id } }] : []),
   ];
 }
 const menus = (() => {

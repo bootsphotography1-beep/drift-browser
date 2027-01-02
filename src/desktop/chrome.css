@@ -368,15 +368,12 @@ body:not(.top) #scroll {
 .act svg {
   width: 14px !important;
 }
-.regular .remove {
-  right: 29px;
-}
 .tab:focus-within .act {
   opacity: 1;
   pointer-events: auto;
 }
 .regular .tab:focus-within .select {
-  padding-right: var(--actions, 30px);
+  padding-right: 30px;
 }
 .pinned .tab:not(.active) {
   background-color: var(--hover);
@@ -541,7 +538,7 @@ body:not(.wide, .top) .select {
     pointer-events: auto;
   }
   .regular .tab:hover .select {
-    padding-right: var(--actions, 30px);
+    padding-right: 30px;
   }
   .btn:hover {
     filter: brightness(1.08);

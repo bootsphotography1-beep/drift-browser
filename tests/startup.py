@@ -356,18 +356,25 @@ def saved_rows_unload_remove_and_restart(exe, base):
                 hand.drop()
                 app.check("active().saved && " + STILL)
             hand.send("mouseMoved", *hand.center(row + ".select"))
-            app.check(f"getComputedStyle({row}.close).opacity==='1'")
-            hand.click(row + ".close")
+            app.js(f"send({{close:{row}.id}})")
             app.check(f"{row}.tab.asleep && !!{row}.tab.{section} && " + STILL)
             before = len(HEARD)
             hand.click(row + ".select")
             app.check(f"active().url==='{url}' && !active().asleep && !active().loading && " + STILL)
             assert any(path == "/fixture" for _, path, _ in HEARD[before:])
         hand.send("mouseMoved", *hand.center(row + ".select"))
-        app.check(f"getComputedStyle({row}.remove).opacity==='1'")
-        hand.click(row + ".remove")
+        app.check(f"getComputedStyle({row}.close).opacity==='1'")
+        hand.click(row + ".close")
         app.check(f"!{row} && !!state.removed && !!$('message').firstElementChild && " + STILL)
         hand.click("$('message').firstElementChild")
+        app.check(f"active().saved && active().url==='{url}' && !active().loading")
+        # The shortcut for a closed tab undoes it as well.
+        row = f"cells.get({app.js('state.active')})"
+        hand.send("mouseMoved", *hand.center(row + ".select"))
+        app.check(f"getComputedStyle({row}.close).opacity==='1' && " + STILL)
+        hand.click(row + ".close")
+        app.check(f"!{row} && !!state.removed && state.canRestore && " + STILL)
+        app.js("send('restore')")
         app.check(f"active().saved && active().url==='{url}' && !active().loading")
         app.close()
         for name in ["session.json", "pins.json"]:
@@ -376,6 +383,39 @@ def saved_rows_unload_remove_and_restart(exe, base):
         app = place.start()
         app.check(f"state.tabs.some(t => t.saved && t.asleep && t.url==='{url}')")
         assert len(app.js("state.folders")) == 1
+        app.close()
+
+
+def a_deleted_folder_and_its_pins_come_back(exe, base):
+    """Deleting a folder and removing a pin that was in it each have an Undo."""
+    with Place(exe, base) as place:
+        url = base + "/fixture"
+        app = place.start(url)
+        app.check("active().title==='Local fixture' && !active().loading")
+        hand = Hand(app)
+        app.js("send({addFolder:[true,state.active]})")
+        app.check("!!naming")
+        app.js("naming.end(true)")
+        app.check("!!active().folder && active().pinned && " + STILL)
+        folder = app.js("active().folder")
+        undo = "$('message').querySelector('button')"
+        saved = f"!state.folders.length && state.tabs.some(t => t.saved && t.url==='{url}') && "
+        app.js(f"send({{deleteFolder:{folder}}})")
+        app.check(saved + f"state.deletedFolder==={folder} && !!{undo} && " + STILL)
+        hand.click(undo)
+        app.check(f"state.tabs.some(t => t.folder==={folder} && t.pinned && !t.saved) && " + STILL)
+        app.js(f"send({{deleteFolder:{folder}}})")
+        app.check(saved + STILL)
+        row = f"cells.get({app.js('state.tabs.find(t => t.saved).id')})"
+        hand.send("mouseMoved", *hand.center(row + ".select"))
+        app.check(f"getComputedStyle({row}.close).opacity==='1' && !document.querySelector('.act.remove') && " + STILL)
+        hand.click(row + ".close")
+        app.check(f"!{row} && !!state.removed && {SAID}.startsWith('Removed from Saved') && !!{undo} && " + STILL)
+        hand.click(undo)
+        app.check(saved + f"active().url==='{url}' && !active().loading && " + STILL)
+        app.close()
+        app = place.start()
+        app.check(f"!state.folders.length && state.tabs.filter(t => t.pinned).length===1 && state.tabs.some(t => t.saved && t.url==='{url}')")
         app.close()
 
 
@@ -400,13 +440,9 @@ def a_pin_comes_home(exe, base):
             app.js(f"send({{go:'{broken}'}})")
             app.check(f"active().url==='{broken}' && active().title==='Server error' && !active().loading")
 
-        for way in ["button", "shortcut", "behind"]:
+        for way in ["shortcut", "behind"]:
             leave()
-            if way == "button":
-                hand.send("mouseMoved", *hand.center(row + ".select"))
-                app.check(f"getComputedStyle({row}.close).opacity==='1' && " + STILL)
-                hand.click(row + ".close")
-            elif way == "shortcut":
+            if way == "shortcut":
                 app.js("send('closeActive')")
             else:
                 # A new tab is opened from the pin and goes somewhere else.
@@ -429,6 +465,15 @@ def a_pin_comes_home(exe, base):
         app.check(f"{row}.tab.pinned && {row}.tab.asleep && {row}.tab.url==='{broken}'")
         app.js(f"send({{close:{pin}}})")
         app.check(rests)
+        # The × takes it off the list for good.
+        hand = Hand(app)
+        hand.send("mouseMoved", *hand.center(row + ".select"))
+        app.check(f"getComputedStyle({row}.close).opacity==='1' && " + STILL)
+        hand.click(row + ".close")
+        app.check(f"!{row} && state.removed==={pin} && " + STILL)
+        app.close()
+        app = place.start()
+        app.check("state.tabs.length > 0 && !state.tabs.some(t => t.pinned)")
         app.close()
 
 
@@ -594,7 +639,8 @@ def no_address_is_shown_before_its_page(exe, base):
 TESTS = [loaded_pin_survives_automatic_eviction, no_address_is_shown_before_its_page,
          engine_forgets_visit_urls, legacy_temp_files_are_sealed, malformed_history_requires_consent,
          download_records_are_sealed,
-         saved_rows_unload_remove_and_restart, a_pin_comes_home, a_damaged_session_starts_clean, damaged_settings_start_clean,
+         saved_rows_unload_remove_and_restart, a_deleted_folder_and_its_pins_come_back,
+         a_pin_comes_home, a_damaged_session_starts_clean, damaged_settings_start_clean,
          a_second_start_hands_its_link_over, personal_can_be_cleared]
 
 
